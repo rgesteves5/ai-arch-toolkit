@@ -340,8 +340,8 @@ class PricingRegistry:
 
         total = inp * input_tokens / per_m + out * output_tokens / per_m + images
 
-        if cache_write_tokens > 0 and cache_write is not None:
-            total += cache_write * cache_write_tokens / per_m
+        if cache_write_tokens > 0:  # with no rate of their own, written tokens are plain input
+            total += (inp if cache_write is None else cache_write) * cache_write_tokens / per_m
         if cache_read_tokens > 0 and cache_read is not None:
             total += cache_read * cache_read_tokens / per_m
 

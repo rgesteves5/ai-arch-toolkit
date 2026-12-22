@@ -24,6 +24,7 @@ from ai_arch_toolkit.core._middleware import Request
 from ai_arch_toolkit.core._model_id import lookup
 from ai_arch_toolkit.core._providers import OWN_BASE_URLS
 from ai_arch_toolkit.core._providers._base import (
+    DRAWS_ONLY,
     DRAWS_WITHOUT_TOOLS,
     AdapterFacts,
     Options,
@@ -39,7 +40,13 @@ with require_sdk("meta"):
     from openai.types.shared.reasoning_effort import ReasoningEffort
     from openai.types.shared_params import Reasoning
 
-    from ai_arch_toolkit.core._providers._openai_images import ImageModel, ImagesCall, images_call
+    from ai_arch_toolkit.core._providers._openai_images import (
+        GPT_IMAGE_SIZES,
+        ImageModel,
+        ImagesCall,
+        SizeLimits,
+        images_call,
+    )
     from ai_arch_toolkit.core._providers._responses import (
         Params,
         ResponsesProfile,
@@ -61,18 +68,13 @@ _FORWARDED = frozenset(
     }
 )
 
-# Muse Spark's reasoning efforts (https://dev.meta.ai/docs/reasoning): "max" only on the standard
-# tier of muse-spark-1.3, not on contributor-tier or older models; a newer model gets them all.
-# "none" is not among them: Muse Spark always reasons and answers it with a 400.
+# The Muse models' reasoning efforts (https://dev.meta.ai/docs/reasoning): "max" from
+# muse-spark-1.3 on, not on the older models; a newer model gets them all, as muse-wonder-1.0,
+# muse-ember-1.0 and muse-ember-1.1 do (they default to "max", Muse Spark to "high").
+# "none" is not among them: every Muse model always reasons and answers it with a 400.
 _EFFORTS = frozenset({"minimal", "low", "medium", "high", "xhigh", "max"})
 _MODEL_EFFORTS: dict[str, frozenset[str]] = dict.fromkeys(
-    (
-        "muse-spark-1.3-contributor",
-        "muse-spark-1.2",
-        "muse-spark-1.2-contributor",
-        "muse-spark-1.1",
-    ),
-    _EFFORTS - {"max"},
+    ("muse-spark-1.2", "muse-spark-1.1"), _EFFORTS - {"max"}
 )
 
 # Meta's error codes and their HTTP statuses (https://dev.meta.ai/docs/error-handling). A failure
@@ -93,20 +95,50 @@ _CODE_STATUS: dict[str, int] = {
     "gateway_timeout": 504,
 }
 
-# Meta serves one family of reasoning models, Muse Spark (D14), and an image model (D46).
+# Meta serves three families of reasoning models, Muse Spark (D14), Muse Wonder and Muse Ember
+# (https://dev.meta.ai/docs/muse-wonder, https://dev.meta.ai/docs/muse-ember), and an image
+# model (D46). A turn's reasoning is replayed only within its family.
 _MUSE_SPARK = "muse-spark"
 
-# Muse Image on the Images API (https://dev.meta.ai/docs/image-generation): up to 10 images, no
+# Muse Image 1 on the Images API (https://dev.meta.ai/docs/image-generation): up to 10 images, no
 # quality, and a size that sets only the aspect ratio (live: 1024x1024 gives 1600x1600, 1024x1792
 # gives 1152x2016; I01 check 7). One input image per edit: Meta wants several as image[0],
 # image[1]…, and the SDK names them image[] (live, I03). It bills a flat price per image
-# (https://dev.meta.ai/docs/pricing-rate-limits). An unlisted muse-image- id takes the same rules.
-_MUSE_IMAGE = ImageModel(size="ratio", max_images=10, max_inputs=1, per_image=True)
-_IMAGE_FAMILIES = {"muse-image-": _MUSE_IMAGE}
+# (https://dev.meta.ai/docs/pricing-rate-limits).
+_MUSE_IMAGE = ImageModel(
+    sizes=dataclasses.replace(GPT_IMAGE_SIZES, resolutions=frozenset()),
+    max_images=10,
+    max_inputs=1,
+    per_image=True,
+)
+# Muse Image 2 (https://dev.meta.ai/docs/muse-image, read 2026-12-22): "any aspect ratio from 1:4
+# to 4:1", "262,144 to 4,608,000" pixels, drawn exactly as asked; up to 10 input images, named
+# image[0], image[1]… (the guide passes the SDK a list, whose image[] answers 400; live
+# 2026-12-22); the same flat price. "Muse Image 2 isn't available on the Responses API or Chat
+# Completions". An unlisted muse-image- id takes its rules.
+_MUSE_IMAGE_2 = ImageModel(
+    sizes=SizeLimits(
+        resolutions=frozenset({"512", "1K", "2K"}),
+        min_pixels=262_144,
+        max_pixels=4_608_000,
+        max_ratio=4.0,
+    ),
+    max_images=10,
+    max_inputs=10,
+    per_image=True,
+    indexed_inputs=True,
+)
+_IMAGE_MODELS = {"muse-image-1.0": _MUSE_IMAGE}
+_IMAGE_FAMILIES = {"muse-image-": _MUSE_IMAGE_2}
 
 _PROFILE = ResponsesProfile(
     provider="Meta",
-    families={"muse-spark-": _MUSE_SPARK, "muse-image-": "muse-image"},
+    families={
+        "muse-spark-": _MUSE_SPARK,
+        "muse-wonder-": "muse-wonder",
+        "muse-ember-": "muse-ember",
+        "muse-image-": "muse-image",
+    },
     # Stateless requests get the encrypted reasoning back only when they ask for it (D12).
     include=("reasoning.encrypted_content",),
     # Only "auto" exists: "none" is sent as no tools, a forced choice is refused (D13).
@@ -120,8 +152,13 @@ _PROFILE = ResponsesProfile(
 
 
 def _image_rules_of(model: str) -> ImageModel | None:
-    found = lookup(model, {}, _IMAGE_FAMILIES)
+    found = lookup(model, _IMAGE_MODELS, _IMAGE_FAMILIES)
     return found.value if found is not None else None
+
+
+def _draws_in_chat(model: str) -> bool:
+    """Whether an image model also draws on the Responses API: Muse Image 1 only."""
+    return lookup(model, _IMAGE_MODELS) is not None
 
 
 def _efforts_of(model: str) -> frozenset[str]:
@@ -181,11 +218,11 @@ class MetaProvider(ResponsesProvider):
 
     @classmethod
     def model_facts(cls, model: str) -> AdapterFacts:
-        """Muse Image takes no tools; Muse Spark gets the profile's facts (only ``auto``, and
-        ``none`` sent as no tools) and its efforts, without ``"none"``: it always reasons (D13).
-        """
+        """Muse Image takes no tools, and only its first version a chat; Muse Spark gets the
+        profile's facts (only ``auto``, and ``none`` sent as no tools) and its efforts, without
+        ``"none"``: it always reasons (D13)."""
         if _image_rules_of(model) is not None:
-            return DRAWS_WITHOUT_TOOLS
+            return DRAWS_WITHOUT_TOOLS if _draws_in_chat(model) else DRAWS_ONLY
         efforts = _efforts_of(model)
         return dataclasses.replace(
             _PROFILE.facts(),
@@ -194,9 +231,12 @@ class MetaProvider(ResponsesProvider):
         )
 
     def prepare(self, request: Request) -> Prepared[Params]:
-        if self._image_rules() is not None and request.tools:
-            # "image_generation is the only tool the model accepts" (image-generation guide).
-            raise RequestError(f"{self._model} draws images and takes no tools")
+        if self._image_rules() is not None:
+            if not _draws_in_chat(self._model):
+                raise RequestError(f"{self._model} is an image model: call generate_image()")
+            if request.tools:
+                # "image_generation is the only tool the model accepts" (image-generation guide).
+                raise RequestError(f"{self._model} draws images and takes no tools")
         options = parse_options(request.kwargs, _FORWARDED, "Meta")
         items = _input_items(request.messages, self._model)
         reasoning = self._reasoning(options)
@@ -222,7 +262,7 @@ class MetaProvider(ResponsesProvider):
         rules = self._image_rules()
         if rules is None:
             raise RequestError(
-                f"{self._model} is not an image model; generate_image takes muse-image-1.0"
+                f"{self._model} is not an image model; generate_image takes muse-image-2.0"
             )
         return images_call(self._model, request, rules)
 

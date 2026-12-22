@@ -1,5 +1,26 @@
 # Quadro
 
+## Feito: o que a revisão do `22ee7a7` pedida pelo Story Creator deixou
+
+- **Origem:** o Story Creator cobra aos autores pelo meter do toolkit e perguntou, a 2026-10-15,
+  se as suas regras de cobrança se cumprem com o `22ee7a7`. A resposta (Claude, a pedido do dono)
+  achou três casos no meter, dois nas tabelas de modelos e um no catálogo; o dono abriu uma sessão
+  para cada grupo.
+- **Estado:** `done`, publicado em `main` a 2026-10-17:
+  - PR #73 (`ebac96d`, D67): uma resposta entregue sem usage tem o tecto de uma falha e conta à
+    parte (`unmeasured_delivery_count`); a Images API e o Gemini deixam de dar um $0 conhecido
+    quando falta o usage. Leva também o teste de regex do macOS que contava ticks (`35c7a74`).
+  - PR #74 (`142f48e`, D68): preços, semente e inventário de sondas do Claude Sonnet 5.5 e do
+    Haiku 5.5, o Sonnet 5.5 sem `tool_choice` forçado, e o `get()` do catálogo para os modelos
+    que um adaptador encaminha.
+  - Pelo caminho, o CI do `main`, vermelho desde 2026-10-08: PR #75 (`00ce2ee`; pisos do
+    `xai-sdk` e do `openai`, anos com quatro dígitos nas tools de datas) e PR #76 (`67d6a63`; os
+    eventos de uma thread chegam ao step que retoma sem volta do loop, gh-105836).
+- **Visível:** a D67 muda um comportamento: uma resposta sem usage deixa de fechar um budget
+  `unpriced="fail_closed"`, e o tecto entra no `max_cost` (nota de actualização no `CHANGELOG`).
+- **Por fazer:** correr ao vivo o Sonnet 5.5 e o Haiku 5.5 (nenhum foi chamado); o dono decide se
+  cada `Attempt` leva o `Cost` com que liquidou (em aberto na D67).
+
 ## Frente activa: contrato das tools
 
 - **Estado:** aberta em 2026-09-30. Fichas T00 (regras) e T01 a T09 escritas. A T01 está feita a
@@ -78,8 +99,8 @@
   revisões em `4609eb7`. A C07 está feita e publicada a 2026-10-09 (C07a a C07f, a C07c antecipada a pedido do
   dono; `30a1191`, `a195ec6` e as correcções em `e79df1f`), com a D64; a vaga 1 da frente C fica completa, salvo a C06e.
 - **Antes de codificar:** o dono fixa as "Decisões a fixar" de cada ficha. Cada decisão tomada entra
-  em `DECISIONS.md` a partir de D67 (as D15 a D42 foram para as frentes R e T, as D43 a D45
-  para a frente O, as D46 e D47 para a frente I, as D48 a D61 para a frente A e as D62 a D65 para a vaga 1 desta; a D66 foi para a T09), com o número dado pelo coordenador.
+  em `DECISIONS.md` a partir de D69 (as D15 a D42 foram para as frentes R e T, as D43 a D45
+  para a frente O, as D46 e D47 para a frente I, as D48 a D61 para a frente A e as D62 a D65 para a vaga 1 desta; a D66 foi para a T09, e as D67 e D68 para a revisão do `22ee7a7` pedida pelo Story Creator), com o número dado pelo coordenador.
 - **Origem:** o que `docs/internal/agentes-app-toolkit-review.md` pediu ao toolkit (L1, L3–L7, L9, L13
   e o ponto D) e que `docs/internal/toolkit-fix-plan.md` §4 (itens 3 e 10) deixou de fora por ser
   âmbito, não contrato partido.

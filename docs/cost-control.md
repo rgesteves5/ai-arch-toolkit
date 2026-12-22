@@ -100,6 +100,10 @@ if result.report.over_budget:
     print("stopped by", result.report.breached)  # e.g. ('llm_calls',)
 ```
 
+`breached` names the caps the run reached, and the one that refused the call that stopped it. With
+`reserve="strict"` a call is refused when its worst case does not fit, so a run capped at $0.05 may
+stop at $0.04 with `breached == ('cost',)`.
+
 The budget is set when you run the agent, not in its spec, so one agent can run under different
 caps. `Flow(budget_policy=...)` and `flow.run(state, budget_policy=...)` work the same way, and an
 agent manifest can declare it under `limits` ([Configuring Agents](configuring-agents.md)).

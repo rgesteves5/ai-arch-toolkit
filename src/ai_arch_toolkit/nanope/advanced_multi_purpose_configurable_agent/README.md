@@ -361,7 +361,7 @@ agent = ConfigurableAgent(
             "name": "researcher",
             "description": "Researches topics and produces grounded notes.",
         },
-        "model": {"name": "gpt-5-mini"},
+        "model": {"name": "gpt-6-luna"},
         "context": {
             "role": "Research Agent",
             "goals": ["collect reliable information", "produce concise synthesis"],
@@ -411,7 +411,7 @@ Useful options:
 
 ```bash
 uv run python -m ai_arch_toolkit.nanope.advanced_multi_purpose_configurable_agent \
-  --model gpt-5-mini \
+  --model gpt-6-luna \
   --temperature 0.2 \
   --strategy react \
   --profiles web_researcher \
@@ -479,7 +479,7 @@ Use every non-swarm capability currently available:
 
 ```bash
 uv run python -m ai_arch_toolkit.nanope.advanced_multi_purpose_configurable_agent \
-  --model gpt-5-mini \
+  --model gpt-6-luna \
   --strategy react \
   --profiles all_tools,private_memory_user \
   --tools all \

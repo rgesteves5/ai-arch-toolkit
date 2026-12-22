@@ -422,7 +422,7 @@ report.cost                      # known USD spend
 report.cost_at_most              # known + bounded uncertain USD; None if anything is unbounded
 report.cost_uncertain            # True with bounded or unbounded uncertainty
 report.unmeasured_delivery_count # replies delivered whose cost was not measured (alarm on these)
-report.over_budget, report.breached   # which caps were reached
+report.over_budget, report.breached   # which caps were reached, or stopped the run
 result.total_cost, result.usage  # convenience: meter cost / token usage
 ```
 

@@ -81,7 +81,7 @@ def test_generate_image_sync_answers_too() -> None:
         ({"n": True}, "n must be a positive integer"),
         ({"aspect_ratio": "wide"}, "aspect_ratio must be 'W:H'"),
         ({"aspect_ratio": "0:9"}, "aspect_ratio must be 'W:H'"),
-        ({"resolution": "8K"}, "resolution must be one of"),
+        ({"resolution": "16K"}, "resolution must be one of"),
         ({"quality": ""}, "quality must be a non-empty string"),
         ({"output_format": "gif"}, "output_format must be one of"),
     ],

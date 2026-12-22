@@ -424,14 +424,15 @@ current generation.
 | Gemini 3 | thought summaries, and level `high` when no effort is given | the model's thinking levels, applies alone | ignored, with a warning |
 | Gemini 2.5 | thought summaries, and a budget of 10,000 when no effort is given | a budget (2,048, 5,000 or 10,000) | within the model's documented range |
 | xAI | nothing more; `RequestError` on a model that does not reason | `reasoning_effort` where the model documents one, applies alone | ignored, with a warning |
-| Meta (Muse Spark) | reasoning summaries | `minimal` to `xhigh`, and `max` on standard `muse-spark-1.3`; applies alone | ignored, with a warning |
+| Meta (Muse) | reasoning summaries | `minimal` to `xhigh`, and `max` from `muse-spark-1.3` on; applies alone | ignored, with a warning |
 
 On OpenAI's own host, tool calls go at any effort. Without `thinking` or `thinking_effort` no
-effort is sent and the model runs at its default: GPT-5, GPT-5.5, GPT-5.6, `o3`, the pro models
-and the GPT-6 models reason at `medium` (GPT-5 pro and GPT-5.5 pro at `high`) even then, while
+effort is sent and the model runs at its default: GPT-5.5, GPT-5.6, the pro models and the GPT-6
+models reason at `medium` (GPT-5.5 pro at `high`) even then, while
 GPT-5.1, 5.2, 5.3 Codex and 5.4 run at `"none"`. `thinking_effort` applies on its own: pass
 `thinking_effort="none"` to stop a model that reasons by default from reasoning, where the model
-takes `"none"`; GPT-6 Astra, GPT-6.1 Sol and the pro models take no `"none"` and always reason. A model that reasons
+takes `"none"`; the Astra models, GPT-6.1 Sol, GPT-6.2 Sol and the pro models take no `"none"`
+and always reason. A model that reasons
 gets no `temperature` other than 1 (the `LLM` always sends one, so it is dropped), and a GPT-6
 model that reasons gets no sampling parameter or logprobs at all.
 

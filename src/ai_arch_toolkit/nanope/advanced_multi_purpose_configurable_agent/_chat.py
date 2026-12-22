@@ -33,7 +33,7 @@ from ai_arch_toolkit.nanope.advanced_multi_purpose_configurable_agent._tools imp
     built_in_tool_registry,
 )
 
-DEFAULT_MODEL = "gpt-5-mini"
+DEFAULT_MODEL = "gpt-6-luna"
 DEFAULT_TOOLS = SAFE_CHAT_TOOLS
 
 

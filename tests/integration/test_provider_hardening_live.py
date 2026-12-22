@@ -65,12 +65,12 @@ class Live:
 
 
 OPENAI = Live(
-    model="gpt-5-nano",
+    model="gpt-6-luna",
     max_tokens=1024,
     thinking={"thinking": True, "thinking_effort": "low"},
     # The Responses API takes max_output_tokens=10_000_000, which Chat Completions refused; it
-    # refuses top_logprobs above 20 (live, 2026-10-02).
-    oversized={"top_logprobs": 50},
+    # refuses top_logprobs above 20 (live, 2026-10-02), which a GPT-6 model gets only at "none".
+    oversized={"top_logprobs": 50, "thinking_effort": "none"},
 )
 # grok-4.3: the cheapest Grok whose reasoning effort can be set, down to none
 # (https://docs.x.ai/developers/models/grok-4.3); a temperature outside 0-2 is refused.
@@ -89,7 +89,8 @@ GEMINI = Live(
     max_tokens=1024,
     thinking={"thinking": True, "thinking_effort": "low"},
     no_thinking={"thinking_effort": "minimal"},
-    oversized={"max_tokens": 10_000_000},
+    # It takes max_tokens=10_000_000 since; a temperature is at most 2 (live, 2026-12-22).
+    oversized={"temperature": 5.0},
 )
 # muse-spark-1.3: the model the M01 probes ran on (the contributor tier is cheaper but may need
 # another agreement); Muse Spark always reasons, from "minimal" up

@@ -25,32 +25,6 @@ def openai(model: str, **options: object) -> int | None:
     return OpenAIProvider(model, "test-key").image_token_bound(ImageRequest(**options))  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("model", ["gpt-image-1", "gpt-image-1.5", "chatgpt-image-latest"])
-@pytest.mark.parametrize(
-    ("options", "tokens"),
-    [
-        ({"quality": "low", "aspect_ratio": "1:1"}, 272),
-        ({"quality": "low", "aspect_ratio": "3:2"}, 400),
-        ({"quality": "medium", "aspect_ratio": "2:3"}, 1584),
-        ({"quality": "high", "aspect_ratio": "2:3"}, 6240),
-        ({"quality": "high"}, 6240),  # the model's own size: the largest
-        ({"aspect_ratio": "1:1"}, 4160),  # no quality: the dearest
-        ({"quality": "auto", "aspect_ratio": "3:2"}, 6208),  # "auto" has no published count
-        ({}, 6240),
-    ],
-)
-def test_the_older_models_follow_openais_table(
-    model: str, options: dict[str, object], tokens: int
-) -> None:
-    assert openai(model, **options) == tokens
-
-
-def test_gpt_image_1_mini_follows_its_prices() -> None:
-    assert openai("gpt-image-1-mini", quality="low", aspect_ratio="1:1") == 687
-    assert openai("gpt-image-1-mini", quality="high", aspect_ratio="2:3") == 6562
-    assert openai("gpt-image-1-mini") == 6562
-
-
 @pytest.mark.parametrize(
     ("model", "options", "tokens"),
     [
@@ -88,6 +62,15 @@ def test_the_largest_published_image_fits_the_allowance() -> None:
 @pytest.mark.parametrize(
     ("model", "resolution", "tokens"),
     [
+        # its pricing page and the image guide give the same counts (read 2026-12-22)
+        ("gemini-nano-banana-3", "1K", 1120),
+        ("gemini-nano-banana-3", "2K", 1680),
+        ("gemini-nano-banana-3", "4K", 3780),
+        ("gemini-nano-banana-3", "8K", 11_340),
+        ("gemini-nano-banana-3", None, 11_340),
+        ("gemini-nano-banana-2.1", "1K", 1120),
+        ("gemini-nano-banana-2.1", "4K", 3780),  # the pricing page's count, the larger
+        ("gemini-nano-banana-2.1", None, 3780),
         ("gemini-3.1-flash-image", "512", 747),
         ("gemini-3.1-flash-image", "4K", 2520),
         ("gemini-3.1-flash-image", None, 2520),
@@ -102,7 +85,8 @@ def test_gemini_counts_by_image_size(model: str, resolution: str | None, tokens:
 
 
 async def test_a_model_billed_per_image_holds_no_image_tokens() -> None:
-    assert MetaProvider("muse-image-1.0", "test-key").image_token_bound(ImageRequest()) == 0
+    for model in ("muse-image-1.0", "muse-image-2.0"):
+        assert MetaProvider(model, "test-key").image_token_bound(ImageRequest()) == 0
     async with XAIProvider("grok-imagine-image-2.0", "test-key") as xai:
         assert xai.image_token_bound(ImageRequest()) == 0
 

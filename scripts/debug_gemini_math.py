@@ -88,7 +88,7 @@ async def _traced_sequential(flow, state, traces, results):
 
 
 async def run():
-    llm = LLM("gemini-3.1-flash-lite-preview", temperature=0.0, max_tokens=4096)
+    llm = LLM("gemini-3.1-flash-lite", temperature=0.0, max_tokens=4096)
     tools = ToolGroup(python_repl)
     flow = react_flow(
         llm,

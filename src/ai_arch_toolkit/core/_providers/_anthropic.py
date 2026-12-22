@@ -91,14 +91,20 @@ class Params(MessageCreateParamsBase, total=False):
     """``messages.create``/``messages.stream`` arguments: the SDK's own, and the body fields its
     signature lacks."""
 
-    # anthropic 1.x removed temperature, top_p and top_k from its signatures (passing one is a
-    # TypeError), but the API still takes them on the models that sample.
+    # The SDK has no temperature, top_p or top_k: they travel in the body, on _SAMPLING_VERSION.
     extra_body: dict[str, object]
+    extra_headers: dict[str, str]
 
 
 # SDK arguments and body fields forwarded as the caller gave them.
 _FORWARDED = frozenset({"max_tokens", "stop_sequences", "temperature", "top_p", "top_k"})
 _SAMPLING = ("temperature", "top_p", "top_k")
+# anthropic 2.x sends API version 2026-10-21, where a request with temperature, top_p or top_k
+# is a 400 on every model, whatever the value. A request that keeps one on a model that samples
+# stays on 2023-06-01, as the migration guide offers
+# (https://platform.claude.com/docs/en/api/migration-2026-10-21#sampling-parameters-are-removed);
+# the LLM's own temperature is 0, not the API's default of 1.
+_SAMPLING_VERSION = {"anthropic-version": "2023-06-01"}
 _EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 _MIN_BUDGET = 1024  # https://platform.claude.com/docs/en/build-with-claude/extended-thinking
 
@@ -131,7 +137,8 @@ class _Profile:
 
     ``thinking``: ``adaptive`` models take ``{type: "adaptive"}`` and an ``output_config.effort``
     in ``efforts``; ``extended`` models take a ``budget_tokens`` budget. ``sampling``: the model
-    takes ``temperature``, ``top_p`` and ``top_k``. ``forced_tools``: it takes ``tool_choice``
+    takes ``temperature``, ``top_p`` and ``top_k`` (on API version 2023-06-01 only).
+    ``forced_tools``: it takes ``tool_choice``
     ``any`` and ``tool``.
     """
 
@@ -153,10 +160,21 @@ _EXTENDED = _Profile(
 # The families that differ from the current rules, a closed list.
 _PROFILES: dict[str, _Profile] = {
     # Forced tool use returns a 400 (https://platform.claude.com/docs/en/api/errors,
-    # https://platform.claude.com/docs/en/models/opus-5-5/migration-guide and
-    # https://platform.claude.com/docs/en/models/sonnet-5-5/migration-guide).
+    # https://platform.claude.com/docs/en/models/opus-5-5/migration-guide,
+    # https://platform.claude.com/docs/en/models/sonnet-5-5/migration-guide, the same page of
+    # opus-5-6 and sonnet-5-6, and https://platform.claude.com/docs/en/models/fable-5-2/migration-guide,
+    # which covers Mythos 5.2 too).
     **dict.fromkeys(
-        ("claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-mythos-5-1"),
+        (
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-fable-5-1",
+            "claude-mythos-5-1",
+        ),
         _Profile(forced_tools=False),
     ),
     "claude-mythos-preview": _Profile(efforts=_EFFORTS - {"xhigh"}),
@@ -345,12 +363,17 @@ def _tool_use(call: dict[str, Any]) -> ToolUseBlockParam:
 
 
 def _assistant(msg: dict[str, Any]) -> MessageParam:
-    """An assistant turn: as Claude sent it, else rebuilt from its text and calls."""
+    """An assistant turn: as Claude sent it, else rebuilt from its text and calls. A document
+    goes in a user turn: API version 2026-10-21 refuses one directly in an assistant message
+    (https://platform.claude.com/docs/en/api/migration-2026-10-21)."""
     if (replay := _replayable(msg)) is not None:
         return {"role": "assistant", "content": replay}
     calls = msg.get("tool_calls") or []
     if not calls:
-        return {"role": "assistant", "content": _content_to_sdk(msg.get("content", ""))}
+        content = msg.get("content", "")
+        if isinstance(content, list) and any(isinstance(part, DocumentPart) for part in content):
+            raise RequestError("a document goes in a user message, not an assistant message")
+        return {"role": "assistant", "content": _content_to_sdk(content)}
     text = msg.get("content") or ""
     blocks: list[ContentBlockParam] = [{"type": "text", "text": text}] if text else []
     blocks.extend(_tool_use(call) for call in calls)
@@ -469,6 +492,15 @@ def _parse_sdk_response(
     A thinking block whose text the model left out (``display: "omitted"``) adds no thinking.
     """
     text = _text_of(message.content)
+    parsed = None
+    if output_schema and text:
+        # From the 5.6 models on, "an earlier block can hold unfinished JSON": the output is the
+        # last text block (https://platform.claude.com/docs/en/models/opus-5-6/migration-guide).
+        # An older answer may split it over several (a citation starts a block of its own).
+        last = next(block.text for block in reversed(message.content) if block.type == "text")
+        parsed = parse_structured(last, output_schema) if last.strip() != text else None
+        if parsed is None:
+            parsed = parse_structured(text, output_schema)
     return Response(
         text=text,
         tool_calls=tuple(
@@ -481,7 +513,7 @@ def _parse_sdk_response(
             for block in message.content
             if block.type == "thinking" and block.thinking
         ),
-        parsed=parse_structured(text, output_schema) if output_schema and text else None,
+        parsed=parsed,
         stop_reason=message.stop_reason or "",
         model=message.model or model,
         raw=message,
@@ -519,6 +551,21 @@ def _stream_event(event: Any, calls: CallPieces) -> StreamEvent | None:
             kind="thinking", thinking=ThinkingBlock(text=event.content_block.thinking)
         )
     return None
+
+
+def _enforced(message: Message) -> Message:
+    """``message``, unless its structured output never matched the schema.
+
+    From the 5.6 models on, such an answer comes with a 200, is billed, and holds no usable output
+    (https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons).
+    """
+    if message.stop_reason != "schema_enforcement_failed":
+        return message
+    raise ResponseError(
+        "the output never matched the schema (schema_enforcement_failed): retry, or simplify the "
+        "schema",
+        usage=_extract_usage(message.usage),
+    )
 
 
 def _stream_error(body: object) -> ProviderError:
@@ -689,9 +736,10 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
     def _sampling(
         self, params: Params, options: Options, profile: _Profile, *, thinking: bool
     ) -> None:
-        """``temperature``, ``top_p`` and ``top_k`` travel in the request body. A model without
-        sampling refuses them; its ``temperature`` is dropped, since the ``LLM`` always sends one.
-        Thinking needs the default temperature."""
+        """``temperature``, ``top_p`` and ``top_k`` travel in the request body, on API version
+        2023-06-01 (``_SAMPLING_VERSION``). A model without sampling refuses them; its
+        ``temperature`` is dropped, since the ``LLM`` always sends one. Thinking needs the default
+        temperature."""
         given = {name: options.params[name] for name in _SAMPLING if name in options.params}
         if not profile.sampling:
             if explicit := sorted(set(given) - {"temperature"}):
@@ -701,6 +749,7 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
             given.pop("temperature", None)
         if given:
             params["extra_body"] = dict(given)
+            params["extra_headers"] = dict(_SAMPLING_VERSION)
 
     def _output(self, params: Params, options: Options, profile: _Profile) -> None:
         """``output_config``: the structured output format and, on adaptive models, the effort
@@ -755,12 +804,12 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
         """
         messages = self._messages()
         try:
-            return await messages.create(**prepared.params)
+            return _enforced(await messages.create(**prepared.params))
         except ValueError:
             if dispatched():  # a response that could not be read: the request is never resent
                 raise
         async with messages.stream(**prepared.params) as stream:
-            return await stream.get_final_message()
+            return _enforced(await stream.get_final_message())
 
     async def open_stream(
         self, prepared: Prepared[Params]
@@ -772,7 +821,7 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
             async for event in stream:
                 if (decoded := _stream_event(event, calls)) is not None:
                     yield decoded
-            yield Done(await stream.get_final_message())
+            yield Done(_enforced(await stream.get_final_message()))
 
     def assemble(self, final: Message, prepared: Prepared[Params]) -> Response:
         return _parse_sdk_response(final, self._model, output_schema=prepared.output_schema)
@@ -811,18 +860,28 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
         requests: list[dict[str, Any]],
         **kwargs: Any,
     ) -> str:
-        """Submit a batch via the Message Batches API; each body is what ``prepare`` builds."""
-        batch = [
-            BatchRequest(custom_id=req.get("custom_id", ""), params=self._batch_params(req))
-            for req in requests
-        ]
+        """Submit a batch via the Message Batches API; each body is what ``prepare`` builds.
+
+        Every line of a batch runs on the API version the batch was created with
+        (https://platform.claude.com/docs/en/api/migration-2026-10-21), so a batch with a line
+        that samples is created on ``_SAMPLING_VERSION``, which takes the other lines too."""
+        batch: list[BatchRequest] = []
+        headers: dict[str, str] = {}
+        for req in requests:
+            params, line_headers = self._batch_params(req)
+            headers.update(line_headers)
+            batch.append(BatchRequest(custom_id=req.get("custom_id", ""), params=params))
         with self._mapped():
-            result = await self._messages().batches.create(requests=batch)
+            result = await self._messages().batches.create(
+                requests=batch, extra_headers=headers or None
+            )
         return result.id
 
-    def _batch_params(self, req: dict[str, Any]) -> MessageCreateParamsNonStreaming:
+    def _batch_params(
+        self, req: dict[str, Any]
+    ) -> tuple[MessageCreateParamsNonStreaming, dict[str, str]]:
         """A batch line's body: the same request a call sends (4096 tokens by default), with
-        the sampling fields in the body itself."""
+        the sampling fields in the body itself, and the headers the request is sent with."""
         request = Request(
             messages=req.get("messages", []),
             system=req.get("system"),
@@ -832,7 +891,8 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
         )
         params = dict(self.prepare(request).params)
         body = cast("dict[str, object]", params.pop("extra_body", {}))
-        return cast("MessageCreateParamsNonStreaming", {**params, **body})
+        headers = cast("dict[str, str]", params.pop("extra_headers", {}))
+        return cast("MessageCreateParamsNonStreaming", {**params, **body}), headers
 
     async def batch_status(self, batch_id: str) -> str:
         """Check batch status."""
@@ -849,7 +909,12 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
             async for entry in await self._messages().batches.results(batch_id):
                 result = entry.result
                 if result.type == "succeeded":
-                    answer = self._answer(result.message, Prepared(cast("Params", {})), batch=True)
+                    try:
+                        message = _enforced(result.message)
+                    except ResponseError as failed:
+                        results.append(BatchResult(custom_id=entry.custom_id, error=str(failed)))
+                        continue
+                    answer = self._answer(message, Prepared(cast("Params", {})), batch=True)
                     results.append(
                         BatchResult(custom_id=entry.custom_id, response=answer.response)
                     )

@@ -509,7 +509,7 @@ class LLM:
             images: Images to edit or to draw from (``image(...)`` parts).
             n: How many images to generate.
             aspect_ratio: Width to height, as ``"16:9"``.
-            resolution: ``"512"``, ``"1K"``, ``"2K"`` or ``"4K"``.
+            resolution: ``"512"``, ``"1K"``, ``"2K"``, ``"4K"`` or ``"8K"``.
             quality: The provider's quality level, such as ``"low"`` or ``"high"``.
             output_format: ``"png"``, ``"jpeg"`` or ``"webp"``.
         """

@@ -910,3 +910,34 @@ R01 publicada em `main` (`b3dae3f`); a R02 começa com a leitura obrigatória da
   corrigidos, um ficou como contrato documentado.
 - Publicado: `1d11f9f`. Gate: 8467 passed, 59 skipped; ruff, formatação, pyright e
   `uv lock --check` limpos.
+
+## 2026-10-17 · A revisão do `22ee7a7` pedida pelo Story Creator (Claude, a pedido do dono)
+
+- O Story Creator perguntou se as suas regras de cobrança se cumprem com o `22ee7a7`. Por sondas
+  (o `LLM` real sobre o `FakeProvider`, e respostas dos tipos dos SDKs): uma resposta entregue sem
+  usage ficava sem tecto; a Images API (`usage: null`) e o Gemini (`usage_metadata` vazio) davam um
+  $0 conhecido; faltavam os preços do Sonnet 5.5 e do Haiku 5.5, e o Sonnet 5.5 recusa um
+  `tool_choice` forçado; o `get()` do catálogo dava `None` a modelos que o adaptador encaminha.
+- O dono abriu uma sessão para cada grupo; cada uma deixou um commit num branch. O coordenador
+  rebaseou os dois sobre `76cf147`, resolveu o conflito do `CHANGELOG` com a C05.4, tirou a D67 do
+  commit do meter (o blackboard só muda no checkout principal) e deu os números: D67 ao meter, D68
+  ao catálogo (revê uma frase da D63). A frente C passa a numerar a partir da D69.
+- Ver a secção "Em revisão" do `BOARD.md`. Nada publicado nem aplicado.
+- Publicado a 2026-10-17 pelo dono: #74 (`142f48e`), #76 (`67d6a63`) e #73 (`ebac96d`), depois do
+  #75 (`00ce2ee`), que pôs o CI do `main` verde outra vez. Dois testes instáveis apareceram pelo
+  caminho: o de regex em macOS contava ticks (corrigido no #73, `35c7a74`), e o do stream numa
+  thread em Linux era um bug real do executor (#76, gh-105836; ver `FINDINGS.md`).
+- Falta: o teste ao vivo do Sonnet 5.5 e do Haiku 5.5, e a decisão sobre o `Cost` em cada
+  `Attempt` (D67).
+
+## 2026-12-22 · Alternativas, dois erros de custo e actualização (Claude, a pedido do dono)
+
+- O dono pediu alternativas para projectos que não podem depender deste. Recomendação: Pydantic AI,
+  com um protótipo em `blackboard/prototypes/2026-12-pydantic-ai/`. O protótipo mostrou dois erros
+  nossos, corrigidos no mesmo dia: a escrita na cache da OpenAI e o limite que parou a execução.
+- SDKs, modelos, preços e regras actualizados pelas páginas dos fornecedores desse dia: doze modelos
+  novos, e fora os desligados até 2026-12-15 (`gpt-5`, `o3`, `claude-sonnet-4-5` e outros).
+- Ao vivo: onze modelos da OpenAI, da Gemini e da Meta passaram os sete cenários. Os agentes com
+  várias tools em paralelo na Gemini ficaram confirmados. Por correr: Anthropic e xAI (contas sem
+  crédito), `gemini-4-neon` e as imagens da Gemini (projecto pago).
+- Publicado no PR #81, por integrar no `main`. Três achados novos em `FINDINGS.md`.

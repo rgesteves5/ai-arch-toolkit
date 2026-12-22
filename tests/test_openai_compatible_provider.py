@@ -456,6 +456,17 @@ class TestExtractUsage:
         assert usage.input_tokens == 0
         assert usage.cache_read_tokens == 20
 
+    def test_cache_write_tokens(self):
+        sdk_usage = SimpleNamespace(
+            prompt_tokens=100,
+            completion_tokens=50,
+            prompt_tokens_details=SimpleNamespace(cached_tokens=20, cache_write_tokens=70),
+        )
+        usage = _extract_usage(sdk_usage)
+        assert usage.input_tokens == 10
+        assert usage.cache_read_tokens == 20
+        assert usage.cache_write_tokens == 70
+
     def test_cache_read_tokens_none_details(self):
         sdk_usage = SimpleNamespace(
             prompt_tokens=100, completion_tokens=50, prompt_tokens_details=None
@@ -633,10 +644,10 @@ class TestComplete:
 class TestErrors:
     @staticmethod
     def _status_error(cls: type[Exception], status: int, **headers: str) -> Exception:
-        import httpx
+        import httpx2
 
-        request = httpx.Request("POST", f"{LOCAL}/chat/completions")
-        response = httpx.Response(status, headers=headers, request=request)
+        request = httpx2.Request("POST", f"{LOCAL}/chat/completions")
+        response = httpx2.Response(status, headers=headers, request=request)
         return cls("error", response=response, body={"error": "boom"})
 
     async def test_rate_limit_error(self):
@@ -666,10 +677,10 @@ class TestErrors:
         [("APIConnectionError", ConnectionError), ("APITimeoutError", TimeoutError)],
     )
     async def test_network_failures_become_builtin_errors(self, sdk_error, expected):
-        import httpx
+        import httpx2
         import openai as openai_sdk
 
-        request = httpx.Request("POST", f"{LOCAL}/chat/completions")
+        request = httpx2.Request("POST", f"{LOCAL}/chat/completions")
         client = AsyncMock()
         client.chat.completions.create.side_effect = getattr(openai_sdk, sdk_error)(
             request=request

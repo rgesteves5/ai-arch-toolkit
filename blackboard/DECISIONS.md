@@ -1237,3 +1237,83 @@ Só acrescentar. Uma decisão revista ganha uma nova entrada que diz qual substi
 - **Consequência:**
   - quem usava o `run_command` em Windows deixa de o ter: é uma quebra (`CHANGELOG`);
   - o `python_repl` tem o mesmo risco com o `re` e fica nos achados.
+
+## D67 · Uma resposta entregue sem usage tem tecto, como uma falha, e conta-se à parte (revisão do 22ee7a7)
+
+- **Contexto:**
+  - O Story Creator cobra aos autores pelo meter do toolkit: o autor paga só o que lhe foi
+    entregue, nunca as tentativas falhadas; uma resposta entregue sem usage tem de dar alarme e
+    nunca contar como grátis; $0 só pode ser um $0 real.
+  - A revisão do `22ee7a7` achou três casos, provados com o `LLM` real sobre o `FakeProvider` e
+    com respostas finais dos tipos dos SDKs pelo `provider._answer`:
+    - uma resposta entregue sem usage liquidava como desconhecida sem tecto (`cost_at_most`
+      `None`), quando uma falha que pode ter sido cobrada tem o tecto da D49;
+    - uma resposta da Images API com `usage: null` liquidava a $0 conhecido (`Usage(image_count=n)`
+      contava como usage reportado, e o gpt-image-1 cobra por tokens);
+    - uma resposta do Gemini com um `usage_metadata` sem nenhum contador liquidava a $0 conhecido
+      (lido como zeros). Num stream, um `usage_metadata` vazio no último chunk escondia o que um
+      chunk anterior tinha reportado.
+- **Decisão** (pedida pela sessão coordenadora a 2026-10-17; o dono pode revê-la):
+  - Uma resposta entregue sem usage, e sem custo reportado pelo provider, liquida como uma falha
+    que pode ter sido cobrada: `Cost.unknown("the provider reported no usage", at_most=...)`, com
+    a reserva estrita quando existe, senão o pior caso dos factos do pedido, medidos então, ao
+    preço do pricer da execução (D49). O store calcula o tecto fora do lock, pelo mesmo
+    `_bounded` das falhas, num método novo: `MeterOperation.settle_unmeasured(usage=, reason=)`.
+  - O sinal fica distinto: `MeterSnapshot.unmeasured_delivery_count` e
+    `BudgetReport.unmeasured_delivery_count` (com `to_dict`) contam os resultados entregues cujo
+    custo não foi medido — toda a liquidação (`settled`) com um custo que não é conhecido, com ou
+    sem tecto. Cada um conta também em `uncertain_cost_count` ou em `unknown_cost_count`. No
+    stream de auditoria o caso continua a ser um `UsageEvent` com `status == "settled"` e um custo
+    que não é conhecido; o teste de conservação deriva o contador dos eventos.
+  - **Images API:** `images_usage` devolve `None` (não reportado) para uma resposta sem `usage`,
+    salvo num modelo cobrado por imagem, onde as imagens desenhadas são a conta. O facto é da
+    tabela do adapter: `ImageModel.per_image`, verdadeiro só no `muse-image-` da Meta
+    (https://dev.meta.ai/docs/pricing-rate-limits).
+  - **Gemini:** um `usage_metadata` só é usage reportado quando tem um dos contadores de que o
+    toolkit faz o preço (prompt, candidates, thoughts, cached, tool-use). Só o total não chega:
+    não se separa em entrada e saída. O stream junta o último `usage_metadata` que reporta.
+- **Alternativas rejeitadas:**
+  - **Deixar sem tecto:** um tecto de custo com `unpriced="fail_closed"`, ou um `SharedBudget`,
+    fecha-se à primeira resposta sem usage, e o relatório não diz quanto pode ter custado.
+  - **Contar só pelo tecto, sem contador próprio:** uma resposta entregue sem custo medido ficava
+    igual a uma falha, e uma app que cobra deixava de saber que tem de dar alarme.
+  - **Usar o `per_image` da tabela de preços no adapter:** nenhum adapter lê os preços; a regra
+    por modelo vive na tabela do adapter.
+- **Consequência:**
+  - Num run só a medir, uma resposta sem usage passa de `unknown_cost_count` a `uncertain_cost`
+    com tecto, entra em `cost_at_most` e no `max_cost`, e já não fecha um budget `fail_closed`.
+    O teste de contrato que afirmava o tecto ausente corrige-se.
+  - **Em aberto, para o dono decidir:** pôr em cada `Attempt` (`core/_response.py`) o `Cost` com
+    que liquidou, para uma app separar o entregue do falhado sem um sink. Não foi feito.
+
+## D68 · O `get()` do catálogo dá os factos do adaptador a um modelo que ele encaminha (revê a D63; revisão do 22ee7a7)
+
+- **Contexto:**
+  - A D63 respondeu ao dono que "um modelo que a framework não conhece dá `None`". Mas o
+    adaptador corre qualquer id que encaminha, pela sua tabela ou pelas regras actuais do
+    fornecedor, e sabe os factos dele: `model_catalog.get("gpt-5.6-luna")` dava `None` enquanto
+    `OpenAIProvider.model_facts("gpt-5.6-luna")` sabia os esforços.
+  - O Story Creator lia por isso o privado `type(llm._provider).model_facts(model)` para levar um
+    esforço a um que o modelo aceita. O único caminho público era registar uma entrada vazia.
+- **Decisão** (pedida pela sessão coordenadora a 2026-10-17; o dono pode revê-la):
+  - `get(model)` de um id que nenhuma camada nomeia, mas que encaminha para um adaptador, dá uma
+    entrada só com os factos desse adaptador (`kind="adapter"`); o que o fornecedor publica
+    (limites, modalidades) fica `None`.
+  - Continua `None`: num namespace de uma app (`provider="ollama"`), para um id que encaminha para
+    outro fornecedor, com `defaults=False`, sem o SDK do adaptador, e depois de `unregister()`.
+  - `entries()` não muda: lista só os modelos que uma camada nomeia, porque um adaptador tem
+    regras, não uma lista de modelos.
+  - `unregister()` guarda os ids que esqueceu, para que os factos do adaptador fiquem escondidos
+    até `reset()` ou a um novo `register()`/`load()`; sem isso, `unregister()` deixava de esquecer
+    estes modelos.
+- **Substitui** a frase da D63 "um modelo que a framework não conhece dá `None`": passa a valer só
+  para um modelo que nenhum adaptador encaminha. O resto da D63 fica: `None` é desconhecido, nunca
+  "não", e nenhum adaptador lê o catálogo.
+- **Alternativas rejeitadas:**
+  - **pôr cada modelo novo na semente:** a semente guarda o que o fornecedor publica, com página e
+    data, e um modelo novo ficava sem factos até à actualização seguinte;
+  - **listar estes modelos em `entries()`:** o adaptador não os sabe enumerar.
+- **Consequência:**
+  - O Story Creator pode largar as duas voltas: o `model_facts` privado e o `register()` vazio.
+  - O `test_core_exports` afirmava `None` para a variante `claude-haiku-4-5-turbo`; passa a afirmar
+    o que verificava: a variante não herda a entrada do Haiku 4.5.

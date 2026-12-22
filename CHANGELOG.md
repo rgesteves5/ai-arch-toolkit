@@ -136,6 +136,46 @@ English Wikipedia is the default, where the MediaWiki tools defaulted to the Eng
 tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,000).
 
 ### Added
+- **Models released up to 2026-12-22**, each with its price, catalog seed entry and probe
+  inventory entry, from the providers' pages read that day (live results in
+  `docs/model-compatibility.md`):
+  - Anthropic: Claude Opus 5.6 (`claude-opus-5-6`: $4 in and $20 out, fast mode $8 and $40) and
+    Sonnet 5.6 (`claude-sonnet-5-6`: $2 and $10), with cache reads at 5% of input. Both always
+    think, at `medium` by default, and refuse a forced `tool_choice`. Not run live yet.
+  - OpenAI: GPT-6.3 Astra and GPT-6.2 Astra (`gpt-6.3-astra`, `gpt-6.2-astra`: $8 and $40) and
+    GPT-6.2 Sol (`gpt-6.2-sol`: $2 and $10), with batch, fast and long-context rates; Astra's
+    rules. GPT-6.2 Cyber and GPT Rosalind Research are priced only.
+  - Gemini: Gemini 4 Neon (`gemini-4-neon`: $3 and $15) and Gemini Helium (`gemini-helium`: $1.50
+    and $7.50), thinking up to `xhigh`, Helium also at `minimal`; Nano Banana 3
+    (`gemini-nano-banana-3`), which also draws at `8K`. The 1.25x price of cache writes on the
+    Gemini 4 models starts on 2027-01-12 in the table, as Google announced; `google-genai` does
+    not report those tokens yet, so they are not charged.
+  - Meta: Muse Ember 1.1 (`muse-ember-1.1`: $0.07 and $0.35) and Muse Image 2 (`muse-image-2.0`,
+    $0.01 an image): the exact size asked, ratios from 1:4 to 4:1, and up to 10 input images. It
+    draws only through `generate_image()`.
+- `resolution="8K"` for `generate_image()`, on the models that draw it.
+- Fast-mode prices of GPT-5.5, 5.4, 5.4 mini, 5.2, 5.1, 4.1, 4.1 mini, 4o and 4o mini, and GPT-5.5
+  Pro's long-context rates.
+- **Models released up to 2026-11-17**, each with its price, catalog seed entry and probe
+  inventory entry (none run live yet), from the providers' pages read that day:
+  - Anthropic: Claude Fable 5.2 (`claude-fable-5-2`) and Mythos 5.2 (`claude-mythos-5-2`, priced
+    and ruled only, not in the inventory): $8 in and $40 out, cache reads $0.20, batch at half,
+    fast mode $16 and $80. Both refuse a forced `tool_choice` and sampling parameters, and take
+    the five efforts.
+  - OpenAI: GPT-6.1 Terra (`gpt-6.1-terra`): $1 and $5, long-context over 272K, batch and fast
+    rates; Sol and Luna's rules (`none` to `max`, `medium` by default, sampling only at `none`).
+    GPT-6 Cyber and GPT-6 Rosalind are priced. GPT Image 2.6 (`gpt-image-2.6-sunburst`,
+    `gpt-image-2.6-flare`), at the 2.5 models' rates and rules; the hosted `image_generation`
+    tool refuses them with `RequestError`, as OpenAI's tool guide does.
+  - Gemini: Gemini 4 Carbon, Argon and Hydrogen (`gemini-4-carbon`, `gemini-4-argon`,
+    `gemini-4-hydrogen`): thinking at `low`, `medium` or `high`, and `xhigh` on Hydrogen; Carbon
+    and Argon cost $2 and $10 through 2026-11-30, then $4 and $20. Nano Banana 2.1
+    (`gemini-nano-banana-2.1`), the image model that replaces 3.1 Flash Image: 1K, 2K and 4K
+    images (3,780 tokens at 4K), the 3.1 Flash Image ratios.
+  - Meta: Muse Wonder (`muse-wonder-1.0`, preview) and Muse Ember (`muse-ember-1.0`, with a
+    long-context price over 200K input tokens). `create_provider()` routes the `muse-wonder-` and
+    `muse-ember-` prefixes to Meta; both reason at `"max"` when no effort is sent, and a turn's
+    reasoning is replayed only within its family.
 - **`Agent.iter_sync()`**, returning a `SyncAgentExecution` (exported from
   `ai_arch_toolkit.toolkit.agents`): an agent's events, the LLM calls' tokens included, from
   synchronous code, then the same `AgentResult` as `run_sync()`. `with`, or `close()`, stops the
@@ -510,6 +550,39 @@ tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,0
   [docs/agents.md](docs/agents.md#file-backed-agent-manifests).
 
 ### Changed
+- Dependencies upgraded (`uv lock --upgrade`, 2026-12-22): `anthropic` 2.24, `openai` 3.74,
+  `google-genai` 3.12, `protobuf` 7.37, `ruff` 0.17.8; `xai-sdk` stays at 1.21. The lowest
+  supported versions are the same, and the suite passes on them.
+- From GPT-6.2 on, and for an OpenAI model not listed, the system prompt is sent as a `developer`
+  message that opens the input. These models place `instructions` after the input, which left the
+  system prompt out of the prompt cache: every call paid for it in full.
+- Claude Opus 4.8 has no fast-mode price: Anthropic removed the mode on 2026-11-30.
+  `gpt-6-rosalind` costs $10 and $50 through 2026-12-31, then $15 and $75.
+- Dependencies upgraded within their majors (`uv lock --upgrade`, 2026-11-17): `openai` 3.52,
+  `anthropic` 1.17, `google-genai` 2.34, `xai-sdk` 1.21, `protobuf` 7.36. The `openai` and
+  `meta` extras now require `openai>=3.41`, the first release that types a response's
+  `tool_usage`; the `gemini` extra requires `google-genai>=2.30.1`, the first that continues a
+  Gemini 4 answer stopped at a request's output cap (`finish_reason` `CONTINUATION`).
+- **Breaking: `anthropic` 2 and `google-genai` 3.** The `anthropic` extra requires
+  `anthropic>=2.0,<3` and the `gemini` extra `google-genai>=3.3,<4` (3.3 types the `xhigh`
+  thinking level). `httpx` is no longer installed: both SDKs send through `httpx2`.
+  - Claude requests go on API version 2026-10-21
+    ([migration guide](https://platform.claude.com/docs/en/api/migration-2026-10-21)), which
+    refuses `temperature`, `top_p` and `top_k` on every model. A request that sends them to a
+    model that samples (Claude 4.6 and older; the `LLM` sends `temperature=0.0` by default) stays
+    on `2023-06-01`, the version that takes them, and so does a batch with such a line, so their
+    output does not change. Every other request goes on 2026-10-21.
+  - The API key goes in `Authorization: Bearer` instead of `X-Api-Key`: a proxy or gateway behind
+    a custom `base_url` that reads `X-Api-Key` must read `Authorization`.
+  - A `DocumentPart` in an assistant message raises `RequestError`: 2026-10-21 refuses it, and a
+    document belongs in a user message.
+  - Gemini requests go on API version `v1`, google-genai 3's default and Google's stable version,
+    set in code so `GOOGLE_GENAI_API_VERSION` cannot change it; `gemini-3.1-pro-preview`,
+    `gemini-3-flash-preview` and `gemini-3.1-flash-lite-preview`, served on `v1beta` only, go
+    there ([API versions](https://aistudio.google.com/docs/api-versions)).
+- `gpt-5.6-sol`'s promotional price runs through 2026-11-30, as OpenAI's pages now say (it ended
+  on 2026-11-21 in the table). From 2026-12-01, `gemini-2.5-pro` is priced at `gemini-3.8-flash`'s
+  rates and `gemini-2.5-flash` at `gemini-3.5-flash-lite`'s, since Google routes and bills them so.
 - Under a meter, a reply delivered without its usage (and without a cost the provider reported)
   is settled as a failure that may have been billed is (D49, D67): an unknown cost, at most the
   call's strict hold, or else the worst case of its request's facts at the run's prices. It was an
@@ -1106,6 +1179,32 @@ tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,0
   - `select` or `serialize_as` on an inline template (they were ignored).
 
 ### Fixed
+- **OpenAI's cache writes are counted and priced.** GPT-5.6 and later bill the tokens they write to
+  the prompt cache at 1.25x the input rate and report them, but the adapters read them as plain
+  input: `Usage.cache_write_tokens` was 0 and `Response.cost` came out up to 20% low on a long new
+  prompt. A model with no cache-write rate of its own bills them as plain input.
+- **A budget report names the cap that stopped the run.** Under `reserve="strict"` a call whose
+  worst case does not fit is refused before the spend reaches the cap, and the report then said
+  `over_budget=False` and `breached=()`. `breached` now holds that cap too, and the run's result
+  has it in `FlowResult.denied_by`.
+- `gemini-2.5-flash-lite` thinks again: Google answers it with a 400 on API version `v1`
+  ("Thinking is not enabled"), so its requests go to `v1beta`.
+- An answer of a Claude 5.6 model that never matched its `output_schema`
+  (`schema_enforcement_failed`) raises `ResponseError`, with its usage, instead of passing its
+  broken text for an answer; in a batch it is a `BatchResult` with an `error`.
+- A `react` agent with `show_turn_counter` keeps each counter message in its history. Dropping it
+  on the next turn rewrote the history under the model's thinking, which Claude Opus 5.6, Sonnet
+  5.6, Fable 5.2 and Mythos 5.1 and 5.2 answer with a 400.
+- `SyncFlowExecution.result` and `SyncAgentExecution.result` show the run's result once the
+  consumer has received its `flow_end`, as the async executions do. The sync bridge runs ahead
+  of its consumer, so the result could show while the run's last events were still unread,
+  depending on how the threads were scheduled (it did on Linux).
+- With `openai` 3.41 or later, a turn that drew with the hosted `image_generation` tool lost the
+  image's tokens and cost: the SDK now types `tool_usage`, which the adapter read from the
+  response's untyped extras. It reads the typed field; output details left out count as image
+  tokens.
+- Gemini batch cache reads are priced at the standard rate, as Google bills them, on 2.5 Pro,
+  2.5 Flash, 2.5 Flash-Lite, 3.1 Pro Preview and 3 Flash Preview; the table halved them.
 - In an iterated flow, the `llm_event`s of an LLM call made in another thread (a
   `complete_sync` in `asyncio.to_thread`, or one that blocks the step) are no longer lost when the
   step has the call's answer before the loop turns again: CPython 3.13.12+ resolves a
@@ -1632,6 +1731,18 @@ tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,0
   docstring now warns that rollouts re-run their tools, so tool side effects repeat.
 
 ### Removed
+- The prices, rules and catalog entries of the models shut down by 2026-12-22: `gpt-5`,
+  `gpt-5-mini`, `gpt-5-nano`, `gpt-5-pro` and `o3` (2026-12-11), `gpt-image-1.5`,
+  `chatgpt-image-latest` and `gpt-image-1-mini` (2026-12-01), `claude-sonnet-4-5` (2026-11-30),
+  `gemini-3-pro-preview`, `gemini-3.1-flash-lite-preview`, `grok-build-0.1` (2026-11-19) and
+  Muse Spark's contributor tiers (2026-12-16). Under a `MeterScope` they raise
+  `UnpricedModelError`. `gemini-4-argon` (2026-12-15) left the catalog only: Carbon answers it, at
+  its price. The examples and scripts use `gpt-6-luna` and `gemini-3.1-flash-lite` instead.
+- The prices, rules and catalog entries of the models shut down by 2026-11-17: `gpt-4o-2024-05-13`
+  (now priced as `gpt-4o`) and `gpt-image-1` (2026-10-23), `o4-mini-deep-research`
+  (2026-07-23), and `grok-imagine-image-quality` (2026-11-02; xAI serves it with
+  `grok-imagine-image-2.0` at quality `low`, and reports its cost). Under a `MeterScope` the
+  unpriced ones raise `UnpricedModelError`.
 - The prices and per-model rules of the OpenAI models shut down by 2026-10-23
   (https://developers.openai.com/api/docs/deprecations): `gpt-3.5-turbo`, `gpt-4`, `gpt-4-turbo`,
   `gpt-4.1-nano`, `o1`, `o1-pro`, `o3-mini` and `o4-mini`, with their snapshots, and

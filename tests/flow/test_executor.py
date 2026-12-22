@@ -110,6 +110,45 @@ class TestSequentialExecution:
         assert result.trace.metadata["meter"]["over_budget"] is True
         assert result.trace.steps[-1].name == "budget_exceeded"
 
+    async def test_a_strict_budget_reports_the_cap_that_refused_the_call(self) -> None:
+        # The second call's worst case does not fit, so the spend never reaches the cap: the
+        # report still says which cap stopped the run.
+        cap = 0.016  # a call settles at $0.003 and holds at least $0.015
+        usage = Usage(input_tokens=1000, output_tokens=5)
+        llm, provider = fake_llm(
+            Response(text="ok", usage=usage, model=_MODEL), model=_MODEL, max_tokens=1000
+        )
+
+        async def spend(snap: StateSnapshot) -> Result:
+            await llm.complete("hi")
+            return Result(value="spent")
+
+        flow = Flow(
+            Step(name="a", fn=spend),
+            Step(name="b", fn=spend),
+            name="strict",
+            budget_policy=BudgetPolicy(max_cost=cap, reserve="strict"),
+        )
+        result = await flow.run(State())
+
+        assert provider.calls == 1
+        report = result.meter
+        assert report is not None and 0 < report.cost < cap
+        assert report.over_budget and report.breached == ("cost",)
+        assert result.trace.metadata["meter"]["breached"] == ["cost"]
+
+    async def test_a_run_no_cap_stopped_reports_none(self) -> None:
+        llm = _metered_llm()
+
+        async def spend(snap: StateSnapshot) -> Result:
+            await llm.complete("hi")
+            return Result(value="spent")
+
+        policy = BudgetPolicy(max_cost=1.0, reserve="strict")
+        result = await Flow(Step(name="a", fn=spend), budget_policy=policy).run(State())
+        report = result.meter
+        assert report is not None and not report.over_budget and report.breached == ()
+
     async def test_cumulative_token_budget_stops_flow(self) -> None:
         llm = _metered_llm()  # each call reports 1005 tokens
 

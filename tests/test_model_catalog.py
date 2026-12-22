@@ -99,11 +99,11 @@ def test_an_app_namespace_never_shadows_the_providers_own_entry() -> None:
 
 
 def test_an_unknown_model_or_provider_is_none() -> None:
-    catalog = _catalog(ModelCapabilities(provider="openai", model="gpt-5", context_window=1))
+    catalog = _catalog(ModelCapabilities(provider="openai", model="gpt-5.4", context_window=1))
 
     assert catalog.get("gpt-7") is None
     assert catalog.get("llama3") is None  # no provider claims it
-    assert catalog.get("gpt-5", provider="ollama") is None
+    assert catalog.get("gpt-5.4", provider="ollama") is None
 
 
 def test_an_alias_that_names_another_entry_is_refused() -> None:
@@ -207,12 +207,12 @@ def test_a_registered_fact_without_a_source_is_an_override() -> None:
 
 def test_load_wins_over_the_seed_register_over_load_and_reset_restores(tmp_path: Path) -> None:
     catalog = ModelCatalog()
-    seeded = catalog.get("gpt-5")
+    seeded = catalog.get("gpt-5.4")
     assert seeded is not None and seeded.context_window is not None
     path = _write(
         tmp_path,
         """
-[openai."gpt-5"]
+[openai."gpt-5.4"]
 context_window = 1_234
 output_token_limit = 99
 source = { kind = "probe", ref = "run 1", verified_at = 2026-10-08 }
@@ -220,12 +220,12 @@ source = { kind = "probe", ref = "run 1", verified_at = 2026-10-08 }
     )
 
     catalog.load(path)
-    loaded = catalog.get("gpt-5")
+    loaded = catalog.get("gpt-5.4")
     assert loaded is not None and (loaded.context_window, loaded.output_token_limit) == (1_234, 99)
     assert loaded.tools == seeded.tools  # the facts it does not name stay
 
-    catalog.register(ModelCapabilities(provider="openai", model="gpt-5", context_window=5))
-    registered = catalog.get("gpt-5")
+    catalog.register(ModelCapabilities(provider="openai", model="gpt-5.4", context_window=5))
+    registered = catalog.get("gpt-5.4")
     assert registered is not None and (
         registered.context_window,
         registered.output_token_limit,
@@ -235,18 +235,18 @@ source = { kind = "probe", ref = "run 1", verified_at = 2026-10-08 }
     )
 
     catalog.reset()
-    assert catalog.get("gpt-5") == seeded
+    assert catalog.get("gpt-5.4") == seeded
 
 
 def test_replace_drops_every_fact_below_it() -> None:
     catalog = ModelCatalog()
-    assert (seeded := catalog.get("gpt-5")) is not None and seeded.context_window is not None
+    assert (seeded := catalog.get("gpt-5.4")) is not None and seeded.context_window is not None
 
     catalog.register(
-        ModelCapabilities(provider="openai", model="gpt-5", tools=False), replace=True
+        ModelCapabilities(provider="openai", model="gpt-5.4", tools=False), replace=True
     )
 
-    found = catalog.get("gpt-5")
+    found = catalog.get("gpt-5.4")
     assert found is not None
     assert found.tools is False
     assert found.context_window is None and found.thinking_efforts is None
@@ -254,19 +254,19 @@ def test_replace_drops_every_fact_below_it() -> None:
 
 def test_unregister_removes_an_entry_until_reset() -> None:
     catalog = ModelCatalog()
-    assert catalog.get("gpt-5") is not None
+    assert catalog.get("gpt-5.4") is not None
 
-    catalog.unregister("gpt-5")
-    assert catalog.get("gpt-5") is None
-    assert all(entry.model != "gpt-5" for entry in catalog.entries())
+    catalog.unregister("gpt-5.4")
+    assert catalog.get("gpt-5.4") is None
+    assert all(entry.model != "gpt-5.4" for entry in catalog.entries())
 
     catalog.reset()
-    assert catalog.get("gpt-5") is not None
+    assert catalog.get("gpt-5.4") is not None
 
 
 def test_a_catalog_without_defaults_starts_empty() -> None:
     assert ModelCatalog(defaults=False).entries() == []
-    assert ModelCatalog(defaults=False).get("gpt-5") is None
+    assert ModelCatalog(defaults=False).get("gpt-5.4") is None
 
 
 def test_entries_filter_by_provider_and_come_sorted() -> None:
@@ -783,10 +783,16 @@ def test_a_gemini_image_model_reads_the_pdfs_its_completions_carry() -> None:
     assert found.input_modalities == frozenset({"text", "image", "pdf"})
 
 
-def test_the_images_api_narrows_a_published_text_output() -> None:
-    """GPT Image 1.5's page says it writes images and text; the Images API, the adapter's only
-    way to it, answers with images (C06.1)."""
-    found = model_catalog.get("gpt-image-1.5")
+def test_the_images_api_narrows_a_published_text_output(tmp_path: Path) -> None:
+    """A page may say a GPT Image model writes images and text, as GPT Image 1.5's did; the Images
+    API, the adapter's only way to it, answers with images (C06.1)."""
+    catalog = ModelCatalog()
+    catalog.load(
+        _write(
+            tmp_path, f'[openai."gpt-image-2"]\noutput_modalities = ["image", "text"]\n{_SOURCE}\n'
+        )
+    )
+    found = catalog.get("gpt-image-2")
 
     assert found is not None and found.output_modalities == frozenset({"image"})
     source = found.provenance("output_modalities")

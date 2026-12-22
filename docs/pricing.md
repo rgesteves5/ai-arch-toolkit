@@ -133,7 +133,7 @@ each request the service accepts is charged at the `[tools.my_search]` price.
 
 A model id is priced by its own entry, or as a dated snapshot of an entry:
 `claude-haiku-4-5-20251001`, `gpt-4o-2024-08-06`, `grok-4-0709`, and `-latest` ids take the price of
-the id they snapshot, unless they have an entry of their own (`gpt-4o-2024-05-13` does). A variant
+the id they snapshot, unless they have an entry of their own (as `gpt-4o-2024-05-13` had). A variant
 never inherits the entry its name starts with: `o3-pro`, `gpt-4o-audio-preview`, and
 `gemini-2.5-flash-image` have no price from `o3`, `gpt-4o`, or `gemini-2.5-flash`.
 `register()` is exact by default and also covers the model's dated snapshots;
@@ -145,7 +145,8 @@ same options per entry: `aliases = [...]` for other ids billed at the entry's ra
 `ModelPricing` also supports cache, batch, long-context, and fast-mode rates. Mode-specific
 cache and long-context fields (`batch_cache_*`, `batch_long_context_*`, `fast_cache_*`, and
 `fast_long_context_*`) allow these tariffs to combine correctly; omitted fields fall back to
-the selected mode's base rates, then standard rates. The prompt measured against
+the selected mode's base rates, then standard rates. Tokens written to a cache with no
+`cache_write` rate are billed as plain input. The prompt measured against
 `long_context_threshold` is the input with its cache writes and reads. By default a prompt pays
 the long-context rates only over the threshold, as Claude Haiku 5.5 does (a prompt over 100,000
 tokens pays five times every rate, batch included; 100,000 itself pays the standard ones);

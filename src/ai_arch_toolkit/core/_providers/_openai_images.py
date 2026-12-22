@@ -2,9 +2,9 @@
 
 ``POST /v1/images/generations`` draws from a prompt, ``POST /v1/images/edits`` from a prompt and
 input images (https://developers.openai.com/api/reference/resources/images). Meta serves both for
-``muse-image-1.0`` (https://dev.meta.ai/docs/image-generation). Each adapter keeps its image
-models' rules as :class:`ImageModel` entries; this module turns the portable options into the
-SDK's request and reads the answer.
+Muse Image (https://dev.meta.ai/docs/muse-image). Each adapter keeps its image models' rules as
+:class:`ImageModel` entries; this module turns the portable options into the SDK's request and
+reads the answer.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, cast
 
-from openai.resources.images import AsyncImages
+import openai
 from openai.types import ImagesResponse
 from openai.types.image_edit_params import ImageEditParamsNonStreaming
 from openai.types.image_generate_params import ImageGenerateParamsNonStreaming
@@ -26,42 +26,47 @@ from ai_arch_toolkit.core._middleware import Request
 from ai_arch_toolkit.core._providers._base import image_bytes, image_media_type, image_prompt
 from ai_arch_toolkit.core._response import GeneratedImage, Response, Usage
 
-type SizeRule = Literal["fixed", "free", "ratio"]
+# Every size is sent in steps of 16 pixels, which OpenAI requires and Meta counts in.
+_STEP = 16
 
-# The three sizes of the GPT Image models before gpt-image-2, by aspect ratio; live,
-# gpt-image-1.5 answers anything else with "Supported sizes are 1024x1024, 1024x1536, 1536x1024,
-# and auto." (I01 check 5).
-_FIXED_SIZES = {1.0: "1024x1024", 2 / 3: "1024x1536", 3 / 2: "1536x1024"}
+# A resolution class is the area of a square with that edge, as Gemini sizes its "1K", "2K" and
+# "4K" images (https://ai.google.dev/gemini-api/docs/generate-content/image-generation).
+_EDGES = {"512": 512, "1K": 1024, "2K": 2048, "4K": 4096, "8K": 8192}
+
+type ImagesParams = ImageGenerateParamsNonStreaming | ImageEditParamsNonStreaming
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SizeLimits:
+    """The ``WIDTHxHEIGHT`` sizes a model draws.
+
+    Attributes:
+        resolutions: The portable resolution classes it draws; empty for a model that reads only
+            the aspect ratio of the size.
+        min_pixels: The fewest pixels an image has.
+        max_pixels: The most; a class above it is drawn at it.
+        max_ratio: How many times longer than the other an edge may be.
+        max_edge: The longest edge, where the provider sets one.
+    """
+
+    resolutions: frozenset[str]
+    min_pixels: int
+    max_pixels: int
+    max_ratio: float
+    max_edge: int | None = None
+
 
 # gpt-image-2 and later take any WIDTHxHEIGHT: "Width and height must both be divisible by 16 and
 # the requested aspect ratio must be between 1:3 and 3:1 ... the maximum supported resolution is
 # 3840x2160", with a total of 655,360 to 8,294,400 pixels
 # (https://developers.openai.com/api/docs/guides/image-generation).
-_STEP = 16
-_MAX_EDGE = 3840
-_MIN_PIXELS = 655_360
-_MAX_PIXELS = 8_294_400
-_MAX_RATIO = 3.0
-
-# A resolution class is the area of a square with that edge, as Gemini sizes its "1K", "2K" and
-# "4K" images (https://ai.google.dev/gemini-api/docs/generate-content/image-generation).
-_EDGES = {"512": 512, "1K": 1024, "2K": 2048, "4K": 4096}
-
-type ImagesParams = ImageGenerateParamsNonStreaming | ImageEditParamsNonStreaming
-
-
-@dataclass(frozen=True, slots=True)
-class SizeTokens:
-    """The image output tokens of one image, by quality and size: the published table of a model
-    with fixed sizes."""
-
-    by_quality: Mapping[str, Mapping[str, int]]
-
-    def count(self, quality: str, size: str | None) -> int:
-        """One image's tokens at ``quality`` and ``size`` (``None``: the model's choice, the
-        largest)."""
-        sizes = self.by_quality[quality]
-        return sizes[size] if size is not None else max(sizes.values())
+GPT_IMAGE_SIZES = SizeLimits(
+    resolutions=frozenset({"1K", "2K", "4K"}),
+    min_pixels=655_360,
+    max_pixels=8_294_400,
+    max_ratio=3.0,
+    max_edge=3840,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,7 +84,7 @@ class TileTokens:
         most is the largest square)."""
         long_tiles = self.tiles[quality]
         if size is None:
-            short_tiles, pixels = long_tiles, _MAX_PIXELS
+            short_tiles, pixels = long_tiles, GPT_IMAGE_SIZES.max_pixels
         else:
             width, height = (int(edge) for edge in size.split("x"))
             # The calculator's own arithmetic: tiles over the ratio, a half to the even tile.
@@ -93,24 +98,25 @@ class ImageModel:
     """What one image model takes on the Images API.
 
     Attributes:
-        size: ``"fixed"`` for the three sizes of the older GPT Image models, ``"free"`` for any
-            size within gpt-image-2's limits, ``"ratio"`` for a model that reads only the aspect
-            ratio of the size (Meta).
+        sizes: The sizes it draws.
         qualities: The quality levels it takes; empty when it takes none.
         max_images: The most images one request returns (``n``).
         max_inputs: The most input images an edit takes.
-        tokens: The image output tokens one image costs, by quality and size, where the provider
-            publishes them; ``None`` for a model billed per image.
+        tokens: The image output tokens one image costs, by quality and size; ``None`` for a
+            model billed per image.
         per_image: Whether the provider bills it per image: the images drawn are then its usage,
             even in an answer that reports no tokens.
+        indexed_inputs: Whether several input images go as ``image[0]``, ``image[1]``… (Meta),
+            not all as ``image[]``, the SDK's name for them.
     """
 
-    size: SizeRule
+    sizes: SizeLimits
     qualities: frozenset[str] = frozenset()
     max_images: int = 10
     max_inputs: int = 16
-    tokens: SizeTokens | TileTokens | None = None
+    tokens: TileTokens | None = None
     per_image: bool = False
+    indexed_inputs: bool = False
 
 
 def image_token_bound(options: ImageRequest, rules: ImageModel) -> int | None:
@@ -119,10 +125,8 @@ def image_token_bound(options: ImageRequest, rules: ImageModel) -> int | None:
     ``"auto"``, whose count OpenAI does not publish). ``None`` without published counts."""
     if rules.tokens is None:
         return None
-    size = image_size(options, rules.size)
-    priced = (
-        rules.tokens.tiles if isinstance(rules.tokens, TileTokens) else rules.tokens.by_quality
-    )
+    size = image_size(options, rules)
+    priced = rules.tokens.tiles
     quality = options.quality
     qualities = [quality] if quality is not None and quality in priced else list(priced)
     return max(rules.tokens.count(level, size) for level in qualities)
@@ -130,55 +134,44 @@ def image_token_bound(options: ImageRequest, rules: ImageModel) -> int | None:
 
 @dataclass(frozen=True, slots=True)
 class ImagesCall:
-    """An Images API request: an edit when it carries input images, else a generation."""
+    """An Images API request: an edit when it carries input images, else a generation. Several
+    images may have to go ``indexed`` (:attr:`ImageModel.indexed_inputs`)."""
 
     params: ImagesParams
     edit: bool
+    indexed: bool = False
 
 
 def _rounded(value: float) -> int:
     return max(_STEP, round(value / _STEP) * _STEP)
 
 
-def _free_size(ratio: float, resolution: str) -> str:
-    """A WIDTHxHEIGHT of ``ratio`` with the area of the resolution class, within the limits."""
-    if not 1 / _MAX_RATIO <= ratio <= _MAX_RATIO:
-        raise RequestError("the aspect ratio must be between 1:3 and 3:1 on this model")
-    pixels = min(_EDGES[resolution] ** 2, _MAX_PIXELS)
-    width, height = math.sqrt(pixels * ratio), math.sqrt(pixels / ratio)
-    scale = min(1.0, _MAX_EDGE / max(width, height))
-    w, h = _rounded(width * scale), _rounded(height * scale)
-    while w * h > _MAX_PIXELS:  # rounding up can step past the cap
-        w, h = (w - _STEP, h) if w >= h else (w, h - _STEP)
-    if w * h < _MIN_PIXELS:
-        raise RequestError(
-            f"resolution {resolution!r} gives {w}x{h}, below this model's {_MIN_PIXELS:,} pixels"
-        )
-    return f"{w}x{h}"
-
-
-def _fixed_size(ratio: float, resolution: str | None) -> str:
-    if resolution not in (None, "1K"):
-        raise RequestError("this model draws at 1K only: resolution must be '1K' or left out")
-    for known, size in _FIXED_SIZES.items():
-        if math.isclose(ratio, known, rel_tol=1e-3):
-            return size
-    raise RequestError("this model takes the aspect ratios 1:1, 2:3 and 3:2 only")
-
-
-def image_size(options: ImageRequest, rule: SizeRule) -> str | None:
+def image_size(options: ImageRequest, rules: ImageModel) -> str | None:
     """The ``size`` for the request's aspect ratio and resolution, or ``None`` for the model's
-    own choice (neither asked)."""
+    own choice (neither asked): the area of the resolution class, within the model's limits."""
     if options.aspect_ratio is None and options.resolution is None:
         return None
-    ratio = options.ratio or 1.0
-    if rule == "fixed":
-        return _fixed_size(ratio, options.resolution)
-    if rule == "ratio":
-        if options.resolution is not None:
+    limits = rules.sizes
+    ratio, resolution = options.ratio or 1.0, options.resolution
+    if resolution is not None and resolution not in limits.resolutions:
+        if not limits.resolutions:
             raise RequestError("this model takes no resolution, only an aspect ratio")
-        return _free_size(ratio, "1K")
-    return _free_size(ratio, options.resolution or "1K")
+        raise RequestError(
+            f"this model takes resolution in {sorted(limits.resolutions)}, not {resolution!r}"
+        )
+    if not 1 / limits.max_ratio <= ratio <= limits.max_ratio:
+        most = f"{limits.max_ratio:g}"
+        raise RequestError(f"the aspect ratio must be between 1:{most} and {most}:1 on this model")
+    pixels = min(_EDGES[resolution or "1K"] ** 2, limits.max_pixels)
+    width, height = math.sqrt(pixels * ratio), math.sqrt(pixels / ratio)
+    scale = min(1.0, limits.max_edge / max(width, height)) if limits.max_edge else 1.0
+    w, h = _rounded(width * scale), _rounded(height * scale)
+    # Rounding can step past a limit; the way back brings the edges closer, within the ratio's.
+    while w * h > limits.max_pixels:
+        w, h = (w - _STEP, h) if w >= h else (w, h - _STEP)
+    while w * h < limits.min_pixels:
+        w, h = (w, h + _STEP) if w >= h else (w + _STEP, h)
+    return f"{w}x{h}"
 
 
 def images_call(model: str, request: Request, rules: ImageModel) -> ImagesCall:
@@ -196,7 +189,7 @@ def images_call(model: str, request: Request, rules: ImageModel) -> ImagesCall:
     params: ImageGenerateParamsNonStreaming = {"model": model, "prompt": prompt}
     if options.n != 1:
         params["n"] = options.n
-    if (size := image_size(options, rules.size)) is not None:
+    if (size := image_size(options, rules)) is not None:
         params["size"] = size
     if options.quality is not None:
         params["quality"] = cast("Literal['low']", options.quality)
@@ -209,16 +202,28 @@ def images_call(model: str, request: Request, rules: ImageModel) -> ImagesCall:
     ]
     # One image goes as one file: the SDK names a list's files "image[]", which Meta refuses
     # ("use image[N] with indices numbered consecutively from 0"; live, I03).
-    edit = cast(
-        "ImageEditParamsNonStreaming", {**params, "image": files[0] if len(files) == 1 else files}
+    several = len(files) > 1
+    edit = cast("ImageEditParamsNonStreaming", {**params, "image": files if several else files[0]})
+    return ImagesCall(edit, edit=True, indexed=several and rules.indexed_inputs)
+
+
+async def send_images(client: openai.AsyncOpenAI, call: ImagesCall) -> ImagesResponse:
+    if not call.edit:
+        params = cast("ImageGenerateParamsNonStreaming", call.params)
+        return await client.images.generate(**params)
+    if not call.indexed:
+        return await client.images.edit(**cast("ImageEditParamsNonStreaming", call.params))
+    # ``images.edit`` cannot name the files otherwise, so the request it would send goes through
+    # the client's own ``post``.
+    fields = dict(call.params)
+    files = cast("list[tuple[str, bytes, str]]", fields.pop("image"))
+    return await client.post(
+        "/images/edits",
+        cast_to=ImagesResponse,
+        body=fields,
+        files=[(f"image[{index}]", file) for index, file in enumerate(files)],
+        options={"headers": {"Content-Type": "multipart/form-data"}},
     )
-    return ImagesCall(edit, edit=True)
-
-
-async def send_images(images: AsyncImages, call: ImagesCall) -> ImagesResponse:
-    if call.edit:
-        return await images.edit(**cast("ImageEditParamsNonStreaming", call.params))
-    return await images.generate(**cast("ImageGenerateParamsNonStreaming", call.params))
 
 
 def images_response(final: ImagesResponse, model: str) -> Response:
