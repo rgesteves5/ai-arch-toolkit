@@ -498,6 +498,10 @@ class OpenAICompatibleProvider(
             )
         params["reasoning_effort"] = cast("ReasoningEffort", effort)
 
+    def output_token_bound(self, prepared: Prepared[Params]) -> int | None:
+        """``max_tokens``, under whichever name the caller gave it (:func:`_forward`)."""
+        return prepared.params.get("max_tokens")
+
     async def send(self, prepared: Prepared[Params]) -> ChatCompletion:
         return await self._client.chat.completions.create(**prepared.params)
 

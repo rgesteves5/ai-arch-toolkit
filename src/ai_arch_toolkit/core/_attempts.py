@@ -125,13 +125,15 @@ def _request_size(request: Request) -> tuple[int, int]:
 def request_facts(
     owner: LLM,
     request: Request,
+    prepared: object,
     mode: Literal["complete", "stream"],
     scope: MeterScope,
     *,
     sized: bool = False,
     parent_span_id: str | None = None,
 ) -> OperationRequest:
-    """Build neutral facts, stringifying content only for strict admission or a soft failure."""
+    """Build neutral facts about ``request``, as the adapter ``prepared`` it, stringifying content
+    only for strict admission or a soft failure."""
     controller = scope.controller
     # A shared cost ceiling holds every call's worst case, which needs the size (D57).
     wants_size = sized or (scope.shared is not None and scope.shared.bounds_cost)
@@ -148,7 +150,7 @@ def request_facts(
         mode=mode,
         model=owner._model,
         provider=owner._provider_name,
-        declared_max_output_tokens=_max_output_tokens(owner, request),
+        declared_max_output_tokens=_max_output_tokens(owner, request, prepared),
         declared_images=request.image.n if request.image is not None else 0,
         declared_image_tokens=(
             owner._provider.image_token_bound(request.image) if request.image is not None else None
@@ -159,13 +161,12 @@ def request_facts(
     )
 
 
-def _max_output_tokens(owner: LLM, request: Request) -> int | None:
-    """The output tokens a request declares, or, for an image generation that declares none, the
-    text and thinking its model can bill beside the images."""
-    declared = request.kwargs.get("max_tokens")
-    if declared is None and request.image is not None:
+def _max_output_tokens(owner: LLM, request: Request, prepared: object) -> int | None:
+    """The output limit the adapter sends (``None`` without one), or, for an image generation,
+    the text and thinking its model can bill beside the images."""
+    if request.image is not None:
         return owner._provider.image_text_token_bound(request.image)
-    return declared
+    return owner._provider.output_token_bound(prepared)
 
 
 def _require_price(scope: MeterScope, facts: OperationRequest) -> None:
@@ -294,13 +295,19 @@ class _PhysicalAttempt:
             return
         mode = "complete" if self.execution.path == "complete" else "stream"
         facts = request_facts(
-            self.owner, self.request, mode, scope, parent_span_id=self.execution.parent_span_id
+            self.owner,
+            self.request,
+            self.prepared,
+            mode,
+            scope,
+            parent_span_id=self.execution.parent_span_id,
         )
 
         def sized_facts() -> OperationRequest:
             return request_facts(
                 self.owner,
                 self.request,
+                self.prepared,
                 mode,
                 scope,
                 sized=True,
@@ -321,7 +328,12 @@ class _PhysicalAttempt:
         if scope is None or self.facts is None:
             return
         facts = request_facts(
-            self.owner, request, "stream", scope, parent_span_id=self.facts.parent_span_id
+            self.owner,
+            request,
+            prepared,
+            "stream",
+            scope,
+            parent_span_id=self.facts.parent_span_id,
         )
         if facts == self.facts:
             return

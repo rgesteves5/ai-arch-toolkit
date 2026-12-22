@@ -315,7 +315,7 @@ def test_the_facts_carry_the_real_adapters_counts(
         image=ImageRequest(n=2, **options),  # type: ignore[arg-type]
     )
     with MeterScope() as scope:
-        facts = request_facts(llm, request, "complete", scope)
+        facts = request_facts(llm, request, None, "complete", scope)
 
     assert facts.declared_images == 2
     assert facts.declared_image_tokens == image_tokens

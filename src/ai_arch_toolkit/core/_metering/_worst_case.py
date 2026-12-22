@@ -34,11 +34,14 @@ def worst_case(request: OperationRequest, pricer: Pricer) -> Reservation | None:
     The input is the request's character count (``content_size_hint``, rounded up to tokens) plus
     an allowance per media part; the output is ``declared_max_output_tokens`` plus, per declared
     image, the tokens its provider publishes for it (``declared_image_tokens``) or an allowance.
-    ``None`` when the pricer cannot price it (it raises, or the cost is unknown): an unpriced
-    model, or a provider-hosted tool.
+    ``None`` when nothing bounds it: the pricer cannot price it (it raises, or the cost is
+    unknown, as for an unpriced model or a provider-hosted tool), or the request limits no output
+    of a model that bills it.
     """
     if request.kind != "llm":
         return _priced(request, Usage(), pricer, 0, 0)
+    if request.unlimited_output and _bills_output(request, pricer):
+        return None
     input_tokens = math.ceil((request.content_size_hint or 0) / CHARS_PER_TOKEN)
     input_tokens += request.non_text_parts * MEDIA_TOKEN_ALLOWANCE
     output_tokens = request.declared_max_output_tokens or 0
@@ -53,6 +56,13 @@ def worst_case(request: OperationRequest, pricer: Pricer) -> Reservation | None:
         image_count=request.declared_images,
     )
     return _priced(request, usage, pricer, input_tokens, output_tokens + image_tokens)
+
+
+def _bills_output(request: OperationRequest, pricer: Pricer) -> bool:
+    """Whether output costs anything: a local model registered at zero needs no limit."""
+    none = _priced(request, Usage(), pricer, 0, 0)
+    some = _priced(request, Usage(output_tokens=1_000_000), pricer, 0, 0)
+    return none is None or some is None or some.cost != none.cost
 
 
 def _priced(

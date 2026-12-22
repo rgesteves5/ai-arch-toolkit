@@ -54,6 +54,9 @@ class MinimalProvider(BaseProvider[Request, Final]):
         self.prepared.append(request)
         return request
 
+    def output_token_bound(self, prepared: Request) -> int | None:
+        return prepared.kwargs.get("max_tokens")
+
     async def send(self, prepared: Request) -> Final:
         self.sent += 1
         if self.fail is not None:

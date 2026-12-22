@@ -217,6 +217,16 @@ class RequestSizing(Protocol):
     def wants_request_size(self) -> bool: ...
 
 
+def unheld(request: OperationRequest, by: str) -> str:
+    """Why ``by`` refuses an operation it cannot hold the worst case of."""
+    if request.unlimited_output:
+        return (
+            f"{request.model} would be sent with no output token limit, so {by} cannot hold what "
+            "it may cost: set max_tokens, or call a model that takes no limit outside it"
+        )
+    return f"cannot price this operation under {by}"
+
+
 def limit_denial(
     snap: MeterSnapshot,
     limits: ResourceLimits | None,

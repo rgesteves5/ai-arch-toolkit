@@ -32,6 +32,8 @@ class OperationRequest:
     mode: Literal["complete", "stream"] | None = None
     model: str | None = None
     provider: str | None = None
+    # The output limit the request carries; None for one without a limit (``unlimited_output``),
+    # and for an image generation whose model bills nothing beside its images.
     declared_max_output_tokens: int | None = None
     declared_images: int = 0  # the images an image generation asks for (0 for any other call)
     declared_image_tokens: int | None = None  # the most image output tokens one of them costs
@@ -39,6 +41,16 @@ class OperationRequest:
     non_text_parts: int = 0
     has_server_tools: bool = False
     metadata: Mapping[str, str | int | float | bool] = field(default_factory=dict)
+
+    @property
+    def unlimited_output(self) -> bool:
+        """Whether it is a model's answer whose request limits no output: nothing bounds its
+        cost, unless the model's output is free."""
+        return (
+            self.kind == "llm"
+            and self.declared_max_output_tokens is None
+            and not self.declared_images
+        )
 
     def __post_init__(self) -> None:
         # llm/tool ops always consume exactly their call count; custom ops never touch
