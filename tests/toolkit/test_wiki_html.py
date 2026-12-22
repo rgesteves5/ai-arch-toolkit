@@ -149,7 +149,7 @@ class TestTables:
         assert len(lines) == 2
         assert all(line.count("|") < 60 for line in lines)
 
-    def test_spans_stop_repeating_past_the_tables_budget(self) -> None:
+    def test_spans_stop_repeating_past_the_pages_budget(self) -> None:
         # 9 KB of spans would lay out 2.5 million cells (review of T05).
         first = "<tr>" + '<td colspan="50" rowspan="500">x</td>' * 100 + "</tr>"
         table = "<table>" + first + "<tr><td>y</td></tr>" * 499 + "</table>"
@@ -158,6 +158,54 @@ class TestTables:
 
         assert len(text) < 1_000_000
         assert text.count("\n") == 499  # every row still reads
+
+    @pytest.mark.parametrize(
+        ("levels", "rowspan", "size"),
+        [(1, 500, 3_000), (2, 500, 100), (3, 50, 100), (3, 500, 100)],
+    )
+    def test_nested_spans_share_one_budget_of_text(
+        self, levels: int, rowspan: int, size: int
+    ) -> None:
+        # Three levels of 50 rows made 12.7 million characters of 1.5 KB; three of 500, 12 GB.
+        html = "x" * size
+        for _ in range(levels):
+            empty_rows = "<tr></tr>" * (rowspan - 1)
+            html = f'<table><tr><td rowspan="{rowspan}">{html}</td></tr>{empty_rows}</table>'
+
+        text = _text(html)
+
+        assert text.startswith("x" * size)
+        assert len(text) < 600_000
+
+    def test_the_tables_of_a_page_share_the_budget(self) -> None:
+        table = '<table><tr><td rowspan="500" colspan="50">x</td><td rowspan="500">y</td></tr>'
+        page = (table + "<tr></tr>" * 499 + "</table>") * 200
+
+        assert len(_text(page)) < 600_000
+
+    def test_the_columns_left_of_a_span_count_too(self) -> None:
+        wide = "<tr>" + "<td>" * 5_000 + '<td rowspan="500">x</td></tr>' + "<tr></tr>" * 499
+
+        assert len(_text(f"<table>{wide}</table>")) < 600_000
+
+    def test_a_cell_too_long_to_repeat_leaves_its_column_in_place(self) -> None:
+        long = "z" * 300_000
+        table = (
+            f'<table><tr><td>1</td><td rowspan="3">{long}</td><td>a</td></tr>'
+            "<tr><td>2</td><td>b</td></tr><tr><td>3</td><td>c</td></tr></table>"
+        )
+
+        assert _text(table).splitlines() == [f"1 | {long} | a", f"2 | {long} | b", "3 |  | c"]
+
+    def test_a_long_table_without_spans_reads_whole(self) -> None:
+        rows = "".join(f"<tr><td>{n}</td><td>{'w' * 100}</td></tr>" for n in range(8_000))
+
+        assert len(_text(f"<table>{rows}</table>").splitlines()) == 8_000
+
+    def test_a_table_inside_a_cell_keeps_its_spans(self) -> None:
+        inner = '<table><tr><td rowspan="2">1959</td><td>a</td></tr><tr><td>b</td></tr></table>'
+
+        assert _text(f"<table><tr><td>{inner}</td></tr></table>") == "1959 | a; 1959 | b"
 
     def test_a_heading_or_preformatted_text_in_a_cell_stays_in_its_row(self) -> None:
         table = (

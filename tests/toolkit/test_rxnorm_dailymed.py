@@ -595,6 +595,12 @@ class TestSpl:
             "Any reaction |  | 30 | 10",
         ]
 
+    def test_the_tables_of_a_label_share_one_budget_of_text(self) -> None:
+        row = f"<tr><td rowspan='500'>{'x' * 900}</td></tr>" + "<tr/>" * 499
+        sections = (section(f"{n} T", f"<table><tbody>{row}</tbody></table>") for n in range(5))
+
+        assert len(spl_label(spl(*sections)).text) < 600_000
+
     def test_spans_are_capped_as_the_wikis_are(self) -> None:
         table = "<table><tbody><tr><td colspan='100000'>a</td><td>b</td></tr></tbody></table>"
 
