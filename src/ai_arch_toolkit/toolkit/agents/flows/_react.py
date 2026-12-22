@@ -46,9 +46,13 @@ def react_flow(
             to provide a final text answer without calling tools. Fixes models
             that always emit tool calls and never produce a text response.
         strip_tools_on_final: On the last turn, pass an empty ToolGroup so the
-            model physically cannot call tools. More aggressive than hint alone.
+            model physically cannot call tools. More aggressive than hint alone. Not for a
+            Claude model that checks the history of its thinking (Opus 5.6, Sonnet 5.6, Fable
+            5.2, Mythos 5.1 and 5.2): it answers a changed tool list with a 400
+            (https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks).
         show_turn_counter: Inject a ``[Turn N/M]`` user message each turn for
-            debugging and transparency.
+            debugging and transparency. It stays in the history, so each request only adds to
+            the one before.
         **options: The options of the ``Flow`` it builds (``FlowOptions``).
     """
     extra_kwargs = check_llm_kwargs(llm_kwargs)
@@ -90,6 +94,9 @@ def react_flow(
         return Result(
             value=response,
             artifacts={
+                # The counter is part of what the model answered: dropping it later would rewrite
+                # the history under its thinking.
+                **({MESSAGES: call_messages} if show_turn_counter and not is_final else {}),
                 ANSWER: response.text,
                 RESPONSE: response,
                 "has_tool_calls": response.has_tool_calls,

@@ -35,7 +35,7 @@ edited = painter.generate_image_sync(
 print(f"Edited, ${edited.cost:.4f}")
 
 # 3. Draw inside a turn: the chat model decides to draw, next to its answer.
-chat = LLM("gpt-5-nano", max_tokens=8000)
+chat = LLM("gpt-6-luna", max_tokens=8000)
 turn = chat.complete_sync(
     "Draw a blue sailboat, then describe it in one sentence.",
     tools=[image_generation(model="gpt-image-2.5-flare", quality="low")],

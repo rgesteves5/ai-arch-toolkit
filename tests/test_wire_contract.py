@@ -78,7 +78,7 @@ def _only(found: list[str], *fragments: str) -> None:
 # function tools carry strict, so deviation 2 is never filled for it)
 # ---------------------------------------------------------------------------
 
-OPENAI_OK = {"model": "gpt-5-nano", "store": False, "input": "hi"}
+OPENAI_OK = {"model": "gpt-6-luna", "store": False, "input": "hi"}
 
 
 class TestOpenAI:
@@ -117,7 +117,7 @@ class TestOpenAI:
 # OpenAI-compatible servers: CompletionCreateParamsNonStreaming
 # ---------------------------------------------------------------------------
 
-CHAT_OK = {"model": "gpt-5-nano", "messages": [{"role": "user", "content": "hi"}]}
+CHAT_OK = {"model": "gpt-6-luna", "messages": [{"role": "user", "content": "hi"}]}
 
 
 class TestOpenAICompatible:
@@ -379,7 +379,7 @@ class TestFixture:
 
     def test_every_prepared_request_is_checked(self, wire_log: WireLog) -> None:
         prepare(MetaProvider("muse-spark-1.3", "k"), [user("hi")])
-        prepare(OpenAIProvider("gpt-5-nano", "k"), [user("hi")])
+        prepare(OpenAIProvider("gpt-6-luna", "k"), [user("hi")])
 
         assert wire_log.checked == ["MetaProvider", "OpenAIProvider"]
 

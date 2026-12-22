@@ -463,7 +463,7 @@ class TestBuildRequest:
             ("muse-wonder-1.0", "max", True),
             ("muse-ember-1.0", "minimal", True),
             ("muse-ember-1.0", "none", False),
-            ("muse-spark-1.3-contributor", "max", False),
+            ("muse-ember-1.1", "max", True),
             ("muse-spark-1.2", "max", False),
             ("muse-spark-1.1", "minimal", True),
             ("muse-spark-1.3", "none", False),

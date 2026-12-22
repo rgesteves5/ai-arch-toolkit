@@ -23,7 +23,7 @@ from ai_arch_toolkit.core import LLM, ToolGroup
 from ai_arch_toolkit.nanope.agent_swarm import AgentNode, Swarm, SwarmPolicy
 from ai_arch_toolkit.toolkit.agents import Agent, ReasoningSpec
 
-llm = LLM("gpt-5-mini")
+llm = LLM("gpt-6-luna")
 
 researcher = Agent(
     ReasoningSpec(strategy="react", system="Research the task and write concise findings."),

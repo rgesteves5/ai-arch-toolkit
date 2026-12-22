@@ -456,6 +456,17 @@ class TestExtractUsage:
         assert usage.input_tokens == 0
         assert usage.cache_read_tokens == 20
 
+    def test_cache_write_tokens(self):
+        sdk_usage = SimpleNamespace(
+            prompt_tokens=100,
+            completion_tokens=50,
+            prompt_tokens_details=SimpleNamespace(cached_tokens=20, cache_write_tokens=70),
+        )
+        usage = _extract_usage(sdk_usage)
+        assert usage.input_tokens == 10
+        assert usage.cache_read_tokens == 20
+        assert usage.cache_write_tokens == 70
+
     def test_cache_read_tokens_none_details(self):
         sdk_usage = SimpleNamespace(
             prompt_tokens=100, completion_tokens=50, prompt_tokens_details=None

@@ -36,6 +36,8 @@ class BudgetReport:
     ``cost_uncertain`` includes both bounded and unbounded unknowns. ``unmeasured_delivery_count``
     counts the results delivered whose cost was not measured (D67): their bound is in
     ``cost_at_most``, and an app that bills raises an alarm on them rather than charge the bound.
+    ``breached`` names the caps that were reached and the one that stopped the run, and
+    ``over_budget`` is whether there is any.
     """
 
     llm_calls: int
@@ -59,10 +61,20 @@ class BudgetReport:
 
     @classmethod
     def from_snapshot(
-        cls, snapshot: MeterSnapshot, policy: BudgetPolicy | None = None
+        cls,
+        snapshot: MeterSnapshot,
+        policy: BudgetPolicy | None = None,
+        *,
+        denied_by: str | None = None,
     ) -> BudgetReport:
-        """Project a snapshot; when a policy is given, flag the dimensions it reached/exceeded."""
+        """Project a snapshot; when a policy is given, flag the dimensions it reached/exceeded.
+
+        ``denied_by`` is the dimension that refused the call that stopped the run. It is flagged
+        too: a call whose worst case does not fit is refused before the spend reaches the cap.
+        """
         breached = _breached(snapshot, policy) if policy is not None else ()
+        if denied_by is not None and denied_by not in breached:
+            breached = (*breached, denied_by)
         return cls(
             llm_calls=snapshot.llm_calls,
             tool_calls=snapshot.tool_calls,

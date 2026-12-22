@@ -31,8 +31,8 @@ from ai_arch_toolkit.core._metering._scope import MeterScope
 from ai_arch_toolkit.core._pricing import pricing
 from ai_arch_toolkit.core._providers import create_provider
 from ai_arch_toolkit.core._providers._gemini import GeminiProvider
-from ai_arch_toolkit.core._providers._meta import MetaProvider
-from ai_arch_toolkit.core._providers._openai import OpenAIProvider
+from ai_arch_toolkit.core._providers._meta import _MUSE_IMAGE, _MUSE_IMAGE_2, MetaProvider
+from ai_arch_toolkit.core._providers._openai import _GPT_IMAGE_2_5, OpenAIProvider
 from ai_arch_toolkit.core._providers._openai_images import ImagesCall, image_size
 from ai_arch_toolkit.core._providers._xai import XAIProvider
 from tests.provider_calls import (
@@ -80,37 +80,42 @@ def _openai(model: str = "gpt-image-2.5-flare", **calls: Any) -> OpenAIProvider:
 
 
 @pytest.mark.parametrize(
-    ("options", "rule", "size"),
+    ("options", "model", "size"),
     [
-        ({}, "free", None),
-        ({"aspect_ratio": "16:9"}, "free", "1360x768"),
-        ({"aspect_ratio": "1:1", "resolution": "2K"}, "free", "2048x2048"),
-        ({"aspect_ratio": "16:9", "resolution": "4K"}, "free", "3840x2160"),
-        ({"resolution": "4K"}, "free", "2880x2880"),
-        ({"aspect_ratio": "3:1"}, "free", "1776x592"),
-        ({"aspect_ratio": "3:2"}, "fixed", "1536x1024"),
-        ({"aspect_ratio": "2:3", "resolution": "1K"}, "fixed", "1024x1536"),
-        ({"resolution": "1K"}, "fixed", "1024x1024"),
-        ({"aspect_ratio": "4:7"}, "ratio", "768x1360"),
+        ({}, _GPT_IMAGE_2_5, None),
+        ({"aspect_ratio": "16:9"}, _GPT_IMAGE_2_5, "1360x768"),
+        ({"aspect_ratio": "1:1", "resolution": "2K"}, _GPT_IMAGE_2_5, "2048x2048"),
+        ({"aspect_ratio": "16:9", "resolution": "4K"}, _GPT_IMAGE_2_5, "3840x2160"),
+        ({"resolution": "4K"}, _GPT_IMAGE_2_5, "2880x2880"),
+        ({"aspect_ratio": "3:1"}, _GPT_IMAGE_2_5, "1776x592"),
+        ({"aspect_ratio": "4:7"}, _MUSE_IMAGE, "768x1360"),
+        # Muse Image 2: 262,144 to 4,608,000 pixels, from 1:4 to 4:1
+        # (https://dev.meta.ai/docs/muse-image, read 2026-12-22).
+        ({}, _MUSE_IMAGE_2, None),
+        ({"resolution": "512"}, _MUSE_IMAGE_2, "512x512"),
+        ({"aspect_ratio": "3:2", "resolution": "512"}, _MUSE_IMAGE_2, "624x432"),  # not under
+        ({"aspect_ratio": "4:1"}, _MUSE_IMAGE_2, "2048x512"),
+        ({"aspect_ratio": "16:9", "resolution": "2K"}, _MUSE_IMAGE_2, "2736x1536"),
     ],
 )
-def test_the_size_follows_the_ratio_and_the_resolution(options, rule, size) -> None:
-    assert image_size(ImageRequest(**options), rule) == size
+def test_the_size_follows_the_ratio_and_the_resolution(options, model, size) -> None:
+    assert image_size(ImageRequest(**options), model) == size
 
 
 @pytest.mark.parametrize(
-    ("options", "rule", "message"),
+    ("options", "model", "message"),
     [
-        ({"resolution": "512"}, "free", "below this model's 655,360 pixels"),
-        ({"aspect_ratio": "4:1"}, "free", "between 1:3 and 3:1"),
-        ({"aspect_ratio": "16:9"}, "fixed", "1:1, 2:3 and 3:2 only"),
-        ({"resolution": "2K"}, "fixed", "1K only"),
-        ({"resolution": "2K"}, "ratio", "no resolution"),
+        ({"resolution": "512"}, _GPT_IMAGE_2_5, "resolution in"),
+        ({"resolution": "8K"}, _GPT_IMAGE_2_5, "resolution in"),
+        ({"aspect_ratio": "4:1"}, _GPT_IMAGE_2_5, "between 1:3 and 3:1"),
+        ({"resolution": "2K"}, _MUSE_IMAGE, "no resolution"),
+        ({"resolution": "4K"}, _MUSE_IMAGE_2, "resolution in"),
+        ({"aspect_ratio": "5:1"}, _MUSE_IMAGE_2, "between 1:4 and 4:1"),
     ],
 )
-def test_a_size_the_model_cannot_draw_is_refused(options, rule, message) -> None:
+def test_a_size_the_model_cannot_draw_is_refused(options, model, message) -> None:
     with pytest.raises(RequestError, match=message):
-        image_size(ImageRequest(**options), rule)
+        image_size(ImageRequest(**options), model)
 
 
 # ── OpenAI ───────────────────────────────────────────────────────────────────
@@ -159,7 +164,7 @@ class TestOpenAI:
         ("model", "options", "message"),
         [
             ("gpt-image-2", {"quality": "max"}, "quality in"),
-            ("gpt-image-1.5", {"aspect_ratio": "16:9"}, "1:1, 2:3 and 3:2 only"),
+            ("gpt-image-2", {"resolution": "8K"}, "resolution in"),
             ("gpt-image-2.5-flare", {"n": 11}, "at most 10 images"),
             ("gpt-5.5", {}, "not an image model"),
         ],
@@ -172,9 +177,7 @@ class TestOpenAI:
         with pytest.raises(RequestError, match="at most 16 input images"):
             prepare_image(_openai(), "merge", *[image(PNG)] * 17)
 
-    @pytest.mark.parametrize(
-        "model", ["gpt-image-2.5-flare-2026-09-08", "gpt-image-3", "chatgpt-image-latest"]
-    )
+    @pytest.mark.parametrize("model", ["gpt-image-2.5-flare-2026-09-08", "gpt-image-3"])
     def test_snapshots_and_newer_models_are_image_models(self, model) -> None:
         assert isinstance(prepare_image(_openai(model), "a lighthouse"), ImagesCall)
 
@@ -207,7 +210,7 @@ class TestOpenAI:
         provider._client.images.edit.assert_awaited_once()
         provider._client.images.generate.assert_not_awaited()
 
-    @pytest.mark.parametrize("model", ["gpt-image-1.5", "gpt-image-2.5-flare"])
+    @pytest.mark.parametrize("model", ["gpt-image-2", "gpt-image-2.5-flare"])
     async def test_an_answer_without_usage_reports_none(self, model: str) -> None:
         # Billed by tokens: no usage is not a known $0, it is no usage at all (D67).
         provider = _openai(model, generate=_images_response(PNG))
@@ -217,8 +220,8 @@ class TestOpenAI:
         assert answer.response.cost is None
 
     async def test_an_answer_without_usage_is_metered_at_its_worst_case(self) -> None:
-        llm = LLM("gpt-image-1.5", api_key="test-key")
-        llm._provider = _openai("gpt-image-1.5", generate=_images_response(PNG))
+        llm = LLM("gpt-image-2", api_key="test-key")
+        llm._provider = _openai("gpt-image-2", generate=_images_response(PNG))
         with MeterScope(RunConfig(retain_meter_events=True)) as scope:
             out = await llm.generate_image("a lighthouse", quality="high", aspect_ratio="1:1")
         assert out.images[0].data == PNG
@@ -227,9 +230,9 @@ class TestOpenAI:
         assert snapshot.unmeasured_delivery_count == 1
         (event,) = scope.events()
         assert event.status == "settled" and not event.cost.is_known
-        # At most the 4160 tokens of a high 1024x1024 image at $32 per 1M, beside the prompt.
+        # At most the 7024 tokens of a high 1024x1024 image at $30 per 1M, beside the prompt.
         assert event.cost.at_most is not None
-        assert event.cost.at_most.to_float() >= 4160 * 32.0 / 1e6
+        assert event.cost.at_most.to_float() >= 7024 * 30.0 / 1e6
 
     async def test_llm_generate_image_is_metered_end_to_end(self) -> None:
         answer = _images_response(PNG, usage=_openai_usage(21, 0, 196))
@@ -247,7 +250,7 @@ class TestOpenAI:
             "id": "resp_1",
             "object": "response",
             "created_at": 1.0,
-            "model": "gpt-5-nano",
+            "model": "gpt-6-luna",
             "status": "completed",
             "output": [
                 {
@@ -263,7 +266,7 @@ class TestOpenAI:
             "tool_choice": "auto",
             "tools": [],
         }
-        response = assembled(_openai("gpt-5-nano"), SDKResponse.model_construct(**body))
+        response = assembled(_openai("gpt-6-luna"), SDKResponse.model_construct(**body))
         assert response.images == (
             GeneratedImage(data=WEBP, media_type="image/webp", revised_prompt="A red lighthouse"),
         )
@@ -303,6 +306,24 @@ class TestMeta:
     def test_muse_image_edits_one_image_at_a_time(self) -> None:
         with pytest.raises(RequestError, match="at most 1 input images"):
             prepare_image(self.provider(), "merge", image(PNG), image(PNG))
+
+    def test_muse_image_2_edits_up_to_ten_images_at_an_exact_size(self) -> None:
+        provider = self.provider("muse-image-2.0")
+        call = prepare_image(
+            provider, "merge", image(PNG), image(PNG), aspect_ratio="3:2", output_format="webp"
+        )
+        assert call.edit and len(call.params["image"]) == 2
+        assert call.params["size"] == "1248x832"
+        assert call.params["output_format"] == "webp"
+        with pytest.raises(RequestError, match="at most 10 input images"):
+            prepare_image(provider, "merge", *[image(PNG)] * 11)
+        with pytest.raises(RequestError, match="takes no quality"):
+            prepare_image(provider, "a lighthouse", quality="high")
+
+    def test_muse_image_2_draws_only_on_the_images_api(self) -> None:
+        # "Muse Image 2 isn't available on the Responses API or Chat Completions."
+        with pytest.raises(RequestError, match="generate_image"):
+            prepare(self.provider("muse-image-2.0"), [user("draw")])
 
     def test_a_drawn_image_in_a_chat_is_charged_its_flat_price(self) -> None:
         body = {
@@ -397,6 +418,8 @@ class TestGemini:
             ("gemini-3.1-flash-lite-image", {"aspect_ratio": "4:1"}, "aspect_ratio in"),
             ("gemini-3-pro-image", {"resolution": "512"}, "resolution in"),
             ("gemini-nano-banana-2.1", {"resolution": "512"}, "resolution in"),
+            ("gemini-nano-banana-2.1", {"resolution": "8K"}, "resolution in"),
+            ("gemini-nano-banana-3", {"resolution": "512"}, "resolution in"),
             ("gemini-4-carbon", {}, "not an image model"),
             ("gemini-3.8-flash", {}, "not an image model"),
         ],
@@ -404,6 +427,13 @@ class TestGemini:
     def test_what_the_model_does_not_take_is_refused(self, model, options, message) -> None:
         with pytest.raises(RequestError, match=message):
             prepare_image(self.provider(model), "a lighthouse", **options)
+
+    def test_nano_banana_3_draws_at_8k(self) -> None:
+        call = prepare_image(
+            self.provider("gemini-nano-banana-3"), "a map", aspect_ratio="1:8", resolution="8K"
+        )
+        config = call.params["config"]
+        assert config.image_config == types.ImageConfig(aspect_ratio="1:8", image_size="8K")
 
     def test_an_image_model_takes_no_tools(self) -> None:
         tool = {"name": "f", "description": "", "parameters": {"type": "object"}}
@@ -554,15 +584,14 @@ def test_every_image_model_has_a_price() -> None:
         "gpt-image-2.5-sunburst",
         "gpt-image-2.5-flare",
         "gpt-image-2",
-        "gpt-image-1.5",
-        "chatgpt-image-latest",
-        "gpt-image-1-mini",
+        "gemini-nano-banana-3",
         "gemini-nano-banana-2.1",
         "gemini-3.1-flash-image",
         "gemini-3.1-flash-lite-image",
         "gemini-3-pro-image",
         "grok-imagine-image-2.0",
         "grok-imagine-image",
+        "muse-image-2.0",
         "muse-image-1.0",
     ):
         assert pricing.get(model) is not None, model

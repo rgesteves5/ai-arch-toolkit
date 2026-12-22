@@ -514,11 +514,18 @@ def request_params(
 
 
 def _extract_usage(usage: ResponseUsage) -> Usage:
-    """Convert Responses usage to our disjoint ``Usage`` (reasoning is inside output)."""
+    """Convert Responses usage to our disjoint ``Usage`` (reasoning is inside output).
+
+    ``input_tokens`` includes the cached tokens, read and written. GPT-5.6 and later bill the
+    written ones at a rate of their own (https://developers.openai.com/api/docs/pricing); Meta
+    sends ``null``, and an SDK or a server from before the field leaves it out.
+    """
     cache_read = usage.input_tokens_details.cached_tokens or 0
+    cache_write = getattr(usage.input_tokens_details, "cache_write_tokens", 0) or 0
     return Usage(
-        input_tokens=_uncached_input_tokens(usage.input_tokens, cache_read),
+        input_tokens=_uncached_input_tokens(usage.input_tokens, cache_read, cache_write),
         output_tokens=usage.output_tokens,
+        cache_write_tokens=cache_write,
         cache_read_tokens=cache_read,
     )
 
@@ -785,7 +792,7 @@ class ResponsesProvider(LoopAwareClientCache, BaseProvider[Call, Final]):
 
     async def send(self, prepared: Call) -> Final:
         if isinstance(prepared, ImagesCall):
-            return await send_images(self._client.images, prepared)
+            return await send_images(self._client, prepared)
         response = await self._responses().create(**_unstreamed(prepared.params))
         if response.status == "failed":
             raise _failure(self._profile, response)
@@ -868,7 +875,9 @@ class ResponsesProvider(LoopAwareClientCache, BaseProvider[Call, Final]):
     ) -> int:
         """Count the input tokens of ``items`` with ``POST /v1/responses/input_tokens``; only the
         function tools are counted."""
-        request: InputTokenCountParams = {"model": self._model, "input": items}
+        # openai 3.74 types this endpoint's items and tools apart from ``create()``'s; they are the
+        # same objects on the wire.
+        request: InputTokenCountParams = {"model": self._model, "input": cast("Any", items)}
         if system:
             request["instructions"] = system
         function_tools = [
@@ -877,7 +886,7 @@ class ResponsesProvider(LoopAwareClientCache, BaseProvider[Call, Final]):
             if not tool.get("_server_tool")
         ]
         if function_tools:
-            request["tools"] = list[ToolParam](function_tools)
+            request["tools"] = cast("Any", function_tools)
         with self._mapped():
             result = await self._responses().input_tokens.count(**request)
         return result.input_tokens or 0

@@ -75,9 +75,11 @@ class Usage:
         )
 
 
-def _uncached_input_tokens(total_input: int | None, cache_read: int | None) -> int:
-    """Return the non-cached part of a provider's inclusive input-token count."""
-    return max((total_input or 0) - (cache_read or 0), 0)
+def _uncached_input_tokens(
+    total_input: int | None, cache_read: int | None, cache_write: int | None = None
+) -> int:
+    """Return the part of a provider's inclusive input-token count that no cache rate bills."""
+    return max((total_input or 0) - (cache_read or 0) - (cache_write or 0), 0)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -135,26 +135,26 @@ class _Profile:
 
 # Thinking controls per model (https://ai.google.dev/gemini-api/docs/generate-content/thinking);
 # the Gemini 3 levels also in https://ai.google.dev/gemini-api/docs/thinking. The Gemini 4 models
-# think at low, medium or high and cannot stop; Hydrogen also at xhigh, and none takes minimal
-# (https://aistudio.google.com/docs/thinking, read 2026-11-17).
-_CURRENT = _Profile()  # gemini-4-carbon, gemini-4-argon, gemini-3.8-flash, and newer models
+# think at low, medium or high and cannot stop; Hydrogen, Neon and Helium also at xhigh, and only
+# Helium takes minimal (https://aistudio.google.com/docs/thinking, read 2026-12-22).
+_CURRENT = _Profile()  # gemini-4-carbon, gemini-3.8-flash, and newer models
 _MINIMAL = _Profile(levels=frozenset({"minimal", "low", "medium", "high"}))
 _PROFILES: dict[str, _Profile] = {
-    "gemini-4-hydrogen": _Profile(levels=frozenset({"low", "medium", "high", "xhigh"})),
+    **dict.fromkeys(
+        ("gemini-4-neon", "gemini-4-hydrogen"),
+        _Profile(levels=frozenset({"low", "medium", "high", "xhigh"})),
+    ),
+    "gemini-helium": _Profile(levels=frozenset({"minimal", "low", "medium", "high", "xhigh"})),
     **dict.fromkeys(
         (
             "gemini-3.6-flash",
             "gemini-3.5-flash",
             "gemini-3.5-flash-lite",
             "gemini-3.1-flash-lite",
-            "gemini-3.1-flash-lite-preview",
             "gemini-3-flash",
             "gemini-3-flash-preview",
         ),
         _MINIMAL,
-    ),
-    **dict.fromkeys(
-        ("gemini-3-pro", "gemini-3-pro-preview"), _Profile(levels=frozenset({"low", "high"}))
     ),
     "gemini-2.5-pro": _Profile(budget=(128, 32768)),
     "gemini-2.5-flash": _Profile(budget=(0, 24576), can_disable=True),
@@ -182,6 +182,13 @@ class _ImageProfile:
 
 _RATIOS = frozenset({"1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"})
 _IMAGE_MODELS: dict[str, _ImageProfile] = {
+    # Nano Banana 3 (https://aistudio.google.com/docs/models/gemini-nano-banana-3, read
+    # 2026-12-22): 8K besides 2.1's sizes. The pricing page and the guide give the same counts.
+    "gemini-nano-banana-3": _ImageProfile(
+        ratios=_RATIOS | {"1:4", "4:1", "1:8", "8:1"},
+        sizes={"1K": 1120, "2K": 1680, "4K": 3780, "8K": 11_340},
+        output_limit=65_536,
+    ),
     # Nano Banana 2.1 (https://aistudio.google.com/docs/models/gemini-nano-banana-2.1, read
     # 2026-11-17): no 512. Its 4K image is 3,780 tokens on the pricing page ($0.113 an image) and
     # 2,520 in the image generation guide; the bound takes the larger.
@@ -558,9 +565,11 @@ def _joined(chunks: list[types.GenerateContentResponse]) -> types.GenerateConten
 
 # The API version a model is served on. v1, the stable version and google-genai's default from
 # 3.0, takes every field this adapter sends; a few preview models are served on v1beta alone
-# (https://aistudio.google.com/docs/api-versions; ListModels on each version, 2026-11-17).
+# (https://aistudio.google.com/docs/api-versions; ListModels on each version, 2026-11-17), and
+# gemini-2.5-flash-lite thinks only there ("Thinking is not enabled for api version v1", live
+# 2026-12-22).
 _V1BETA_ONLY: dict[str, bool] = dict.fromkeys(
-    ("gemini-3.1-pro-preview", "gemini-3-flash-preview", "gemini-3.1-flash-lite-preview"), True
+    ("gemini-3.1-pro-preview", "gemini-3-flash-preview", "gemini-2.5-flash-lite"), True
 )
 
 

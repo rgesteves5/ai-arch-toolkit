@@ -40,7 +40,7 @@ def _endpoint(client: object) -> str:
 @pytest.mark.parametrize(
     ("model", "provider"),
     [
-        ("gpt-5-nano", "openai"),
+        ("gpt-6-luna", "openai"),
         ("claude-haiku-4-5", "anthropic"),
         ("gemini-3.8-flash", "gemini"),
         ("muse-spark-1.3", "meta"),

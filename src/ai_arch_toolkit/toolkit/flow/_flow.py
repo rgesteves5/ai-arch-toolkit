@@ -24,12 +24,13 @@ if TYPE_CHECKING:
 type ConditionFn = Callable[[StateSnapshot], bool]
 
 
-def _scope_report(scope: object) -> BudgetReport | None:
-    """Project a run's meter scope into a typed report (the single source of truth for spend)."""
+def _scope_report(scope: object, denied_by: str | None = None) -> BudgetReport | None:
+    """Project a run's meter scope into a typed report (the single source of truth for spend);
+    ``denied_by`` is the cap that refused the call that stopped the run."""
     if not isinstance(scope, MeterScope):
         return None
     policy = scope.controller.policy if isinstance(scope.controller, BudgetController) else None
-    return BudgetReport.from_snapshot(scope.snapshot(), policy)
+    return BudgetReport.from_snapshot(scope.snapshot(), policy, denied_by=denied_by)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -78,6 +79,7 @@ class FlowResult:
     trace: Trace
     results: dict[str, Result] = field(default_factory=dict)
     meter_scope: MeterScope | None = field(default=None, repr=False, compare=False)
+    denied_by: str | None = field(default=None, repr=False, compare=False)
 
     @property
     def final_result(self) -> Result | None:
@@ -95,7 +97,7 @@ class FlowResult:
         flow run nested under an enclosing scope, this reflects the shared cumulative budget, not
         this flow alone.
         """
-        return _scope_report(self.meter_scope)
+        return _scope_report(self.meter_scope, self.denied_by)
 
     @property
     def total_cost(self) -> float:

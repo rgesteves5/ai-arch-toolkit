@@ -312,6 +312,12 @@ class TestReactFinalAnswer:
         ]
         assert len(turn_msgs) == 1
 
+        # The next call keeps it where it was: each request only adds to the one before. Claude
+        # Opus 5.6 and Sonnet 5.6 refuse a history changed under the thinking they are sent back.
+        second_messages = llm.complete.call_args_list[1][0][0]
+        assert second_messages[: len(first_messages)] == first_messages
+        assert "[Turn 2/5]" in str(second_messages[-1]["content"])
+
     async def test_hint_disabled(self) -> None:
         """When final_answer_hint=False, no hint is injected."""
         tc = ToolCall(id="tc1", name="search", input={"q": "x"})

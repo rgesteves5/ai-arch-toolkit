@@ -408,8 +408,10 @@ class TestRequest:
 
 # Documented thinking controls (https://ai.google.dev/gemini-api/docs/generate-content/thinking).
 LEVELS = {
-    # Gemini 4: no minimal, thinking never off; xhigh on Hydrogen only
-    # (https://aistudio.google.com/docs/thinking, read 2026-11-17).
+    # Gemini 4: thinking never off; xhigh on Hydrogen, Neon and Helium, minimal on Helium only
+    # (https://aistudio.google.com/docs/thinking, read 2026-12-22).
+    "gemini-helium": {"minimal", "low", "medium", "high", "xhigh"},
+    "gemini-4-neon": {"low", "medium", "high", "xhigh"},
     "gemini-4-carbon": {"low", "medium", "high"},
     "gemini-4-argon": {"low", "medium", "high"},
     "gemini-4-hydrogen": {"low", "medium", "high", "xhigh"},
@@ -418,7 +420,6 @@ LEVELS = {
     "gemini-3.9-flash": {"low", "medium", "high"},  # a model newer than the table
     "gemini-3.5-flash-lite": {"minimal", "low", "medium", "high"},
     "gemini-3-flash-preview": {"minimal", "low", "medium", "high"},
-    "gemini-3-pro-preview": {"low", "high"},
 }
 
 

@@ -136,6 +136,26 @@ English Wikipedia is the default, where the MediaWiki tools defaulted to the Eng
 tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,000).
 
 ### Added
+- **Models released up to 2026-12-22**, each with its price, catalog seed entry and probe
+  inventory entry, from the providers' pages read that day (live results in
+  `docs/model-compatibility.md`):
+  - Anthropic: Claude Opus 5.6 (`claude-opus-5-6`: $4 in and $20 out, fast mode $8 and $40) and
+    Sonnet 5.6 (`claude-sonnet-5-6`: $2 and $10), with cache reads at 5% of input. Both always
+    think, at `medium` by default, and refuse a forced `tool_choice`. Not run live yet.
+  - OpenAI: GPT-6.3 Astra and GPT-6.2 Astra (`gpt-6.3-astra`, `gpt-6.2-astra`: $8 and $40) and
+    GPT-6.2 Sol (`gpt-6.2-sol`: $2 and $10), with batch, fast and long-context rates; Astra's
+    rules. GPT-6.2 Cyber and GPT Rosalind Research are priced only.
+  - Gemini: Gemini 4 Neon (`gemini-4-neon`: $3 and $15) and Gemini Helium (`gemini-helium`: $1.50
+    and $7.50), thinking up to `xhigh`, Helium also at `minimal`; Nano Banana 3
+    (`gemini-nano-banana-3`), which also draws at `8K`. The 1.25x price of cache writes on the
+    Gemini 4 models starts on 2027-01-12 in the table, as Google announced; `google-genai` does
+    not report those tokens yet, so they are not charged.
+  - Meta: Muse Ember 1.1 (`muse-ember-1.1`: $0.07 and $0.35) and Muse Image 2 (`muse-image-2.0`,
+    $0.01 an image): the exact size asked, ratios from 1:4 to 4:1, and up to 10 input images. It
+    draws only through `generate_image()`.
+- `resolution="8K"` for `generate_image()`, on the models that draw it.
+- Fast-mode prices of GPT-5.5, 5.4, 5.4 mini, 5.2, 5.1, 4.1, 4.1 mini, 4o and 4o mini, and GPT-5.5
+  Pro's long-context rates.
 - **Models released up to 2026-11-17**, each with its price, catalog seed entry and probe
   inventory entry (none run live yet), from the providers' pages read that day:
   - Anthropic: Claude Fable 5.2 (`claude-fable-5-2`) and Mythos 5.2 (`claude-mythos-5-2`, priced
@@ -530,6 +550,14 @@ tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,0
   [docs/agents.md](docs/agents.md#file-backed-agent-manifests).
 
 ### Changed
+- Dependencies upgraded (`uv lock --upgrade`, 2026-12-22): `anthropic` 2.24, `openai` 3.74,
+  `google-genai` 3.12, `protobuf` 7.37, `ruff` 0.17.8; `xai-sdk` stays at 1.21. The lowest
+  supported versions are the same, and the suite passes on them.
+- From GPT-6.2 on, and for an OpenAI model not listed, the system prompt is sent as a `developer`
+  message that opens the input. These models place `instructions` after the input, which left the
+  system prompt out of the prompt cache: every call paid for it in full.
+- Claude Opus 4.8 has no fast-mode price: Anthropic removed the mode on 2026-11-30.
+  `gpt-6-rosalind` costs $10 and $50 through 2026-12-31, then $15 and $75.
 - Dependencies upgraded within their majors (`uv lock --upgrade`, 2026-11-17): `openai` 3.52,
   `anthropic` 1.17, `google-genai` 2.34, `xai-sdk` 1.21, `protobuf` 7.36. The `openai` and
   `meta` extras now require `openai>=3.41`, the first release that types a response's
@@ -1151,6 +1179,22 @@ tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,0
   - `select` or `serialize_as` on an inline template (they were ignored).
 
 ### Fixed
+- **OpenAI's cache writes are counted and priced.** GPT-5.6 and later bill the tokens they write to
+  the prompt cache at 1.25x the input rate and report them, but the adapters read them as plain
+  input: `Usage.cache_write_tokens` was 0 and `Response.cost` came out up to 20% low on a long new
+  prompt. A model with no cache-write rate of its own bills them as plain input.
+- **A budget report names the cap that stopped the run.** Under `reserve="strict"` a call whose
+  worst case does not fit is refused before the spend reaches the cap, and the report then said
+  `over_budget=False` and `breached=()`. `breached` now holds that cap too, and the run's result
+  has it in `FlowResult.denied_by`.
+- `gemini-2.5-flash-lite` thinks again: Google answers it with a 400 on API version `v1`
+  ("Thinking is not enabled"), so its requests go to `v1beta`.
+- An answer of a Claude 5.6 model that never matched its `output_schema`
+  (`schema_enforcement_failed`) raises `ResponseError`, with its usage, instead of passing its
+  broken text for an answer; in a batch it is a `BatchResult` with an `error`.
+- A `react` agent with `show_turn_counter` keeps each counter message in its history. Dropping it
+  on the next turn rewrote the history under the model's thinking, which Claude Opus 5.6, Sonnet
+  5.6, Fable 5.2 and Mythos 5.1 and 5.2 answer with a 400.
 - `SyncFlowExecution.result` and `SyncAgentExecution.result` show the run's result once the
   consumer has received its `flow_end`, as the async executions do. The sync bridge runs ahead
   of its consumer, so the result could show while the run's last events were still unread,
@@ -1687,6 +1731,13 @@ tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,0
   docstring now warns that rollouts re-run their tools, so tool side effects repeat.
 
 ### Removed
+- The prices, rules and catalog entries of the models shut down by 2026-12-22: `gpt-5`,
+  `gpt-5-mini`, `gpt-5-nano`, `gpt-5-pro` and `o3` (2026-12-11), `gpt-image-1.5`,
+  `chatgpt-image-latest` and `gpt-image-1-mini` (2026-12-01), `claude-sonnet-4-5` (2026-11-30),
+  `gemini-3-pro-preview`, `gemini-3.1-flash-lite-preview`, `grok-build-0.1` (2026-11-19) and
+  Muse Spark's contributor tiers (2026-12-16). Under a `MeterScope` they raise
+  `UnpricedModelError`. `gemini-4-argon` (2026-12-15) left the catalog only: Carbon answers it, at
+  its price. The examples and scripts use `gpt-6-luna` and `gemini-3.1-flash-lite` instead.
 - The prices, rules and catalog entries of the models shut down by 2026-11-17: `gpt-4o-2024-05-13`
   (now priced as `gpt-4o`) and `gpt-image-1` (2026-10-23), `o4-mini-deep-research`
   (2026-07-23), and `grok-imagine-image-quality` (2026-11-02; xAI serves it with

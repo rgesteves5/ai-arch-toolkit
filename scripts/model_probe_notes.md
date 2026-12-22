@@ -178,3 +178,28 @@ Keep entries factual: model ID, scenario, observed error, and the local action t
   which fixes the catalog too (D63). An app may load it with `model_catalog.load(path)`. It
   never goes into `src/ai_arch_toolkit/core/_default_catalog.toml`, which holds only what the
   providers publish.
+
+## 2026-12-22
+
+- SDKs: `openai` 3.74.1, `google-genai` 3.12.0, `anthropic` 2.24.0, `xai-sdk` 1.21.0.
+- 7 of 7 scenarios passed on `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`,
+  `gemini-helium`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite` (two scenarios on a second
+  run, after a 503), `gemini-2.5-flash-lite`, `muse-wonder-1.0`, `muse-ember-1.0` and
+  `muse-ember-1.1`.
+- Not run to the end: `gemini-4-hydrogen` (5 of 7, then the free tier's quota), `gemini-3.6-flash`
+  (3 passed; 503), `gemini-3.8-flash` (503, then the quota), `gemini-4-neon` (no free tier).
+  Anthropic ("credit balance is too low") and xAI (no credits) were not probed.
+- `gemini-2.5-flash-lite` refuses to think on `v1` (400, "Thinking is not enabled for api version
+  v1"); on `v1beta` it takes a budget. The adapter sends it there now.
+- `gemini-2.5-flash` is answered by `gemini-3.5-flash-lite`, and took a budget, a level and
+  neither. `gemini-3.5-flash` is answered by `gemini-3.6-flash`.
+- 404: `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5-pro`, `o3`, `gemini-3-pro-preview`,
+  `gemini-3.1-flash-lite-preview`. Removed from the inventory.
+- `gpt-6.2-sol`, system prompt as the first `developer` message: the first call wrote 4,437 tokens
+  to the cache ($0.0111), the second read 4,429 ($0.0005).
+- `muse-image-2.0`: 512 and 3:2 drawn, $0.01 each. Two input images sent as `image[]` (what the
+  `openai` SDK makes of a list, and Meta's guide) answer 400; as `image[0]` and `image[1]` they
+  work.
+- `tests/integration/test_provider_hardening_live.py`: OpenAI, Gemini and Meta passed 4 of 4 each,
+  after two of its deliberately refused options changed. Gemini now takes
+  `max_tokens=10_000_000`, and `top_logprobs` reaches `gpt-6-luna` only at effort `none`.

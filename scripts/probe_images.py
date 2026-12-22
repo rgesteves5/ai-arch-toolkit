@@ -43,7 +43,7 @@ EDIT = "Now make the sky purple and keep everything else the same."
 META_BASE_URL = "https://api.meta.ai/v1"
 
 OPENAI_IMAGE = "gpt-image-2.5-flare"
-OPENAI_MAINLINE = "gpt-5-nano"
+OPENAI_MAINLINE = "gpt-6-luna"
 GEMINI_FLASH = "gemini-3.1-flash-image"
 GEMINI_LITE = "gemini-3.1-flash-lite-image"
 XAI_V1 = "grok-imagine-image"
@@ -643,20 +643,6 @@ CHECKS: tuple[Check, ...] = (
         question="gpt-image-2: usage?",
         worst_usd=0.03,
         run=openai_generate("gpt-image-2"),
-    ),
-    Check(
-        number="1d",
-        provider="openai",
-        question="gpt-image-1-mini: usage?",
-        worst_usd=0.02,
-        run=openai_generate("gpt-image-1-mini"),
-    ),
-    Check(
-        number="5a",
-        provider="openai",
-        question="gpt-image-1.5 with size 1536x864?",
-        worst_usd=0.03,
-        run=openai_generate("gpt-image-1.5", size="1536x864"),
     ),
     Check(
         number="5b",

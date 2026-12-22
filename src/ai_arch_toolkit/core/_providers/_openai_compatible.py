@@ -251,10 +251,11 @@ def _build_output_schema_format(output_schema: OutputSchema) -> ResponseFormatJS
 
 def _extract_usage(sdk_usage: Any) -> Usage:
     """Convert SDK usage object to our Usage dataclass."""
-    cache_read = 0
+    cache_read = cache_write = 0
     details = getattr(sdk_usage, "prompt_tokens_details", None)
     if details:
         cache_read = getattr(details, "cached_tokens", 0) or 0
+        cache_write = getattr(details, "cache_write_tokens", 0) or 0
     total_input = getattr(sdk_usage, "prompt_tokens", 0) or 0
     completion = getattr(sdk_usage, "completion_tokens", 0) or 0
     total = getattr(sdk_usage, "total_tokens", 0) or 0
@@ -263,8 +264,9 @@ def _extract_usage(sdk_usage: Any) -> Usage:
     # standard OpenAI usage unchanged and avoids undercounting those compatible responses.
     output = max(completion, total - total_input)
     return Usage(
-        input_tokens=_uncached_input_tokens(total_input, cache_read),
+        input_tokens=_uncached_input_tokens(total_input, cache_read, cache_write),
         output_tokens=output,
+        cache_write_tokens=cache_write,
         cache_read_tokens=cache_read,
     )
 

@@ -17,22 +17,26 @@ from ai_arch_toolkit.core._providers import create_provider
 
 SEED = Path(__file__).resolve().parents[1] / "src/ai_arch_toolkit/core/_default_catalog.toml"
 
-# The current line with an official page (C06.6): the 39 models of the probe inventory that are
+# The current line with an official page (C06.6): the 43 models of the probe inventory that are
 # still served, and the image models (C06.7).
 _CHAT = {
     "anthropic": {
         "claude-fable-5-2",
+        "claude-opus-5-6",
         "claude-opus-5-5",
+        "claude-sonnet-5-6",
         "claude-sonnet-5-5",
         "claude-haiku-5-5",
         "claude-opus-4-7",
         "claude-sonnet-4-6",
         "claude-haiku-4-5",
         "claude-opus-4-6",
-        "claude-sonnet-4-5",
         "claude-opus-4-5",
     },
     "openai": {
+        "gpt-6.3-astra",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
         "gpt-6-astra",
         "gpt-6.1-sol",
         "gpt-6.1-terra",
@@ -43,19 +47,18 @@ _CHAT = {
         "gpt-5.4-mini",
         "gpt-5.4-nano",
         "gpt-4.1",
-        "gpt-5-mini",
-        "gpt-5-nano",
-        "gpt-5",
-        "o3",
     },
     "gemini": {
         "gemini-4-carbon",
-        "gemini-4-argon",
+        "gemini-4-neon",
         "gemini-4-hydrogen",
+        "gemini-helium",
         "gemini-3.1-pro-preview",
         "gemini-3-flash-preview",
-        "gemini-2.5-pro",
-        "gemini-2.5-flash",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
         "gemini-2.5-flash-lite",
     },
     # xAI's own model names; the inventory's ids are their aliases.
@@ -65,7 +68,7 @@ _CHAT = {
         "grok-4.20-0309-non-reasoning",
         "grok-4.20-multi-agent-0309",
     },
-    "meta": {"muse-spark-1.3", "muse-wonder-1.0", "muse-ember-1.0"},
+    "meta": {"muse-spark-1.3", "muse-wonder-1.0", "muse-ember-1.0", "muse-ember-1.1"},
 }
 _IMAGE = {
     "openai": {
@@ -74,17 +77,16 @@ _IMAGE = {
         "gpt-image-2.5-sunburst",
         "gpt-image-2.5-flare",
         "gpt-image-2",
-        "gpt-image-1.5",
-        "gpt-image-1-mini",
     },
     "gemini": {
+        "gemini-nano-banana-3",
         "gemini-nano-banana-2.1",
         "gemini-3.1-flash-image",
         "gemini-3.1-flash-lite-image",
         "gemini-3-pro-image",
     },
     "xai": {"grok-imagine-image-2.0", "grok-imagine-image"},
-    "meta": {"muse-image-1.0"},
+    "meta": {"muse-image-1.0", "muse-image-2.0"},
 }
 _INVENTORY_ALIASES = {
     "grok-4.20-reasoning": "grok-4.20-0309-reasoning",
@@ -132,7 +134,7 @@ def test_the_seed_is_the_current_line_and_the_image_models() -> None:
     seeded = {(entry.provider, entry.model) for entry in model_catalog.entries()}
 
     assert seeded == _pairs(_CHAT) | _pairs(_IMAGE)
-    assert len(_pairs(_CHAT)) == 39
+    assert len(_pairs(_CHAT)) == 43
 
 
 def test_the_inventory_ids_find_their_entries() -> None:

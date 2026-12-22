@@ -236,6 +236,7 @@ class _FlowRun:
         "budget_policy",
         "config",
         "deadline",
+        "denied_by",
         "flow",
         "owned",
         "result",
@@ -272,6 +273,7 @@ class _FlowRun:
         self.owned = False
         self.span_id: str | None = None
         self.deadline: float | None = None
+        self.denied_by: str | None = None  # the cap whose refusal stopped the run
         # What the consumer has not heard yet. A step's LLM calls in other threads append to it
         # too (``_llm_events``); a deque's append and popleft are atomic.
         self._events: deque[FlowEvent] = deque()
@@ -321,10 +323,14 @@ class _FlowRun:
             steps=tuple(self.traces),
             initial_state=initial_state,
             duration=time.monotonic() - started,
-            metadata=_trace_metadata(scope),
+            metadata=_trace_metadata(scope, self.denied_by),
         )
         self.result = FlowResult(
-            state=self.state, trace=trace, results=self.results, meter_scope=scope
+            state=self.state,
+            trace=trace,
+            results=self.results,
+            meter_scope=scope,
+            denied_by=self.denied_by,
         )
         if parent_children is not None:
             final = self.result.final_result
@@ -364,6 +370,7 @@ class _FlowRun:
         except AdmissionDenied as exc:
             if not self.owned:
                 raise  # nested run: the owning (outermost) run converts it once, at the top
+            self.denied_by = exc.dimension
             _append_denial(exc, self.traces, self.results, flow.trace_capture)
             yield FlowEvent(
                 type="policy_decision", flow_name=flow.name, policy_decision="budget_exceeded"
@@ -976,8 +983,8 @@ def _open_meter_scope(
     return MeterScope(RunConfig(controller=controller)), True
 
 
-def _trace_metadata(scope: MeterScope | None) -> dict[str, Any]:
-    report = _scope_report(scope)
+def _trace_metadata(scope: MeterScope | None, denied_by: str | None) -> dict[str, Any]:
+    report = _scope_report(scope, denied_by)
     return {"meter": report.to_dict()} if report is not None else {}
 
 

@@ -50,7 +50,7 @@ PROBLEMS = [
 ]
 
 MODELS = [
-    ("gemini-3.1-flash-lite-preview", 0.0),
+    ("gemini-3.1-flash-lite", 0.0),
     # ("claude-haiku-4-5-20251001", 0.0),  # billing blocked
 ]
 

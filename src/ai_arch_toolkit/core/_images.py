@@ -10,7 +10,7 @@ from ai_arch_toolkit.core._exceptions import RequestError
 
 __all__ = ["ImageFormat", "ImageRequest", "ImageResolution"]
 
-type ImageResolution = Literal["512", "1K", "2K", "4K"]
+type ImageResolution = Literal["512", "1K", "2K", "4K", "8K"]
 type ImageFormat = Literal["png", "jpeg", "webp"]
 
 _RESOLUTIONS = frozenset(get_args(ImageResolution.__value__))
@@ -29,8 +29,8 @@ class ImageRequest:
     Attributes:
         n: How many images to generate.
         aspect_ratio: Width to height, as ``"16:9"``.
-        resolution: The image's size class: ``"512"``, ``"1K"``, ``"2K"`` or ``"4K"`` pixels on
-            its long edge, roughly.
+        resolution: The image's size class: ``"512"``, ``"1K"``, ``"2K"``, ``"4K"`` or ``"8K"``
+            pixels on its long edge, roughly.
         quality: The provider's quality level (``"low"``, ``"medium"``, ``"high"``…).
         output_format: ``"png"``, ``"jpeg"`` or ``"webp"``.
     """

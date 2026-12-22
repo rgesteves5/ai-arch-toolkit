@@ -6,7 +6,9 @@ disposition (R01) and the retry and fallback rules read.
 
 from __future__ import annotations
 
+import base64
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,7 +16,7 @@ import grpc
 import pytest
 from google import genai
 
-from ai_arch_toolkit.core import tool_result
+from ai_arch_toolkit.core import image, tool_result
 from ai_arch_toolkit.core._exceptions import (
     APIError,
     Delivery,
@@ -31,7 +33,7 @@ from ai_arch_toolkit.core._providers._meta import MetaProvider
 from ai_arch_toolkit.core._providers._openai import OpenAIProvider
 from ai_arch_toolkit.core._providers._openai_compatible import OpenAICompatibleProvider
 from tests.integration import fakegrpc, fakeserver
-from tests.provider_calls import complete, stream
+from tests.provider_calls import complete, generate_image, stream
 
 pytestmark = pytest.mark.integration
 
@@ -384,7 +386,11 @@ async def test_gemini_success_through_the_real_sdk() -> None:
 
 @pytest.mark.parametrize(
     ("model", "version"),
-    [("gemini-4-carbon", "v1"), ("gemini-3.1-pro-preview", "v1beta")],
+    [
+        ("gemini-4-carbon", "v1"),
+        ("gemini-3.1-pro-preview", "v1beta"),
+        ("gemini-2.5-flash-lite", "v1beta"),  # it thinks only there (live, 2026-12-22)
+    ],
 )
 async def test_gemini_calls_each_model_on_the_api_version_that_serves_it(
     model: str, version: str, monkeypatch: pytest.MonkeyPatch
@@ -600,6 +606,31 @@ RESPONSES_FAILED = {
     "error": {"code": "server_error", "message": "busy"},
 }
 RESPONSES_DONE = _meta_event("response.completed", response=RESPONSES_OK)
+
+
+@pytest.mark.parametrize(
+    ("model", "inputs", "names"),
+    [
+        ("muse-image-1.0", 1, [b"image"]),
+        # The SDK's own name for a list, image[], answers 400 (live, 2026-12-22).
+        ("muse-image-2.0", 2, [b"image[0]", b"image[1]"]),
+    ],
+)
+async def test_meta_input_images_go_by_the_names_it_takes(
+    model: str, inputs: int, names: list[bytes]
+) -> None:
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    answer = {"created": 1, "data": [{"b64_json": base64.b64encode(png).decode()}]}
+    server, port, stats = await fakeserver.start("status", body=answer)
+    async with server:
+        provider = MetaProvider(model, "local-test", base_url=f"http://127.0.0.1:{port}/v1")
+        response = await generate_image(provider, "merge them", *[image(png)] * inputs)
+        await provider.close()
+    assert response.images[0].data == png
+    assert response.usage.image_count == 1
+    assert (stats.heads[0].method, stats.heads[0].path) == ("POST", "/v1/images/edits")
+    assert re.findall(rb' name="(image[^"]*)"', stats.bodies[0]) == names
+    assert model.encode() in stats.bodies[0] and b"merge them" in stats.bodies[0]
 
 
 def _openai_responses(
@@ -937,7 +968,7 @@ async def test_claude_a_refused_connection_was_never_sent() -> None:
     [
         ("claude-opus-5", {"max_tokens": 128_000}),
         # An older model's thinking budget adds to max_tokens: 16 000 and 8 000 pass the limit.
-        ("claude-sonnet-4-5", {"max_tokens": 16_000, "thinking": True, "thinking_budget": 8_000}),
+        ("claude-haiku-4-5", {"max_tokens": 16_000, "thinking": True, "thinking_budget": 8_000}),
     ],
 )
 async def test_claude_a_request_the_sdk_would_refuse_goes_by_stream(

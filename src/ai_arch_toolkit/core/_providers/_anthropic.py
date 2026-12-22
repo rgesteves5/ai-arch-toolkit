@@ -161,13 +161,15 @@ _EXTENDED = _Profile(
 _PROFILES: dict[str, _Profile] = {
     # Forced tool use returns a 400 (https://platform.claude.com/docs/en/api/errors,
     # https://platform.claude.com/docs/en/models/opus-5-5/migration-guide,
-    # https://platform.claude.com/docs/en/models/sonnet-5-5/migration-guide and
-    # https://platform.claude.com/docs/en/models/fable-5-2/migration-guide, which covers Mythos
-    # 5.2 too).
+    # https://platform.claude.com/docs/en/models/sonnet-5-5/migration-guide, the same page of
+    # opus-5-6 and sonnet-5-6, and https://platform.claude.com/docs/en/models/fable-5-2/migration-guide,
+    # which covers Mythos 5.2 too).
     **dict.fromkeys(
         (
             "claude-fable-5-2",
             "claude-mythos-5-2",
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
             "claude-opus-5-5",
             "claude-sonnet-5-5",
             "claude-fable-5-1",
@@ -490,6 +492,15 @@ def _parse_sdk_response(
     A thinking block whose text the model left out (``display: "omitted"``) adds no thinking.
     """
     text = _text_of(message.content)
+    parsed = None
+    if output_schema and text:
+        # From the 5.6 models on, "an earlier block can hold unfinished JSON": the output is the
+        # last text block (https://platform.claude.com/docs/en/models/opus-5-6/migration-guide).
+        # An older answer may split it over several (a citation starts a block of its own).
+        last = next(block.text for block in reversed(message.content) if block.type == "text")
+        parsed = parse_structured(last, output_schema) if last.strip() != text else None
+        if parsed is None:
+            parsed = parse_structured(text, output_schema)
     return Response(
         text=text,
         tool_calls=tuple(
@@ -502,7 +513,7 @@ def _parse_sdk_response(
             for block in message.content
             if block.type == "thinking" and block.thinking
         ),
-        parsed=parse_structured(text, output_schema) if output_schema and text else None,
+        parsed=parsed,
         stop_reason=message.stop_reason or "",
         model=message.model or model,
         raw=message,
@@ -540,6 +551,21 @@ def _stream_event(event: Any, calls: CallPieces) -> StreamEvent | None:
             kind="thinking", thinking=ThinkingBlock(text=event.content_block.thinking)
         )
     return None
+
+
+def _enforced(message: Message) -> Message:
+    """``message``, unless its structured output never matched the schema.
+
+    From the 5.6 models on, such an answer comes with a 200, is billed, and holds no usable output
+    (https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons).
+    """
+    if message.stop_reason != "schema_enforcement_failed":
+        return message
+    raise ResponseError(
+        "the output never matched the schema (schema_enforcement_failed): retry, or simplify the "
+        "schema",
+        usage=_extract_usage(message.usage),
+    )
 
 
 def _stream_error(body: object) -> ProviderError:
@@ -778,12 +804,12 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
         """
         messages = self._messages()
         try:
-            return await messages.create(**prepared.params)
+            return _enforced(await messages.create(**prepared.params))
         except ValueError:
             if dispatched():  # a response that could not be read: the request is never resent
                 raise
         async with messages.stream(**prepared.params) as stream:
-            return await stream.get_final_message()
+            return _enforced(await stream.get_final_message())
 
     async def open_stream(
         self, prepared: Prepared[Params]
@@ -795,7 +821,7 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
             async for event in stream:
                 if (decoded := _stream_event(event, calls)) is not None:
                     yield decoded
-            yield Done(await stream.get_final_message())
+            yield Done(_enforced(await stream.get_final_message()))
 
     def assemble(self, final: Message, prepared: Prepared[Params]) -> Response:
         return _parse_sdk_response(final, self._model, output_schema=prepared.output_schema)
@@ -883,7 +909,12 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
             async for entry in await self._messages().batches.results(batch_id):
                 result = entry.result
                 if result.type == "succeeded":
-                    answer = self._answer(result.message, Prepared(cast("Params", {})), batch=True)
+                    try:
+                        message = _enforced(result.message)
+                    except ResponseError as failed:
+                        results.append(BatchResult(custom_id=entry.custom_id, error=str(failed)))
+                        continue
+                    answer = self._answer(message, Prepared(cast("Params", {})), batch=True)
                     results.append(
                         BatchResult(custom_id=entry.custom_id, response=answer.response)
                     )

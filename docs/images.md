@@ -26,18 +26,18 @@ wrapper exists, as for every coroutine.
 
 | Provider | Models | Edits | Billing |
 |---|---|---|---|
-| OpenAI (Images API) | `gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`, `gpt-image-2.5-sunburst`, `gpt-image-2.5-flare`, `gpt-image-2`, `gpt-image-1.5`, `chatgpt-image-latest`, `gpt-image-1-mini` | up to 16 input images | image tokens at their own rates |
-| Gemini | `gemini-nano-banana-2.1`, `gemini-3.1-flash-image`, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image` | input images in the prompt | image output tokens at their own rate |
+| OpenAI (Images API) | `gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`, `gpt-image-2.5-sunburst`, `gpt-image-2.5-flare`, `gpt-image-2` (shuts down on 2027-02-10) | up to 16 input images | image tokens at their own rates |
+| Gemini | `gemini-nano-banana-3`, `gemini-nano-banana-2.1`, `gemini-3.1-flash-image`, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image` | input images in the prompt | image output tokens at their own rate |
 | xAI | `grok-imagine-image-2.0`, `grok-imagine-image` (`grok-imagine-image-quality` retired on 2026-11-02; xAI serves it with `grok-imagine-image-2.0` at quality `low`) | up to 5 input images | the cost xAI reports |
-| Meta | `muse-image-1.0` | one input image | $0.01 per image |
+| Meta | `muse-image-2.0`, `muse-image-1.0` | up to 10 input images; one on 1.0 | $0.01 per image |
 
 Anthropic's models do not generate images. An OpenAI-compatible server raises `RequestError`.
 On Gemini the image models need a paid project: the free tier has no quota for them. Imagen and
 `gemini-2.5-flash-image` are shut down.
 
 The model of the `LLM` is the image model. A chat model refuses `generate_image()` with
-`RequestError`, and an image model refuses `complete()`, except on Gemini and Meta, where an
-image model also answers a chat turn with its images.
+`RequestError`, and an image model refuses `complete()`, except on Gemini and with
+`muse-image-1.0`, which also answer a chat turn with their images.
 
 ## Options
 
@@ -49,20 +49,21 @@ does not take:
 | `images` | `image(...)` parts to edit or draw from | all |
 | `n` | how many images | OpenAI and Meta up to 10, xAI up to 10, Gemini 1 |
 | `aspect_ratio` | `"16:9"`, `"1:1"`… | each model's own list (below) |
-| `resolution` | `"512"`, `"1K"`, `"2K"`, `"4K"` | OpenAI, Gemini, xAI (`1K`/`2K`); not Meta |
+| `resolution` | `"512"`, `"1K"`, `"2K"`, `"4K"`, `"8K"` | OpenAI, Gemini, xAI (`1K`/`2K`), `muse-image-2.0` (`512` to `2K`); each takes its own subset |
 | `quality` | the provider's levels | OpenAI (`low` to `high`, plus `xhigh` and `max` on the 2.5 models), xAI (`low`, `medium`) |
 | `output_format` | `"png"`, `"jpeg"`, `"webp"` | OpenAI and Meta |
 
 A resolution is the area of a square with that edge, as Gemini sizes its `1K`/`2K`/`4K` images.
 On OpenAI, the aspect ratio and the resolution together become the `size`:
-- On `gpt-image-2` and the 2.5 models, `aspect_ratio="16:9"` gives `1360x768`, and with
+- On the GPT Image models, `aspect_ratio="16:9"` gives `1360x768`, and with
   `resolution="4K"` it gives `3840x2160`. Sizes come in multiples of 16, between 655,360 and
   8,294,400 pixels, with ratios from 1:3 to 3:1.
-- The older GPT Image models take only `1:1`, `2:3` and `3:2`, at `1K`.
-- Meta reads only the ratio.
+- `muse-image-2.0` draws the size asked, the same way: 262,144 to 4,608,000 pixels, with ratios
+  from 1:4 to 4:1. `muse-image-1.0` reads only the ratio.
 
-Gemini takes its documented ratios (`1:4` to `8:1` on 3.1 Flash, `1:1` to `21:9` on the others)
-and sizes (`512` on 3.1 Flash only, `1K` only on Flash Lite). xAI takes the ratios its SDK
+Gemini takes its documented ratios (`1:4` to `8:1` on 3.1 Flash and Nano Banana, `1:1` to `21:9`
+on the others) and sizes (`512` on 3.1 Flash only, `8K` on Nano Banana 3 only, `1K` only on Flash
+Lite). xAI takes the ratios its SDK
 converts.
 
 ## Cost
@@ -72,9 +73,8 @@ and `image_count` for a provider that bills per image. `ModelPricing` has the ma
 `image_input`, `image_output`, their `batch_` variants, and `per_image`. An image rate left out
 falls back to the text rate. Image tokens count against a budget's token caps. A strict budget
 reserves, for each image asked, the model's per-image price plus the image output tokens its
-provider publishes for the model, the quality and the size asked: OpenAI's table for the GPT
-Image models before gpt-image-2 and its calculator for gpt-image-2 and later, Gemini's count per
-image size. A quality or a size left to the model reserves the dearest it can pick (`auto` has
+provider publishes for the model, the quality and the size asked: OpenAI's calculator, and
+Gemini's count per image size. A quality or a size left to the model reserves the dearest it can pick (`auto` has
 no published count), and a model with no published count reserves 24,000 tokens, above the
 dearest published image (23,719, a 2880x2880 one at gpt-image-2's `high`). A model billed per
 image reserves no image tokens. Gemini's image models think on every call, billed at the text

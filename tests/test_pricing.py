@@ -39,12 +39,9 @@ class TestPricingRegistryDefaults:
         assert pricing.has("gpt-4.1-mini")
 
     def test_has_gpt5_models(self):
-        assert pricing.has("gpt-5")
-        assert pricing.has("gpt-5-mini")
-        assert pricing.has("gpt-5-nano")
+        assert pricing.has("gpt-5.1")
         assert pricing.has("gpt-5.2")
         assert pricing.has("gpt-5.2-pro")
-        assert pricing.has("gpt-5-pro")
         assert pricing.has("gpt-5.6-sol")
         assert pricing.has("gpt-5.6-terra")
         assert pricing.has("gpt-5.6-luna")
@@ -65,21 +62,38 @@ class TestPricingRegistryDefaults:
         assert pricing.has("gemini-2.5-pro")
         assert not pricing.has("gemini-2.0-flash-lite")
 
-    def test_has_o_series_models(self):
-        assert pricing.has("o3")
-        assert not pricing.has("o4-mini-deep-research")  # shut down on 2026-07-23
-        assert pricing.has("grok-3")
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "gpt-5",  # 2026-12-11, with gpt-5-mini, -nano, -pro and o3
+            "gpt-5-mini",
+            "gpt-5-nano",
+            "gpt-5-pro",
+            "o3",
+            "o4-mini-deep-research",
+            "gpt-image-1.5",  # 2026-12-01
+            "gpt-image-1-mini",
+            "chatgpt-image-latest",
+            "claude-sonnet-4-5",  # 2026-11-30
+            "grok-build-0.1",  # 2026-11-19
+            "grok-code-fast-1",
+            "muse-spark-1.3-contributor",  # 2026-12-16
+            "muse-spark-1.2-contributor",
+            "gemini-3-pro-preview",
+            "gemini-3.1-flash-lite-preview",
+        ],
+    )
+    def test_a_model_that_was_shut_down_has_no_price(self, model):
+        assert not pricing.has(model)
 
     def test_has_grok4_models(self):
         assert pricing.has("grok-4.5")
         assert pricing.has("grok-4.20-0309-reasoning")
-        assert pricing.has("grok-build-0.1")
         assert pricing.has("grok-4")
         assert pricing.has("grok-4-1-fast-reasoning")
         assert pricing.has("grok-4-fast-reasoning")
-        assert pricing.has("grok-code-fast")
-        assert pricing.has("grok-code-fast-1")
         assert pricing.has("grok-build-latest")
+        assert pricing.has("grok-3")
 
     def test_grok_47_pricing(self):
         # https://docs.x.ai/developers/models/grok-4.7 (2026-09-25): the whole request is billed
@@ -107,15 +121,6 @@ class TestPricingRegistryDefaults:
         assert (standard.input, standard.output, standard.cache_read) == (1.25, 4.25, 0.15)
         assert pricing.get("muse-spark-1.2") == standard
         assert pricing.get("muse-spark-1.1") == standard
-        # Without entries of its own, the contributor tier would match the standard prefix.
-        contributor = pricing.get("muse-spark-1.3-contributor")
-        assert contributor is not None
-        assert (contributor.input, contributor.output, contributor.cache_read) == (
-            0.10,
-            0.20,
-            0.002,
-        )
-        assert pricing.get("muse-spark-1.2-contributor") == contributor
 
     def test_unknown_model(self):
         assert not pricing.has("unknown-model-v1")
@@ -144,14 +149,8 @@ class TestPricingRegistryGet:
         assert p is not None
         assert p.input == 0.15
 
-    def test_gpt56_variant_wins_over_gpt5(self):
-        # "gpt-5.6-sol" is longer than "gpt-5"
-        p = pricing.get("gpt-5.6-sol")
-        assert p is not None
-        assert p.input == 4.0  # gpt-5.6-sol, not gpt-5's $1.25
-
     def test_gpt56_default_alias_has_sol_pricing(self):
-        p = pricing.get("gpt-5.6")
+        p = pricing.get("gpt-5.6", on=date(2026, 11, 17))
         assert p is not None
         assert p.input == 4.0
         assert p.output == 20.0
@@ -162,8 +161,6 @@ class TestPricingRegistryGet:
             "gpt-5.6": "gpt-5.6-sol",
             "gpt-daybreak-blue-latest": "gpt-5.6-sol",
             "gpt-daybreak-red-latest": "gpt-5.6-cyber",
-            "grok-code-fast": "grok-build-0.1",
-            "grok-code-fast-1": "grok-build-0.1",
             "grok-build-latest": "grok-4.5",
         }
         for alias, canonical in aliases.items():
@@ -232,7 +229,7 @@ class TestPricingRegistryGet:
         assert sonnet is not None
         assert opus_48 is not None
         assert (sonnet.input, sonnet.output, sonnet.cache_read) == (2.0, 10.0, 0.20)
-        assert (opus_48.fast_input, opus_48.fast_output) == (10.0, 50.0)
+        assert opus_48.fast_input is None  # its fast mode ended on 2026-11-30
 
     def test_opus_55_pricing(self):
         # https://platform.claude.com/docs/en/about-claude/pricing (2026-09-25): cache reads at
@@ -262,23 +259,6 @@ class TestPricingRegistryGet:
         assert p is not None
         assert p.input == 1.0
 
-    def test_o3_updated_pricing(self):
-        p = pricing.get("o3")
-        assert p is not None
-        assert p.input == 2.0
-        assert p.output == 8.0
-        assert p.batch_input == 1.0
-        assert p.cache_read == 0.50
-
-    def test_gpt5_family_prefix_match(self):
-        # gpt-5.2 is more specific than gpt-5
-        p52 = pricing.get("gpt-5.2")
-        p5 = pricing.get("gpt-5")
-        assert p52 is not None
-        assert p5 is not None
-        assert p52.input == 1.75  # gpt-5.2
-        assert p5.input == 1.25  # gpt-5 / gpt-5.1
-
     def test_gpt4o_has_cache_and_batch(self):
         p = pricing.get("gpt-4o-2024-08-06")
         assert p is not None
@@ -300,24 +280,14 @@ class TestPricingRegistryGet:
         assert p.output == 3.75
         assert p.batch_input == 0.375
 
-    def test_grok_code_fast(self):
-        p = pricing.get("grok-code-fast-1")
-        assert p is not None
-        assert p.input == 1.0
-        assert p.output == 2.0
-        assert p.cache_read == 0.20
-
     def test_xai_batch_support_and_discount(self):
         grok_43 = pricing.get("grok-4.3")
         grok_45 = pricing.get("grok-4.5")
-        build = pricing.get("grok-build-0.1")
         assert grok_43 is not None
         assert grok_45 is not None
-        assert build is not None
         assert (grok_43.batch_input, grok_43.batch_output) == (1.0, 2.0)
         assert grok_43.batch_cache_read == 0.16
         assert grok_45.batch_input is None
-        assert build.batch_input is None
 
 
 class TestPricingRegistryRegister:
@@ -439,11 +409,11 @@ class TestIdGrammar:
             ("grok-4-1-fast-non-reasoning", "grok-4-1-fast"),
             ("grok-3-fast", "grok-3"),
             ("grok-3-mini-fast", "grok-3-mini"),
-            ("gemini-3-pro-preview", "gemini-3-pro"),
             ("gemini-3.1-pro-preview", "gemini-3.1-pro"),
             ("gemini-3-flash-preview", "gemini-3-flash"),
-            ("gemini-3.1-flash-lite-preview", "gemini-3.1-flash-lite"),
-            ("gpt-5.1", "gpt-5"),
+            # Google serves these with, and bills them as, the model on the right.
+            ("gemini-4-argon", "gemini-4-carbon"),
+            ("gemini-3.5-flash", "gemini-3.6-flash"),
         ],
     )
     def test_documented_ids_share_their_entry(self, alias: str, canonical: str):
@@ -493,15 +463,16 @@ class TestEstimateCost:
         assert cost is not None
         assert abs(cost - expected) < 1e-10
 
-    def test_cache_tokens_ignored_for_models_without_cache(self):
-        # gpt-5.5-pro has no cache pricing (None) — cache tokens should not contribute
+    def test_cache_writes_without_a_rate_are_priced_as_input(self):
+        # gpt-5.5-pro has no cache pricing (None): the prompt's written tokens are plain input,
+        # never free (the OpenAI adapters count them apart from the input).
         cost = pricing.estimate_cost(
             "gpt-5.5-pro",
             input_tokens=1000,
             output_tokens=0,
             cache_write_tokens=500,
         )
-        expected = 30.0 * 1000 / 1_000_000
+        expected = 30.0 * 1500 / 1_000_000
         assert cost is not None
         assert abs(cost - expected) < 1e-10
 
@@ -593,7 +564,7 @@ class TestLongContextPricing:
     def test_cache_tokens_count_toward_threshold(self):
         # 100K input + 60K cache_write + 50K cache_read = 210K > 200K
         cost = pricing.estimate_cost(
-            "claude-sonnet-4-5-20260101",
+            "claude-opus-4-5-20251101",
             input_tokens=100_000,
             output_tokens=1000,
             cache_write_tokens=60_000,
@@ -601,10 +572,10 @@ class TestLongContextPricing:
         )
         # Long context rates also apply to cached input.
         expected = (
-            6.0 * 100_000 / 1_000_000
-            + 22.50 * 1000 / 1_000_000
-            + 7.50 * 60_000 / 1_000_000
-            + 0.60 * 50_000 / 1_000_000
+            10.0 * 100_000 / 1_000_000
+            + 37.50 * 1000 / 1_000_000
+            + 12.50 * 60_000 / 1_000_000
+            + 1.0 * 50_000 / 1_000_000
         )
         assert cost is not None
         assert abs(cost - expected) < 1e-10
@@ -745,14 +716,14 @@ class TestFastModePricing:
         assert abs(cost - expected) < 1e-10
 
     def test_fast_fallback_when_no_fast_pricing(self):
-        # gpt-4o has no fast pricing — should use standard
+        # Haiku 4.5 has no fast pricing — should use standard
         cost = pricing.estimate_cost(
-            "gpt-4o-2024-08-06",
+            "claude-haiku-4-5-20251001",
             input_tokens=1000,
             output_tokens=500,
             is_fast=True,
         )
-        expected = 2.50 * 1000 / 1_000_000 + 10.0 * 500 / 1_000_000
+        expected = 1.0 * 1000 / 1_000_000 + 5.0 * 500 / 1_000_000
         assert cost is not None
         assert abs(cost - expected) < 1e-10
 
@@ -1186,6 +1157,28 @@ class TestTablePromotionsAndVendors:
         assert (on_last_day.input, on_last_day.output, on_last_day.cache_read) == now
         assert (on_next_day.input, on_next_day.output, on_next_day.cache_read) == after
 
+    @pytest.mark.parametrize(
+        ("model", "input_rate"),
+        [
+            ("gemini-4-carbon", 4.0),
+            ("gemini-4-argon", 4.0),
+            ("gemini-4-neon", 3.0),
+            ("gemini-4-hydrogen", 1.50),
+            ("gemini-helium", 1.50),
+        ],
+    )
+    def test_gemini_4_cache_writes_cost_more_from_2027_01_12(self, model, input_rate) -> None:
+        # "Starting January 12, 2027, cache writes on all Gemini 4 models cost 1.25x your service
+        # tier's base input rate"; not on the Batch API
+        # (https://aistudio.google.com/docs/caching, read 2026-12-22).
+        before = pricing.get(model, on=date(2027, 1, 11))
+        after = pricing.get(model, on=date(2027, 1, 12))
+        assert before is not None and after is not None
+        assert (before.input, before.cache_write) == (input_rate, None)
+        assert (after.input, after.cache_write) == (input_rate, 1.25 * input_rate)
+        assert after.batch_cache_write == after.batch_input
+        assert (after.output, after.cache_read) == (before.output, before.cache_read)
+
     def test_gpt_5_6_sol_long_context_and_batch_follow_the_promotion(self) -> None:
         after = pricing.get("gpt-5.6-sol", on=date(2026, 12, 1))
         assert after is not None
@@ -1308,3 +1301,129 @@ def test_haiku_55_prices_a_prompt_over_100k_at_its_higher_rates(
     )
 
     assert cost == pytest.approx(expected)
+
+
+# Every rate of the models added on 2026-12-22, from each provider's pricing page of that day, per
+# million tokens: input, output, cache write, cache read.
+type Rates = tuple[float, float, float, float]
+
+ASTRA: dict[str, Rates] = {
+    "": (8.0, 40.0, 10.0, 0.40),
+    "long_context_": (16.0, 60.0, 20.0, 0.80),
+    "batch_": (4.0, 20.0, 5.0, 0.20),
+    "batch_long_context_": (8.0, 30.0, 10.0, 0.40),
+    "fast_": (16.0, 80.0, 20.0, 0.80),
+    "fast_long_context_": (32.0, 120.0, 40.0, 1.60),
+}
+
+NEW_MODELS: dict[str, dict[str, Rates]] = {
+    # https://platform.claude.com/docs/en/about-claude/pricing
+    "claude-opus-5-6": {
+        "": (4.0, 20.0, 5.0, 0.20),
+        "batch_": (2.0, 10.0, 2.50, 0.10),
+        "fast_": (8.0, 40.0, 10.0, 0.40),
+    },
+    "claude-sonnet-5-6": {"": (2.0, 10.0, 2.50, 0.10), "batch_": (1.0, 5.0, 1.25, 0.05)},
+    # https://developers.openai.com/api/docs/pricing
+    "gpt-6.3-astra": ASTRA,
+    "gpt-6.2-astra": ASTRA,
+    "gpt-6.2-sol": {
+        "": (2.0, 10.0, 2.50, 0.10),
+        "long_context_": (4.0, 15.0, 5.0, 0.20),
+        "batch_": (1.0, 5.0, 1.25, 0.05),
+        "batch_long_context_": (2.0, 7.50, 2.50, 0.10),
+        "fast_": (4.0, 20.0, 5.0, 0.20),
+        "fast_long_context_": (8.0, 30.0, 10.0, 0.40),
+    },
+    "gpt-6.2-cyber": {
+        "": (40.0, 200.0, 50.0, 2.0),
+        "long_context_": (80.0, 300.0, 100.0, 4.0),
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("model", "tier"), [(model, tier) for model, tiers in NEW_MODELS.items() for tier in tiers]
+)
+def test_the_models_of_december_2026_cost_what_their_page_says(model: str, tier: str) -> None:
+    price = pricing.get(model)
+    assert price is not None
+    names = ("input", "output", "cache_write", "cache_read")
+    assert tuple(getattr(price, tier + name) for name in names) == NEW_MODELS[model][tier]
+
+
+def test_a_tier_a_model_does_not_have_stays_without_a_rate() -> None:
+    sonnet, cyber = pricing.get("claude-sonnet-5-6"), pricing.get("gpt-6.2-cyber")
+    assert sonnet is not None and cyber is not None
+    assert sonnet.fast_input is None and sonnet.long_context_threshold is None
+    assert cyber.batch_input is None and cyber.fast_input is None
+
+
+@pytest.mark.parametrize(
+    ("model", "rates", "batch"),
+    [
+        # https://aistudio.google.com/docs/pricing, read 2026-12-22
+        ("gemini-4-neon", (3.0, 15.0, 0.15), (1.50, 7.50, 0.075)),
+        ("gemini-helium", (1.50, 7.50, 0.075), (0.75, 3.75, 0.0375)),
+    ],
+)
+def test_gemini_neon_and_helium(model, rates, batch) -> None:
+    p = pricing.get(model)
+    assert p is not None
+    assert (p.input, p.output, p.cache_read) == rates
+    assert (p.batch_input, p.batch_output, p.batch_cache_read) == batch
+
+
+def test_nano_banana_3_draws_at_30_dollars_a_million_image_tokens() -> None:
+    p = pricing.get("gemini-nano-banana-3")
+    assert p is not None
+    assert (p.input, p.output, p.image_output) == (1.50, 7.50, 30.0)
+    assert (p.batch_input, p.batch_output, p.batch_image_output) == (0.75, 3.75, 15.0)
+    cost = pricing.estimate_cost("gemini-nano-banana-3", 0, 0, image_output_tokens=11_340)
+    assert cost == pytest.approx(0.3402)  # "$0.3402 per 8K image"
+
+
+def test_muse_ember_1_1_has_one_tier() -> None:
+    p = pricing.get("muse-ember-1.1")
+    assert p is not None
+    assert (p.input, p.output, p.cache_read) == (0.07, 0.35, 0.002)
+    assert p.long_context_threshold is None
+
+
+@pytest.mark.parametrize(
+    ("model", "fast"),
+    [
+        # OpenAI's priority processing rates (https://developers.openai.com/api/docs/pricing).
+        ("gpt-5.5", (12.50, 75.0, 1.25)),
+        ("gpt-5.4", (5.0, 30.0, 0.50)),
+        ("gpt-5.4-mini", (1.50, 9.0, 0.15)),
+        ("gpt-5.2", (3.50, 28.0, 0.35)),
+        ("gpt-5.1", (2.50, 20.0, 0.25)),
+        ("gpt-4.1", (3.50, 14.0, 0.875)),
+        ("gpt-4.1-mini", (0.70, 2.80, 0.175)),
+        ("gpt-4o", (4.25, 17.0, 2.125)),
+        ("gpt-4o-mini", (0.25, 1.0, 0.125)),
+    ],
+)
+def test_the_older_openai_models_have_their_fast_rates(model, fast) -> None:
+    p = pricing.get(model)
+    assert p is not None
+    assert (p.fast_input, p.fast_output, p.fast_cache_read) == fast
+
+
+def test_gpt_5_5_pro_costs_more_over_272k_input_tokens() -> None:
+    p = pricing.get("gpt-5.5-pro")
+    assert p is not None
+    assert p.long_context_threshold == 272_000
+    assert (p.long_context_input, p.long_context_output) == (60.0, 270.0)
+
+
+def test_gpt_6_rosalind_is_at_its_promotional_price() -> None:
+    # "at least through December 31, 2026"; the price before it returns after (D50).
+    now, after = (
+        pricing.get("gpt-6-rosalind", on=d) for d in (date(2026, 12, 31), date(2027, 1, 1))
+    )
+    assert now is not None and after is not None
+    assert (now.input, now.output, now.cache_write, now.cache_read) == (10.0, 50.0, 12.50, 1.0)
+    assert (now.long_context_input, now.long_context_output) == (20.0, 75.0)
+    assert (after.input, after.output) == (15.0, 75.0)

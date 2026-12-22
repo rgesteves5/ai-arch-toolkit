@@ -99,10 +99,12 @@ def _function_call(call_id: str, name: str, arguments: dict[str, Any]) -> dict[s
     }
 
 
-def _usage(input_tokens: int = 69, cached: int = 0, output_tokens: int = 20) -> dict[str, Any]:
+def _usage(
+    input_tokens: int = 69, cached: int = 0, output_tokens: int = 20, written: int = 0
+) -> dict[str, Any]:
     return {
         "input_tokens": input_tokens,
-        "input_tokens_details": {"cached_tokens": cached},
+        "input_tokens_details": {"cached_tokens": cached, "cache_write_tokens": written},
         "output_tokens": output_tokens,
         "output_tokens_details": {"reasoning_tokens": 8},
         "total_tokens": input_tokens + output_tokens,
@@ -226,7 +228,9 @@ class TestRequest:
         with pytest.raises(RequestError, match=refusal):
             _params(tools=prepare_tools([server_tool]))
 
-    @pytest.mark.parametrize("model", ["gpt-4o", "gpt-5.4-mini", "o3", "gpt-6-astra", "gpt-7"])
+    @pytest.mark.parametrize(
+        "model", ["gpt-4o", "gpt-5.4-mini", "gpt-5.1", "gpt-6-astra", "gpt-7"]
+    )
     def test_every_model_gets_max_output_tokens(self, model):
         params = _params(model, max_tokens=64)
         assert params["max_output_tokens"] == 64
@@ -363,7 +367,7 @@ class TestReasoning:
         assert "temperature" not in params  # reasoning models take only the default
 
     @pytest.mark.parametrize(
-        "model", ["gpt-5", "gpt-5.2", "gpt-5.4", "gpt-5.6-terra", "o3", "gpt-7", "gpt-6-astra"]
+        "model", ["gpt-5.1", "gpt-5.2", "gpt-5.4", "gpt-5.6-terra", "gpt-7", "gpt-6-astra"]
     )
     @pytest.mark.parametrize("effort", ["low", "high"])
     def test_tool_calls_go_at_the_effort_asked(self, model, effort):
@@ -375,11 +379,9 @@ class TestReasoning:
 
 
 # Each model's efforts and the effort a request without one runs at, live on the Responses API on
-# 2026-10-02 (O04): one request per effort and model, and the effort the response echoes.
+# 2026-10-02 (O04): one request per effort and model, and the effort the response echoes. The
+# GPT-6.2 and 6.3 rows are their model pages' (read 2026-12-22).
 MEASURED_EFFORTS = {
-    "gpt-5": ({"minimal", "low", "medium", "high"}, "medium"),
-    "gpt-5-mini": ({"minimal", "low", "medium", "high"}, "medium"),
-    "gpt-5-nano": ({"minimal", "low", "medium", "high"}, "medium"),
     "gpt-5.1": ({"none", "low", "medium", "high"}, "none"),
     "gpt-5.2": ({"none", "low", "medium", "high", "xhigh"}, "none"),
     "gpt-5.4": ({"none", "low", "medium", "high", "xhigh"}, "none"),
@@ -389,7 +391,9 @@ MEASURED_EFFORTS = {
     "gpt-5.6-sol": ({"none", "low", "medium", "high", "xhigh", "max"}, "medium"),
     "gpt-5.6-terra": ({"none", "low", "medium", "high", "xhigh", "max"}, "medium"),
     "gpt-5.6-luna": ({"none", "low", "medium", "high", "xhigh", "max"}, "medium"),
-    "o3": ({"low", "medium", "high"}, "medium"),
+    "gpt-6.3-astra": ({"low", "medium", "high", "xhigh", "max"}, "medium"),
+    "gpt-6.2-astra": ({"low", "medium", "high", "xhigh", "max"}, "medium"),
+    "gpt-6.2-sol": ({"low", "medium", "high", "xhigh", "max"}, "medium"),
     "gpt-6-astra": ({"low", "medium", "high", "xhigh", "max"}, "medium"),
     "gpt-6.1-sol": ({"low", "medium", "high", "xhigh", "max"}, "medium"),
     "gpt-6.1-terra": ({"none", "low", "medium", "high", "xhigh", "max"}, "medium"),
@@ -397,7 +401,6 @@ MEASURED_EFFORTS = {
     "gpt-6-luna": ({"none", "low", "medium", "high", "xhigh", "max"}, "medium"),
     "gpt-5.6": ({"none", "low", "medium", "high", "xhigh", "max"}, "medium"),
     "gpt-5.3-codex": ({"none", "low", "medium", "high", "xhigh"}, "none"),
-    "gpt-5-pro": ({"high"}, "high"),
     "gpt-5.2-pro": ({"medium", "high", "xhigh"}, "medium"),
     "gpt-5.4-pro": ({"medium", "high", "xhigh"}, "medium"),
     "gpt-5.5-pro": ({"medium", "high", "xhigh"}, "high"),
@@ -430,11 +433,14 @@ class TestMeasuredEfforts:
         assert "temperature" not in _params("gpt-7", temperature=0.0)
 
 
-@pytest.mark.parametrize("model", ["gpt-6-astra", "gpt-6.1-sol"])
+@pytest.mark.parametrize(
+    "model", ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"]
+)
 class TestAlwaysReasoning:
-    """GPT-6 Astra and GPT-6.1 Sol take no "none" (nor "minimal") effort, so they always reason
-    and take no sampling parameters (https://developers.openai.com/api/docs/models/gpt-6-astra,
-    .../gpt-6.1-sol)."""
+    """GPT-6 Astra, GPT-6.1 Sol and the GPT-6.2 and 6.3 models take no "none" (nor "minimal")
+    effort, so they always reason and take no sampling parameters
+    (https://developers.openai.com/api/docs/models/gpt-6-astra, .../gpt-6.1-sol,
+    .../gpt-6.2-astra, .../gpt-6.2-sol, .../gpt-6.3-astra)."""
 
     @pytest.mark.parametrize("thinking", [False, True])
     def test_request_parameters(self, model, thinking):
@@ -597,8 +603,11 @@ class TestComplete:
             ("gpt-5.4-2026-03-05", "gpt-5.4-mini", True),
             ("gpt-6-luna", "gpt-6.1-sol", False),
             ("gpt-6.1-terra", "gpt-6.1-sol", True),  # one GPT-6.1 family
-            ("o3", "o3-2025-04-16", True),
-            ("o3", "gpt-5", False),
+            ("gpt-6.2-astra", "gpt-6.2-sol", True),  # one GPT-6.2 family
+            ("gpt-6.1-sol", "gpt-6.2-sol", False),
+            ("gpt-6.2-astra", "gpt-6.3-astra", False),
+            ("gpt-4o", "gpt-4o-2024-08-06", True),  # its own family, snapshots included
+            ("gpt-4o", "gpt-5.1", False),
         ],
     )
     def test_reasoning_goes_back_only_within_its_family(self, produced_by, requested_by, replayed):
@@ -675,6 +684,58 @@ class TestComplete:
 
         assert response.text == "recovered"
         assert client.responses.create.await_count == 2
+
+
+class TestSystemPrompt:
+    """From GPT-6.2 on, top-level ``instructions`` are appended after ``input`` and are not
+    cached; a prompt that stays goes in a ``developer`` message, first in ``input``
+    (https://developers.openai.com/api/docs/guides/latest-model/gpt-6.2-astra)."""
+
+    @pytest.mark.parametrize(
+        "model", ["gpt-6.2-astra", "gpt-6.2-sol-2026-11-17", "gpt-6.3-astra", "gpt-7"]
+    )
+    def test_it_goes_first_in_the_input_from_gpt_6_2_on(self, model: str) -> None:
+        history = [{"role": "system", "content": "A"}, USER]
+        params = _params(model, history, system="Be brief.")
+        assert "instructions" not in params
+        assert params["input"] == [{"role": "developer", "content": "Be brief."}, *history]
+
+    @pytest.mark.parametrize("model", ["gpt-4o", "gpt-5.5", "gpt-5.6-sol", "gpt-6-luna"])
+    def test_it_stays_in_the_instructions_before(self, model: str) -> None:
+        params = _params(model, [USER], system="Be brief.")
+        assert (params["instructions"], params["input"]) == ("Be brief.", [USER])
+
+    def test_without_one_the_input_is_the_messages(self) -> None:
+        assert _params("gpt-6.3-astra", [USER])["input"] == [USER]
+
+    async def test_it_is_counted_where_it_is_sent(self) -> None:
+        client = AsyncMock()
+        client.responses.input_tokens.count = AsyncMock(
+            return_value=SimpleNamespace(input_tokens=9)
+        )
+        await _provider("gpt-6.3-astra", client).count_tokens([USER], system="Be brief.")
+        sent = client.responses.input_tokens.count.call_args.kwargs
+        assert "instructions" not in sent
+        assert sent["input"] == [{"role": "developer", "content": "Be brief."}, USER]
+
+
+class TestCacheWrites:
+    """GPT-5.6 and later bill the tokens a prompt writes to the cache at 1.25x the input."""
+
+    async def test_they_are_counted_apart_from_the_input(self) -> None:
+        body = {**_body(_message("ok")), "usage": _usage(5241, 0, 6, written=5238)}
+        provider = _provider(client=_client(SDKResponse.model_validate(body)))
+        response = await complete(provider, [USER])
+        assert response.usage == Usage(input_tokens=3, output_tokens=6, cache_write_tokens=5238)
+        assert response.cost == pytest.approx((3 * 0.10 + 5238 * 0.125 + 6 * 0.50) / 1_000_000)
+
+    async def test_a_prompt_can_read_and_write(self) -> None:
+        body = {**_body(_message("ok")), "usage": _usage(3000, 1024, 6, written=1900)}
+        provider = _provider(client=_client(SDKResponse.model_validate(body)))
+        response = await complete(provider, [USER])
+        assert response.usage == Usage(
+            input_tokens=76, output_tokens=6, cache_read_tokens=1024, cache_write_tokens=1900
+        )
 
 
 class TestStream:

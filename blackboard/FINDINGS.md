@@ -1498,3 +1498,83 @@ Os revisores voltaram a confirmar estes, já registados:
   - o `~utilizador` cru em `read_file`, `list_directory` e `search_files`;
   - o `run_command` aceita 600 s contra os 120 s do executor (agora documentado);
   - as guardas de tamanho do `python_repl` (vectores novos na RC53).
+
+## 2026-10-17 · CI dos PRs #73 e #74 (Claude, a pedido do dono)
+
+### Um `complete_sync` numa thread de um flow iterado às vezes não dá eventos, só em Linux → sem tarefa
+
+`tests/flow/test_flow_streaming.py::TestTokensInAFlow::test_a_sync_call_from_a_thread_streams_too`
+falha de vez em quando no CI Ubuntu (3.13 e 3.14), nunca em macOS: em `main` (`3ebbc6a`, `5329293`)
+e no #74 (`fb1a81a`), três vezes em 40 runs.
+
+```
+assert [event.llm_event.text for event in streamed if event.llm_event] == ["Hel", "lo"]
+AssertionError: assert [] == ['Hel', 'lo']
+```
+
+- Não se reproduz em macOS: 300 vezes isolado, sob carga de CPU e 25 vezes com cobertura, sempre verde.
+- Pela leitura, a entrega está ordenada: o sink da thread agenda cada evento com
+  `call_soon_threadsafe` antes de o `to_thread` agendar o seu resultado no mesmo loop, por isso
+  os eventos chegam antes de o step acabar (`live` ainda verdadeiro). Uma lista vazia aponta
+  antes para uma chamada que falhou na thread, e o teste não olha para o erro do step.
+- Próximo passo: reproduzir em Linux (Docker ou o CI) com a asserção a mostrar os tipos de evento
+  e o erro do step.
+- **Resolvido no #76 (`67d6a63`), e a leitura acima estava errada.** Desde a gh-105836 (CPython
+  3.13.12+ e 3.14), `_chain_future` põe o resultado de um `to_thread` sem volta do loop quando o
+  worker acaba antes de o `wrap_future` ligar o callback, e um `complete_sync` que bloqueia a thread
+  do loop faz o mesmo em qualquer versão: o step acabava antes de os `deliver` correrem. O sink
+  passou a pôr o evento na fila do step ele próprio, sob um lock que o fim do step também toma.
+
+## 2026-12-22 · Protótipo com o Pydantic AI (Claude, a pedido do dono)
+
+### A escrita na cache da OpenAI não é contada (GPT-5.6 e seguintes) → corrigido a 2026-12-22 (PR #81)
+
+`_extract_usage` (`core/_providers/_responses.py`) lê `cached_tokens` mas não
+`input_tokens_details.cache_write_tokens`, que a OpenAI devolve e a tabela de preços já cobre
+(`cache_write`, 1,25x a entrada). Esses tokens contam como entrada normal, e o custo sai baixo.
+
+- Medido ao vivo em `gpt-6-luna`, com um prompt novo de ~5 240 tokens: o SDK devolve
+  `cache_write_tokens: 5238`; o toolkit diz `cache_write_tokens=0` e $0,000527; o Pydantic AI, num
+  pedido equivalente, diz $0,000658. O toolkit conta menos 20%.
+- O adaptador da Meta usa a mesma função; não foi medido.
+- Corrigido: os dois adaptadores da OpenAI lêem os tokens escritos. Ao vivo, o custo passou a ser
+  igual ao do Pydantic AI.
+
+### Sob `reserve="strict"`, o relatório não diz que limite parou a execução → corrigido a 2026-12-22 (PR #81)
+
+Quando a reserva da chamada seguinte não cabe, a execução pára com o erro `admission denied: cost`,
+mas `report.over_budget` é `False` e `report.breached` é `()`: `_breached`
+(`toolkit/budget/_report.py`) só vê os limites já atingidos. O exemplo do `README.md`, que usa
+`reserve="strict"`, imprime então "stopped by: nothing".
+
+- Reprodução: `blackboard/prototypes/2026-12-pydantic-ai/limites.py`, cenário 1, "toolkit, estrito".
+- Corrigido: `breached` traz também o limite que recusou a chamada (`FlowResult.denied_by`).
+
+## 2026-12-22 · Actualização dos SDKs e dos modelos (Claude, a pedido do dono)
+
+### A reserva estrita não conta com o preço da escrita na cache → sem tarefa
+
+A reserva de uma chamada (D49) usa o preço normal da entrada. Um modelo que cobra 1,25x pelos
+tokens que escreve na cache (OpenAI desde o GPT-5.6, Gemini 4 a partir de 2027-01-12) pode custar
+até 25% mais do que a parte da entrada que foi reservada.
+
+- Exemplo: um prompt novo de 100 000 tokens em `gpt-6.2-sol` reserva $0,20 de entrada e custa $0,25.
+- Hipótese: reservar a entrada ao maior dos dois preços, nos modelos com cache automática.
+
+### O Gemini vai cobrar a escrita na cache e o SDK não a reporta → sem tarefa, rever até 2027-01-12
+
+A partir de 2027-01-12 a Google cobra 1,25x pelo que os modelos Gemini 4 e o Helium escrevem na
+cache. A tabela de preços já muda nesse dia, mas o `google-genai` 3.12 não devolve quantos tokens
+foram escritos, e o custo vai sair baixo em prompts novos e longos.
+
+- Dá para desligar a escrita por pedido (`GenerateContentConfig.cache_control`, modo `off`).
+- Próximo passo: ver, na primeira semana de Janeiro, se uma versão nova do SDK traz o campo.
+
+### `strip_tools_on_final` dá um 400 nos Claude mais recentes → sem tarefa, decisão do dono
+
+O Opus 5.6, o Sonnet 5.6, o Fable 5.2 e os Mythos 5.1 e 5.2 recusam um pedido em que a lista de
+tools mudou depois de o modelo pensar. A opção manda uma lista vazia no último turno. Por agora só
+a docstring e os docs avisam.
+
+- Hipótese: mandar as mesmas tools com `tool_choice="none"`, que esses modelos aceitam. Muda o que
+  a opção promete ("o modelo não vê tools") e um teste existente.

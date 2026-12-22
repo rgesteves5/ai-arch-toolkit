@@ -36,7 +36,7 @@ WEBP_B64 = base64.b64encode(WEBP).decode("ascii")
 TOOL = image_generation(model="gpt-image-2.5-flare", quality="low", aspect_ratio="16:9")
 
 
-def _turn(*output: dict[str, Any], model: str = "gpt-5-nano", **extra: Any) -> SDKResponse:
+def _turn(*output: dict[str, Any], model: str = "gpt-6-luna", **extra: Any) -> SDKResponse:
     body = {
         "id": "resp_1",
         "object": "response",
@@ -92,7 +92,7 @@ TOOL_USAGE = {
 }
 
 
-def _openai(model: str = "gpt-5-nano", client: Any = None) -> OpenAIProvider:
+def _openai(model: str = "gpt-6-luna", client: Any = None) -> OpenAIProvider:
     provider = OpenAIProvider(model, "test-key")
     provider._client = client or AsyncMock()
     return provider
@@ -138,7 +138,7 @@ def test_openai_sends_the_hosted_tool_with_the_portable_options_mapped() -> None
         (image_generation(model="gpt-image-2.6-sunburst"), "only through the Images API"),
         (image_generation(model="gpt-image-2.6-flare-2026-11-04"), "only through the Images API"),
         (image_generation(model="gpt-image-2", quality="max"), "quality in"),
-        (image_generation(model="gpt-image-1.5", aspect_ratio="16:9"), "1:1, 2:3 and 3:2"),
+        (image_generation(model="gpt-image-2", aspect_ratio="4:1"), "between 1:3 and 3:1"),
     ],
 )
 def test_openai_refuses_what_the_image_model_does_not_take(tool, message) -> None:
@@ -177,7 +177,7 @@ def test_the_hosted_image_comes_back_priced_at_its_image_model() -> None:
     assert response.usage.input_tokens == 2203 + 21
     assert response.usage.image_output_tokens == 196
     # ...and its price is the image model's, added to the turn's own.
-    turn = pricing.estimate_cost("gpt-5-nano", input_tokens=2203, output_tokens=293)
+    turn = pricing.estimate_cost("gpt-6-luna", input_tokens=2203, output_tokens=293)
     image = pricing.estimate_cost("gpt-image-2.5-flare", input_tokens=21, image_output_tokens=196)
     assert turn is not None and image is not None
     assert response.cost == pytest.approx(turn + image)
@@ -199,7 +199,7 @@ def test_a_turn_without_the_image_tokens_keeps_its_own_cost() -> None:
     response = assembled(_openai(), _turn(_message("No image.")))
     assert response.images == ()
     assert response.cost == pytest.approx(
-        pricing.estimate_cost("gpt-5-nano", input_tokens=2203, output_tokens=293)
+        pricing.estimate_cost("gpt-6-luna", input_tokens=2203, output_tokens=293)
     )
 
 
@@ -210,7 +210,7 @@ async def test_the_meter_takes_the_whole_cost_of_a_turn_that_drew() -> None:
     client.responses.create = AsyncMock(
         return_value=_turn(_drawn(), _message("Done."), tool_usage=TOOL_USAGE)
     )
-    llm = LLM("gpt-5-nano", api_key="test-key")
+    llm = LLM("gpt-6-luna", api_key="test-key")
     llm._provider = _openai(client=client)
     with MeterScope() as scope:
         out = await llm.complete("draw a lighthouse", tools=[TOOL])
@@ -271,7 +271,7 @@ def test_an_abandoned_stream_keeps_the_finished_images_seen() -> None:
         StreamEvent(kind="image", image=preview, partial=True),
         StreamEvent(kind="image", image=finished),
     ]
-    assert _partial(events, "gpt-5-nano", "").images == (finished,)
+    assert _partial(events, "gpt-6-luna", "").images == (finished,)
 
 
 # ── the replay ───────────────────────────────────────────────────────────────

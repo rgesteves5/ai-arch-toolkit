@@ -60,9 +60,9 @@ with require_sdk("openai"):
         submit_batch,
     )
     from ai_arch_toolkit.core._providers._openai_images import (
+        GPT_IMAGE_SIZES,
         ImageModel,
         ImagesCall,
-        SizeTokens,
         TileTokens,
         image_size,
         image_token_bound,
@@ -119,11 +119,15 @@ class _Model:
             reasons. The GPT-6 models do not: "When reasoning effort is not ``none``, remove
             ``temperature``, ``top_p``, and ``top_logprobs``"
             (https://developers.openai.com/api/docs/guides/latest-model; live, O01 check 7).
+        system_in_input: The system prompt goes as a ``developer`` message, first in ``input``.
+            From GPT-6.2 on, OpenAI appends top-level ``instructions`` after the input and does
+            not cache them (https://developers.openai.com/api/docs/guides/latest-model/gpt-6.2-astra).
     """
 
     efforts: frozenset[str] = _EFFORTS
     default_effort: str | None = None
     sampling_while_reasoning: bool = True
+    system_in_input: bool = False
 
     def reasons_at(self, effort: str | None) -> bool:
         """Whether a request at ``effort`` (``None``: the request sends none) reasons."""
@@ -145,25 +149,24 @@ class _Model:
 # reasons by default refuses a temperature other than its default.
 _REASONING = frozenset({"low", "medium", "high", "xhigh", "max"})
 # A model not listed (a new one) gets the current generation's rules: every effort, and it reasons
-# at "medium" when the request sends none, as GPT-5.5, GPT-5.6 and GPT-6 do.
-_CURRENT = _Model(default_effort="medium")
+# at "medium" when the request sends none, as every model since GPT-5.5 does.
+_CURRENT = _Model(default_effort="medium", system_in_input=True)
 # The families before the reasoning generation: https://developers.openai.com/api/docs/models/gpt-4o
 _LEGACY = _Model(efforts=frozenset())
-_GPT_5 = _Model(efforts=frozenset({"minimal", "low", "medium", "high"}), default_effort="medium")
 _GPT_5_1 = _Model(efforts=frozenset({"none", "low", "medium", "high"}), default_effort="none")
 _GPT_5_2 = _Model(efforts=_GPT_5_1.efforts | {"xhigh"}, default_effort="none")
 _GPT_5_5 = _Model(efforts=_GPT_5_2.efforts, default_effort="medium")
 _GPT_5_6 = _Model(efforts=_REASONING | {"none"}, default_effort="medium")
-_O3 = _Model(efforts=frozenset({"low", "medium", "high"}), default_effort="medium")
-# The pro models always reason, from "medium" up (GPT-5 pro only at "high").
+# The pro models always reason, from "medium" up.
 _PRO = _Model(efforts=frozenset({"medium", "high", "xhigh"}), default_effort="medium")
 _GPT_5_5_PRO = _Model(efforts=_PRO.efforts, default_effort="high")
-_GPT_5_PRO = _Model(efforts=frozenset({"high"}), default_effort="high")
 # No "none" (nor "minimal"), so Astra and GPT-6.1 Sol always reason
 # (https://developers.openai.com/api/docs/models/gpt-6-astra, .../gpt-6.1-sol); "max" is on their
 # pages, and the Responses API takes it (Chat Completions refused it, O01 check 8).
 _ASTRA = _Model(efforts=_REASONING, default_effort="medium", sampling_while_reasoning=False)
-_SOL_6_1 = _ASTRA
+# So do GPT-6.2 Astra and Sol and GPT-6.3 Astra (.../gpt-6.2-astra, .../gpt-6.2-sol and
+# .../gpt-6.3-astra, read 2026-12-22).
+_GPT_6_2 = dataclasses.replace(_ASTRA, system_in_input=True)
 # Sol, Luna and GPT-6.1 Terra take "none" and reason at "medium" when the request sends no effort
 # (https://developers.openai.com/api/docs/models/gpt-6-sol, .../gpt-6-luna and .../gpt-6.1-terra).
 _SOL_LUNA = _Model(
@@ -173,8 +176,8 @@ _SOL_LUNA = _Model(
 # The families that differ from the current generation, a closed list: a model not listed gets the
 # current generation's rules. https://developers.openai.com/api/docs/models
 _MODELS: dict[str, _Model] = {
-    "gpt-6-astra": _ASTRA,
-    "gpt-6.1-sol": _SOL_6_1,
+    **dict.fromkeys(("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"), _GPT_6_2),
+    **dict.fromkeys(("gpt-6.1-sol", "gpt-6-astra"), _ASTRA),
     **dict.fromkeys(("gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"), _SOL_LUNA),
     **dict.fromkeys(("gpt-5.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"), _GPT_5_6),
     "gpt-5.5": _GPT_5_5,
@@ -182,10 +185,7 @@ _MODELS: dict[str, _Model] = {
     "gpt-5.3-codex": _GPT_5_2,
     **dict.fromkeys(("gpt-5.4-pro", "gpt-5.2-pro"), _PRO),
     "gpt-5.5-pro": _GPT_5_5_PRO,
-    "gpt-5-pro": _GPT_5_PRO,
     "gpt-5.1": _GPT_5_1,
-    **dict.fromkeys(("gpt-5", "gpt-5-mini", "gpt-5-nano"), _GPT_5),
-    "o3": _O3,
     **dict.fromkeys(("gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini"), _LEGACY),
 }
 
@@ -194,9 +194,11 @@ _MODELS: dict[str, _Model] = {
 # does not carry between the GPT-5.6 and GPT-5.5 families"
 # (https://developers.openai.com/api/docs/guides/reasoning). A family is a generation: its tiers
 # and snapshots share it (gpt-5.6-terra and gpt-5.6-luna are gpt-5.6), its own id is the family by
-# itself, and an id no generation claims (o3, gpt-4o) is its own family. OpenAI takes another
+# itself, and an id no generation claims (gpt-4o) is its own family. OpenAI takes another
 # family's reasoning without an error (O01 check 4): the guard saves the payload.
 _GENERATIONS = (
+    "gpt-6.3",
+    "gpt-6.2",
     "gpt-6.1",
     "gpt-6",
     "gpt-5.6",
@@ -205,43 +207,20 @@ _GENERATIONS = (
     "gpt-5.3",
     "gpt-5.2",
     "gpt-5.1",
-    "gpt-5",
 )
 
 # The GPT Image models, on the Images API (https://developers.openai.com/api/reference/resources/
-# images). gpt-image-2 and later take any size within limits, the earlier ones three fixed sizes
-# (live, I01 check 5); "xhigh" and "max" only the 2.5 and 2.6 models. A dated snapshot takes its
-# model's rules, and an unlisted gpt-image- id the newest ones. gpt-image-1 shut down on
-# 2026-10-23 (https://developers.openai.com/api/docs/deprecations).
+# images). "xhigh" and "max" only on the 2.5 and 2.6 models. A dated snapshot takes its model's
+# rules, and an unlisted gpt-image- id the newest ones. The models before gpt-image-2, which drew
+# three fixed sizes, are shut down, the last on 2026-12-01
+# (https://developers.openai.com/api/docs/deprecations).
 #
-# Each model's image output tokens per image (G-40), from the same guide: the 2.5 models and
-# gpt-image-2 by its calculator's tiles per quality (the 2.6 models, billed at the 2.5 rates, take
-# the 2.5 counts: OpenAI publishes none of their own, read 2026-11-17); the older ones by its
-# table of "models prior to gpt-image-2" (1024x1024, 1024x1536, 1536x1024). gpt-image-1-mini has
-# no table of its own: its counts are its per-image prices
-# (https://developers.openai.com/api/docs/models/gpt-image-1-mini) at its $8 per 1M image output
-# tokens, rounded up within the prices' precision.
+# Each model's image output tokens per image (G-40), by the tiles per quality of the guide's
+# calculator (the 2.6 models, billed at the 2.5 rates, take the 2.5 counts: OpenAI publishes none
+# of their own, read 2026-11-17).
 _GPT_IMAGE_QUALITIES = frozenset({"low", "medium", "high", "auto"})
-_SQUARE, _PORTRAIT, _LANDSCAPE = "1024x1024", "1024x1536", "1536x1024"
-
-
-def _sized(*counts: tuple[str, int, int, int]) -> SizeTokens:
-    return SizeTokens(
-        {
-            quality: {_SQUARE: sq, _PORTRAIT: tall, _LANDSCAPE: wide}
-            for quality, sq, tall, wide in counts
-        }
-    )
-
-
-_GPT_IMAGE_1_TOKENS = _sized(
-    ("low", 272, 408, 400), ("medium", 1056, 1584, 1568), ("high", 4160, 6240, 6208)
-)
-_GPT_IMAGE_1_MINI_TOKENS = _sized(
-    ("low", 687, 812, 812), ("medium", 1437, 1937, 1937), ("high", 4562, 6562, 6562)
-)
 _GPT_IMAGE_2_5 = ImageModel(
-    size="free",
+    sizes=GPT_IMAGE_SIZES,
     qualities=_GPT_IMAGE_QUALITIES | {"xhigh", "max"},
     tokens=TileTokens({"low": 16, "medium": 24, "high": 48, "xhigh": 64, "max": 96}),
 )
@@ -256,22 +235,15 @@ _IMAGE_MODELS: dict[str, ImageModel] = {
         _GPT_IMAGE_2_5,
     ),
     "gpt-image-2": ImageModel(
-        size="free",
+        sizes=GPT_IMAGE_SIZES,
         qualities=_GPT_IMAGE_QUALITIES,
         tokens=TileTokens({"low": 16, "medium": 48, "high": 96}),
-    ),
-    **dict.fromkeys(
-        ("gpt-image-1.5", "chatgpt-image-latest"),
-        ImageModel(size="fixed", qualities=_GPT_IMAGE_QUALITIES, tokens=_GPT_IMAGE_1_TOKENS),
-    ),
-    "gpt-image-1-mini": ImageModel(
-        size="fixed", qualities=_GPT_IMAGE_QUALITIES, tokens=_GPT_IMAGE_1_MINI_TOKENS
     ),
 }
 _IMAGE_FAMILIES = {"gpt-image-": _GPT_IMAGE_2_5}
 # The GPT Image models the hosted image_generation tool does not take: its model is one of
-# gpt-image-2.5-sunburst, -flare, gpt-image-2, gpt-image-1.5 and gpt-image-1-mini
-# (https://developers.openai.com/api/docs/guides/tools-image-generation, read 2026-11-17); the 2.6
+# gpt-image-2.5-sunburst, gpt-image-2.5-flare and gpt-image-2
+# (https://developers.openai.com/api/docs/guides/tools-image-generation, read 2026-12-22); the 2.6
 # models draw only through the Images API.
 _IMAGES_API_ONLY: dict[str, bool] = dict.fromkeys(
     ("gpt-image-2.6-sunburst", "gpt-image-2.6-flare"), True
@@ -315,7 +287,7 @@ def _image_tool(config: Mapping[str, Any]) -> ImageGeneration:
     if options.quality is not None and options.quality not in rules.qualities:
         raise RequestError(f"image_generation: {model} takes quality in {sorted(rules.qualities)}")
     tool: ImageGeneration = {"type": "image_generation", "model": model}
-    if (size := image_size(options, rules.size)) is not None:
+    if (size := image_size(options, rules)) is not None:
         tool["size"] = size
     if options.quality is not None:
         tool["quality"] = cast("Any", options.quality)
@@ -453,6 +425,16 @@ class OpenAIProvider(ResponsesProvider):
         """Responses input items, replaying the reasoning of this model's family only."""
         return input_items(messages, self._profile, self._profile.family(self._model))
 
+    def _placed(
+        self, messages: list[dict[str, Any]], system: str | None
+    ) -> tuple[list[ResponseInputItemParam], str | None]:
+        """The input items, and the ``instructions``: the system prompt goes in one of the two,
+        by the model (``system_in_input``)."""
+        items = self._input_items(messages)
+        if not system or not self._rules().system_in_input:
+            return items, system
+        return [{"role": "developer", "content": system}, *items], None
+
     # ------------------------------------------------------------------
     # The contract (the I/O, the usage and the errors are the Responses core's)
     # ------------------------------------------------------------------
@@ -464,11 +446,12 @@ class OpenAIProvider(ResponsesProvider):
         options = parse_options(request.kwargs, _FORWARDED, "OpenAI")
         model = self._rules()
         reasoning = self._reasoning(options, model)
+        items, instructions = self._placed(request.messages, request.system)
         params = request_params(
             self._profile,
             self._model,
-            self._input_items(request.messages),
-            system=request.system,
+            items,
+            system=instructions,
             tools=request.tools,
             options=options,
         )
@@ -550,7 +533,8 @@ class OpenAIProvider(ResponsesProvider):
         tools: list[dict[str, Any]] | None = None,
     ) -> int:
         """Count input tokens with OpenAI's ``POST /v1/responses/input_tokens``."""
-        return await self._count_input_tokens(self._input_items(messages), system, tools)
+        items, instructions = self._placed(messages, system)
+        return await self._count_input_tokens(items, instructions, tools)
 
     # ------------------------------------------------------------------
     # batch

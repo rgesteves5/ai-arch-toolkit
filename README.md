@@ -214,7 +214,7 @@ plain text, Markdown, XML, or JSON. Validate them locally with
 | Rich stream events    | ✅        | ✅     | ✅     | ✅  | ✅   |
 | Tool / function call  | ✅        | ✅     | ✅     | ✅  | ✅ auto only |
 | Structured output     | ✅ native | ✅     | ✅     | ✅  | ✅   |
-| Multimodal (image)    | ✅        | ✅     | ✅     | —   | ✅   |
+| Multimodal (image)    | ✅        | ✅     | ✅     | ✅ JPEG, PNG | ✅   |
 | Documents (PDF, etc.) | ✅        | ✅     | ✅     | —   | ✅   |
 | Prompt caching        | ✅        | ✅ automatic | ✅ automatic | ✅ automatic | ✅ automatic |
 | Extended thinking     | ✅ adaptive or budget | ✅ effort + summaries | ✅ level or budget | ✅ effort | ✅ effort + summaries |

@@ -120,6 +120,14 @@ def _real_message(
     )
 
 
+def _unmatched_schema(*, usage: sdk_types.Usage | None = None) -> sdk_types.Message:
+    """An answer whose output never matched its schema. anthropic 2.0's types do not name the stop
+    reason yet, so it is set after validation, as the SDK keeps a value it does not know."""
+    message = _real_message(text='{"a": ', usage=usage)
+    message.stop_reason = "schema_enforcement_failed"
+    return message
+
+
 # ---------------------------------------------------------------------------
 # Pure function tests
 # ---------------------------------------------------------------------------
@@ -1112,7 +1120,9 @@ HI = [{"role": "user", "content": "Hi"}]
 ADAPTIVE = (
     "claude-fable-5-2",
     "claude-mythos-5-2",
+    "claude-opus-5-6",
     "claude-opus-5-5",
+    "claude-sonnet-5-6",
     "claude-sonnet-5-5",
     "claude-haiku-5-5",
     "claude-fable-5-1",
@@ -1135,6 +1145,8 @@ EXTENDED = (
 )
 NO_SAMPLING = (
     "claude-fable-5-2",  # any non-default value is a 400 (its migration guide)
+    "claude-opus-5-6",  # so are its and Sonnet 5.6's (their migration guides)
+    "claude-sonnet-5-6",
     "claude-opus-5-5",
     "claude-sonnet-5-5",
     "claude-haiku-5-5",  # temperature only 1, top_p only its default 0.99, no top_k
@@ -1172,6 +1184,8 @@ class TestThinkingByModel:
         "model",
         [
             "claude-fable-5-2",  # all five efforts, high by default (read 2026-11-17)
+            "claude-opus-5-6",  # all five, medium by default (read 2026-12-22)
+            "claude-sonnet-5-6",
             "claude-opus-5-5",
             "claude-sonnet-5-5",
             "claude-haiku-5-5",  # all five efforts (the effort page, read 2026-10-17)
@@ -1289,6 +1303,8 @@ class TestToolChoiceAndServerTools:
         [
             "claude-fable-5-2",
             "claude-mythos-5-2",
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
             "claude-opus-5-5",
             "claude-sonnet-5-5",
             "claude-fable-5-1",
@@ -1301,7 +1317,7 @@ class TestToolChoiceAndServerTools:
         assert "tool_choice" in _refused(model, tools=list(self.TOOLS), tool_choice=choice)
 
     @pytest.mark.parametrize(
-        "model", ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"]
+        "model", ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-5-5"]
     )
     @pytest.mark.parametrize("choice", ["auto", "none"])
     def test_auto_and_none_stay_open_where_forcing_is_refused(self, model, choice):
@@ -1446,6 +1462,26 @@ class TestErrorsR02:
         assert result.response is not None
         assert result.response.cost == pytest.approx((1000 * 2.50 + 200 * 12.50) / 1_000_000)
 
+    async def test_a_batch_line_that_never_matched_its_schema_is_an_error(self):
+        good = _real_message()
+        bad = _unmatched_schema()
+
+        async def results(batch_id: str):
+            async def entries():
+                for custom_id, message in (("bad", bad), ("good", good)):
+                    result = SimpleNamespace(type="succeeded", message=message)
+                    yield SimpleNamespace(custom_id=custom_id, result=result)
+
+            return entries()
+
+        client = MagicMock()
+        client.messages.batches.results = results
+        provider = AnthropicProvider("claude-opus-5-6", "k")
+        provider._client = client
+        failed, answered = await provider.batch_results("batch-1")
+        assert failed.response is None and "schema_enforcement_failed" in failed.error
+        assert answered.response is not None and answered.error is None
+
     def test_the_client_marks_the_dispatch(self):
         with patch("ai_arch_toolkit.core._providers._anthropic.anthropic") as sdk:
             provider = AnthropicProvider("claude-opus-5", "test-key")
@@ -1455,3 +1491,71 @@ class TestErrorsR02:
             "event_hooks": {"request": [on_request]}
         }
         assert kwargs["http_client"] is sdk.DefaultAsyncHttpxClient.return_value
+
+
+# ---------------------------------------------------------------------------
+# Structured output after Claude 5.5
+# (https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons)
+# ---------------------------------------------------------------------------
+
+
+class TestSchemaEnforcement:
+    """From the 5.6 models on, an answer whose output never matched the schema ends with a 200
+    and ``schema_enforcement_failed``: it is billed, and neither its text nor its tool calls are
+    an answer."""
+
+    USAGE = sdk_types.Usage(input_tokens=100, output_tokens=40)
+
+    def _failed(self) -> sdk_types.Message:
+        return _unmatched_schema(usage=self.USAGE)
+
+    async def test_the_answer_is_an_error_that_carries_its_usage(self):
+        provider = AnthropicProvider("claude-sonnet-5-6", "k")
+        provider._client = MagicMock()
+        provider._client.messages.create = AsyncMock(return_value=self._failed())
+        with pytest.raises(ResponseError, match="schema_enforcement_failed") as failed:
+            await _complete(provider, HI, max_tokens=64)
+        assert failed.value.usage == Usage(input_tokens=100, output_tokens=40)
+
+    async def test_so_is_the_end_of_a_stream(self):
+        final = self._failed()
+
+        class Stream:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return None
+
+            async def __aiter__(self):
+                return
+                yield
+
+            async def get_final_message(self):
+                return final
+
+        provider = AnthropicProvider("claude-sonnet-5-6", "k")
+        provider._client = MagicMock()
+        provider._client.messages.stream = MagicMock(return_value=Stream())
+        with pytest.raises(ResponseError, match="schema_enforcement_failed") as failed:
+            await _stream(provider, HI, max_tokens=64)
+        assert failed.value.usage == Usage(input_tokens=100, output_tokens=40)
+
+    async def test_its_cost_is_metered(self):
+        llm = LLM("claude-sonnet-5-6", api_key="k", max_tokens=64)
+        llm._provider._client = MagicMock()
+        llm._provider._client.messages.create = AsyncMock(return_value=self._failed())
+        with MeterScope() as scope, pytest.raises(ResponseError):
+            await llm.complete("Hi")
+        # $2 in and $10 out per million tokens.
+        assert scope.snapshot().cost.to_float() == pytest.approx((100 * 2 + 40 * 10) / 1e6)
+
+    def test_the_json_is_the_last_text_block(self):
+        # "An earlier block can hold unfinished JSON" (the 5.6 migration guides).
+        message = _real_message()
+        texts = ('{"name": "Al', '{"name": "Alice"}')
+        message.content = [sdk_types.TextBlock(type="text", text=text) for text in texts]
+        schema = OutputSchema(name="P", schema={"type": "object"})
+        assert _parse_sdk_response(message, "claude-opus-5-6", output_schema=schema).parsed == {
+            "name": "Alice"
+        }
