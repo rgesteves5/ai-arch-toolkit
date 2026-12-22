@@ -158,6 +158,34 @@ class FlowEvent:
     llm_call: str = ""
 
 
+def nested_state(snapshot: StateSnapshot, operational: dict[str, Any]) -> State:
+    """The state of a flow run inside a step: ``operational``, and a copy of each other layer the
+    step sees (the values stay shared)."""
+    return State(
+        current=dict(snapshot.current),
+        operational=operational,
+        persistent=dict(snapshot.persistent),
+        world=dict(snapshot.world),
+    )
+
+
+def nested_result(flow_result: FlowResult, value: Any, artifacts: dict[str, Any]) -> Result:
+    """What a step that ran a flow returns: ``value`` and ``artifacts``, with the run's
+    confidence, time and error.
+
+    Its usage and cost are left out: the nested run is metered under the shared scope (the single
+    source of truth), so annotating the result would count them twice in the raw trace.
+    """
+    final = flow_result.final_result
+    return Result(
+        value=value,
+        artifacts=artifacts,
+        confidence=flow_result.trace.confidence,
+        error=final.error if final else None,
+        duration=flow_result.total_duration,
+    )
+
+
 class Flow:
     """Composable orchestration of Steps with DAG, sequential, and cyclic modes."""
 
@@ -345,42 +373,34 @@ class Flow:
             lambda: self.iter(state, budget_policy=budget_policy, config=config)
         )
 
-    def as_step(self) -> Step:
-        """Wrap this Flow as a Step for composition."""
+    def as_step(self, *, name: str | None = None) -> Step:
+        """Wrap this Flow as a Step for composition: it works on the outer flow's state.
+
+        It reads every key the outer state holds, and returns each one it adds or changes. An
+        agent keeps its progress in that state, so agents compose with ``Agent.as_step``, which
+        starts each run afresh.
+
+        Args:
+            name: The step's name, for a flow that runs more than once in the outer one (the
+                flow's own name by default).
+        """
         flow = self
 
         async def _run_flow(snapshot: StateSnapshot) -> Result:
-            # Collect original keys to diff against later
-            original_keys = set(snapshot.operational)
-            state = State(
-                current=dict(snapshot.current),
-                operational=dict(snapshot.operational),
-                persistent=dict(snapshot.persistent),
-                # Mutable copies of each layer; values stay shared by reference.
-                world=dict(snapshot.world),
-            )
+            before = snapshot.operational
+            state = nested_state(snapshot, dict(before))
             flow_result = await flow.run(state)
             final = flow_result.final_result
-
-            # Only return new/changed artifacts, not the entire operational layer
-            new_artifacts: dict[str, Any] = {}
-            for k, v in state._operational.items():
-                if k not in original_keys or v is not snapshot.operational.get(k):
-                    new_artifacts[k] = v
-
-            # No usage/cost threading: the nested run is metered under the shared scope (the single
-            # source of truth), so annotating this Result would double-count in the raw trace.
-            return Result(
-                value=final.value if final else None,
-                artifacts=new_artifacts,
-                confidence=flow_result.trace.confidence,
-                error=final.error if final else None,
-                duration=flow_result.total_duration,
-            )
+            changed = {
+                key: value
+                for key, value in state._operational.items()
+                if key not in before or value is not before[key]
+            }
+            return nested_result(flow_result, final.value if final else None, changed)
 
         # No policy on the wrapper: the nested run applies its own policy and timeout, so putting
         # them here too would apply them twice (e.g. retries multiplying).
-        return Step(name=self._name, fn=_run_flow, scope=self._scope)
+        return Step(name=name or self._name, fn=_run_flow, scope=self._scope)
 
     @staticmethod
     def _validate_names(steps: list[FlowStep]) -> None:
