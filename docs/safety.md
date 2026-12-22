@@ -404,7 +404,7 @@ result = flow.run_sync(state)
 `BudgetPolicy` caps (all optional, `None` = unlimited): `max_llm_calls`, `max_tool_calls`, `max_input_tokens`, `max_output_tokens`, `max_total_tokens`, `max_cost` (USD), `max_wall_s`. Two knobs shape the token and cost caps:
 
 - `reserve` (`"none"` default | `"strict"`) — `"strict"` reserves an estimated worst-case token/cost hold *before* each call, including a tool that a custom pricer (`budget_scope(..., pricer=...)`) prices; unknown or raising prices deny admission. `"none"` charges after the outcome, so the call that crosses a soft cap, and any in flight beside it, overshoots it.
-- `unpriced` (`"fail_closed"` default | `"allow"`) — under a `max_cost` cap, `"fail_closed"` denies further work after an **unbounded** unknown cost (a provider-hosted server tool, a response that reports no usage, or a custom pricer that fails when an LLM call settles; a tool whose price fails is recorded as free). A model without a price does not run under a meter at all: the call raises `UnpricedModelError` before anything is sent ([Pricing](pricing.md#unpriced-models-under-a-meter)). Bounded uncertainty consumes the cap and allows work within the remaining amount. `"allow"` permits unbounded unknowns (the cap may undercount). A soft budget admits a server-tool call; its unpriced settlement then blocks subsequent work.
+- `unpriced` (`"fail_closed"` default | `"allow"`) — under a `max_cost` cap, `"fail_closed"` denies further work after an **unbounded** unknown cost (a provider-hosted server tool, a failed call sent with no output token limit, or a custom pricer that fails when an LLM call settles; a tool whose price fails is recorded as free). A model without a price does not run under a meter at all: the call raises `UnpricedModelError` before anything is sent ([Pricing](pricing.md#unpriced-models-under-a-meter)). Bounded uncertainty consumes the cap and allows work within the remaining amount. `"allow"` permits unbounded unknowns (the cap may undercount). A soft budget admits a server-tool call; its unpriced settlement then blocks subsequent work.
 
 Enforcement happens **at the charge site**: the meter denies the operation that would breach a cap, the call never happens, and nothing is charged. The denial (`BudgetExceeded`, a neutral `AdmissionDenied`; the plain `AdmissionDenied` when the meter's re-check under its lock catches a race) is terminal; the owning (outermost) flow converts it to `policy_decision="budget_exceeded"` in the trace, so `flow.run()` returns a normal `FlowResult` rather than raising. A flow run inside `budget_scope(...)` does not own the meter: there the denial propagates out of `flow.run()`.
 
@@ -481,10 +481,11 @@ or without tokens.
 Under `reserve="strict"`, an indeterminate failure retains its own reservation as its bound.
 Otherwise, with a soft budget or none at all, the meter bounds it by the worst case of the
 request's facts at the run's prices (input at four characters a token plus an allowance per media
-part, output at `max_tokens` plus an allowance per image asked for), computing the request size
+part, output at the limit the request was sent with plus an allowance per image asked for), computing the request size
 only then (D49). A step with `Policy(max_cost=...)` therefore passes after a failed attempt that
-its retry recovered, as long as the bound fits the cap. A provider-hosted tool's failure stays
-unbounded: its charge is not in the token counts.
+its retry recovered, as long as the bound fits the cap. Two failures stay
+unbounded: a provider-hosted tool's, whose charge is not in the token counts, and that of a call
+sent with no output token limit (the multi-agent Grok takes none), unless the output is free.
 
 Middleware after hooks observe settlement first. Sync stream abandonment uses the captured
 lifecycle handle, so cleanup can run safely from the consumer's thread.
@@ -513,8 +514,8 @@ Every operation of a bound run is admitted against the shared ceiling too, under
 and its hold and settlement land in both meters. So that runs never pass `max_cost` together, an
 operation holds its worst case there (the bound of [failed calls](#failed-llm-calls)), even in a
 run with no budget of its own: near the ceiling, a call whose worst case does not fit is refused,
-though its real cost might have. An operation that cannot be priced is refused under a shared cost
-cap, and with `unpriced="fail_closed"` a cost no one could bound closes it. Only `max_cost`,
+though its real cost might have. An operation that cannot be priced, or a call with no output token
+limit, is refused under a shared cost cap, and with `unpriced="fail_closed"` a cost no one could bound closes it. Only `max_cost`,
 `max_llm_calls` and `max_tool_calls` are shared; time and tokens stay per run. The core mechanism
 is `SharedMeter(limits, spent=...)`, which `SharedBudget` builds from a policy.
 

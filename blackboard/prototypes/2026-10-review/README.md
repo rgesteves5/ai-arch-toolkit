@@ -7,7 +7,7 @@ sonda num teste do repositório e apaga-a.
 Correr a partir da raiz do repositório:
 
 ```bash
-uv run python blackboard/prototypes/2026-10-review/toolkit/p6_as_step_pipeline.py
+uv run python blackboard/prototypes/2026-10-review/toolkit/p7_compiler_orphan.py
 ```
 
 Nenhuma faz chamadas a fornecedores nem à rede: usam o `FakeProvider` (`tests/fake_provider.py`,
@@ -20,10 +20,9 @@ enquanto ele existir; depois da correcção, deve mostrar o comportamento certo.
 
 | Sonda | Achados |
 |---|---|
-| `probe_worst_case.py` | RC10: o pior caso reserva 4096 tokens de saída quando o adaptador manda 100000 (ou 14096). |
 | `probe_no_usage.py` | RC11: um sucesso sem usage fica com custo ilimitado e bloqueia a chamada seguinte sob `max_cost`. |
 | `probe_cross_loop.py` | RC12: `complete_sync()` dentro de um loop a correr usa o client do primeiro loop (servidor de loopback). |
-| `probe_wire.py` | RC13 (A, B, C, E: documentos por URL ou `data:` URL), RC19 (D: `max_output_tokens` do Gemini), RC10 (F). |
+| `probe_wire.py` | RC13 (A, B, C, E: documentos por URL ou `data:` URL), RC19 (D: `max_output_tokens` do Gemini). |
 | `probe_fallback_refusal.py` | RC14: um fallback que recusa no `prepare` acaba a cadeia. |
 | `probe_tracing_image.py` | RC15: o `TracingMiddleware` perde o `image` do pedido. |
 | `probe_step_timeout.py` | RC17: um `ProviderTimeout` passa por timeout do step (sem retry). |
@@ -36,7 +35,6 @@ A RC16 (`StreamResponse` em O(n²)) foi medida sem sonda guardada: 40 000 chunks
 
 | Sonda | Achados |
 |---|---|
-| `p6_as_step_pipeline.py` | RC01: num pipeline de dois agentes, o segundo faz 0 chamadas. |
 | `p7_compiler_orphan.py` | RC02: o LLM Compiler devolve com uma chamada do executor ainda em curso. |
 | `p12_nested_dag.py` | RC03: o resultado de um DAG aninhado depende da ordem de conclusão. |
 | `p8_misc.py` | RC04 (ReAct corre tools no último turno), RC05 (`parse_score`), RC41 (selector Markdown). |
@@ -54,7 +52,6 @@ A RC16 (`StreamResponse` em O(n²)) foi medida sem sonda guardada: 40 000 chunks
 
 | Sonda | Achados |
 |---|---|
-| `table_bomb.py` | RC46: tabelas aninhadas multiplicam o texto do `wiki_text` (×8 199 medido). |
 | `retry_after.py` | RC47: `Retry-After: inf` faz o host descansar para sempre e dá `OverflowError`. |
 | `nonascii.py` | RC48: um URL com caracteres não ASCII dá `UnicodeEncodeError`. |
 | `findwin.py` | RC51: o custo do `find_window` cresce com o texto vezes a janela. |

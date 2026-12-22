@@ -553,7 +553,7 @@ error, reported by `step_end`, and the flow stops.
 
 ### Composition — Flow as Step
 
-A Flow can become a Step via `as_step()`. This is how agents compose:
+A Flow can become a Step via `as_step()` (`as_step(name=...)` to use one flow twice):
 
 ```python
 inner = Flow(
@@ -573,7 +573,10 @@ outer = Flow(
 
 When a Flow runs as a Step:
 - It gets a copy of each State layer (values shared by reference)
-- Only new/changed artifacts are returned to the parent
+- Every key it adds or changes is returned to the parent, its private ones included. An agent's flow
+  keeps its progress there (`has_tool_calls`, `search_done`), so agents compose with
+  [`Agent.as_step`](agents.md#composition-agentas_step), which starts each run from a state of its
+  own and returns only the answer
 - Its spend is metered under the parent's run — one shared meter, read from `result.meter` — and a
   per-step `Policy(max_cost=...)` on the wrapping step counts it
 - Its steps appear in the trace as the wrapping step's `children`; a step that runs a flow itself

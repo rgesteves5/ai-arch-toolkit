@@ -95,6 +95,10 @@ flows, manifests) needs these changes; each one is detailed below.
     `dataclasses.replace`. A spec no longer deep-copies or pickles.
   - An agent's answer is its flow's `"answer"` or, without one, its last step's value: a flow
     wrapped with `Agent.from_flow` writes `"answer"` (and `"response"`) to keep its text.
+  - `Agent.as_step()` runs the agent on a state of its own and returns only `"answer"` and
+    `"response"`; the step's value is the answer's text. An outer flow that read other keys the
+    agent wrote (`"messages"`, a custom flow's), or an agent that read the outer flow's working
+    keys, nests `agent.flow` instead, or builds the task with `as_step(task=...)`.
 - **Manifests.** Shape errors changed wording (they name the field's path). These values are now
   refused:
   - a `strategy.system` that is not text;
@@ -136,6 +140,10 @@ English Wikipedia is the default, where the MediaWiki tools defaulted to the Eng
 tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,000).
 
 ### Added
+- `Agent.as_step(name=..., task=...)` and `Flow.as_step(name=...)`: `name` lets one flow hold two
+  agents of the same strategy, and `task` builds an agent's task from the outer state
+  (`lambda snap: f"Review this: {snap['answer']}"`).
+- `OperationRequest.unlimited_output`: whether a model call's request limits no output.
 - **Models released up to 2026-12-22**, each with its price, catalog seed entry and probe
   inventory entry, from the providers' pages read that day (live results in
   `docs/model-compatibility.md`):
@@ -1179,6 +1187,21 @@ tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,0
   - `select` or `serialize_as` on an inline template (they were ignored).
 
 ### Fixed
+- **Two agents in one flow both run.** In `Flow(a.as_step(), b.as_step())` the second agent found
+  the first one's loop flags in the shared state and ended without calling its model, and the step
+  reported success with the first one's answer. So did an agent that ran twice in a loop, and `lats`
+  after `tot`. Each run of an agent's step now starts from the agent's own initial state.
+- **A strict budget and a shared ceiling hold the output limit that is sent.** They held the `LLM`'s
+  `max_tokens` whatever the adapter sent, so a call could cost more than its hold and pass
+  `max_cost`: `max_completion_tokens=100_000` on `gpt-5.5` held $0.12 and could cost $3.00, and a
+  Claude 4.5 model with thinking held less than a third. The bound of a failed call follows too.
+  A request with no output limit (the multi-agent Grok) is refused there, with the reason, unless
+  the model's output is free; a failure of one has no bound.
+- **A wiki page cannot multiply its text.** A table inside a cell that spans rows was repeated on
+  each row, and each level multiplied the one inside it: 1.5 KB of HTML read as 12.7 million
+  characters in `wiki_read`. What spans add to a page now comes from one budget of 500,000
+  characters, shared by all its tables; past it, a spanned column stays empty. Drug labels
+  (`dailymed_label_text`) share the rule.
 - **OpenAI's cache writes are counted and priced.** GPT-5.6 and later bill the tokens they write to
   the prompt cache at 1.25x the input rate and report them, but the adapters read them as plain
   input: `Usage.cache_write_tokens` was 0 and `Response.cost` came out up to 20% low on a long new

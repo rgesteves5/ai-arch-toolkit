@@ -270,7 +270,9 @@ send them), and documents are dropped with a warning.
 `grok-4.20-multi-agent` takes no client-side tools (`RequestError`) and no `max_tokens` (the
 adapter leaves it out); `thinking_effort` picks the number of agents (4 for `low` and `medium`,
 16 for `high` and `xhigh`; `thinking=True` alone picks 4), and `agent_count=` sets it directly.
-The probes ran it with `agent_count=4`, on `plain` and `stream` only.
+The probes ran it with `agent_count=4`, on `plain` and `stream` only. With no limit on its output, it
+is refused under a strict budget or a shared cost ceiling
+([Cost Control](cost-control.md#strict-reservations)).
 
 `grok-4.7` (added 2026-09-25) costs $2 input and $6 output per million tokens, and $4 and $12 for
 the whole request once the prompt reaches 200k tokens; it has no Batch API. It follows the

@@ -940,4 +940,16 @@ R01 publicada em `main` (`b3dae3f`); a R02 começa com a leitura obrigatória da
 - Ao vivo: onze modelos da OpenAI, da Gemini e da Meta passaram os sete cenários. Os agentes com
   várias tools em paralelo na Gemini ficaram confirmados. Por correr: Anthropic e xAI (contas sem
   crédito), `gemini-4-neon` e as imagens da Gemini (projecto pago).
-- Publicado no PR #81, por integrar no `main`. Três achados novos em `FINDINGS.md`.
+- Publicado no PR #81, integrado no `main` no mesmo dia (`1a0be11`). Três achados novos em
+  `FINDINGS.md`.
+
+## 2026-12-22 · Os três achados altos da revisão de Outubro (Claude, a pedido do dono)
+
+- O dono perguntou o que havia de crítico e pediu a correcção dos três achados altos: o segundo
+  agente de um pipeline que não corria (RC01), a reserva de saída abaixo do que se manda (RC10) e o
+  texto das tabelas de um wiki sem limite (RC46).
+- Cada um com testes que falham no código anterior. As três sondas saíram, e a parte F da
+  `probe_wire.py`.
+- Muda para quem usa: o `Agent.as_step()` devolve só a resposta, e o Grok multi-agent é recusado sob
+  um orçamento estrito ou partilhado, porque não aceita limite de saída.
+- Ficou um achado novo, sem tarefa: dois agentes em paralelo escrevem a mesma `answer`.

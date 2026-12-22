@@ -1051,7 +1051,7 @@ encontraram já registados continuam presentes e não se repetem aqui; estão na
 
 ### Agentes e flows
 
-- **RC01 [alto] · Dois agentes em `Flow(a.as_step(), b.as_step())`: o segundo não faz nada.** As
+- **RC01 [alto] → corrigido a 2026-12-22 · Dois agentes em `Flow(a.as_step(), b.as_step())`: o segundo não faz nada.** As
   estratégias guardam as flags do ciclo (`needs_llm_call`, `has_tool_calls`, `turn`;
   `search_done` na ToT e na LATS) no estado operacional partilhado, e o `as_step()` devolve ao flow
   de fora cada chave que mudou sem nunca correr o `init_state` do agente
@@ -1105,7 +1105,7 @@ encontraram já registados continuam presentes e não se repetem aqui; estão na
 
 ### Núcleo, metering, budget e fornecedores
 
-- **RC10 [alto] · O pior caso reserva os tokens de saída errados.** `_max_output_tokens`
+- **RC10 [alto] → corrigido a 2026-12-22 · O pior caso reserva os tokens de saída errados.** `_max_output_tokens`
   (`core/_attempts.py:162-168`) lê `request.kwargs["max_tokens"]`, não o que o adaptador manda.
   Reprodução: `LLM("gpt-5.5").complete(..., max_completion_tokens=100_000)` manda
   `max_output_tokens=100000` (`_responses.py:493`; o compatível igual, `_openai_compatible.py:581`)
@@ -1115,7 +1115,7 @@ encontraram já registados continuam presentes e não se repetem aqui; estão na
   limite de falhas (D49) e a reserva partilhada (D57): runs paralelos podem passar o `max_cost` de
   um `SharedMeter`. Direcção: um gancho puro do adaptador, `output_token_bound(prepared)`, como o
   `image_token_bound`; o multi-agent, sem limite, recusado sob strict/partilhado.
-- **RC11 [médio] · Uma chamada bem-sucedida sem usage fica com custo ilimitado.**
+- **RC11 [médio] → resolvido pela D67 · Uma chamada bem-sucedida sem usage fica com custo ilimitado.**
   `_settlement_cost` (`core/_attempts.py:197-198`) liquida-a como `Cost.unknown(...)` sem
   `at_most`; a D49 só deixa ilimitados as tools do fornecedor e os pricers que falham. Reprodução:
   um modelo local a `ModelPricing()` ($0) cujo servidor não manda usage no stream →
@@ -1289,7 +1289,7 @@ A sandbox do `python_repl`, o `FilesystemPolicy` (symlinks, `..`, caminhos absol
 `link/*`, moves para fora da raiz) e a porta HTTP (SSRF, redireccionamentos, TLS, chaves nos URLs,
 bombas XML) resistiram às tentativas de fuga.
 
-- **RC46 [alto] · Tabelas aninhadas multiplicam o texto sem limite.** Uma tabela dentro de uma
+- **RC46 [alto] → corrigido a 2026-12-22 · Tabelas aninhadas multiplicam o texto sem limite.** Uma tabela dentro de uma
   célula entra no texto da célula de fora, e a célula de fora com `rowspan` repete-o em até 500
   linhas; o `_MAX_TABLE_CELLS` conta células por tabela, não caracteres, e recomeça em cada nível
   (`toolkit/tools/_wiki_html.py:340-346`, `toolkit/tools/_tables.py:55-87`), contra o que dizem
@@ -1578,3 +1578,25 @@ a docstring e os docs avisam.
 
 - Hipótese: mandar as mesmas tools com `tool_choice="none"`, que esses modelos aceitam. Muda o que
   a opção promete ("o modelo não vê tools") e um teste existente.
+
+## 2026-12-22 · Os três achados altos da revisão de 2026-10-11, fechados (Claude, a pedido do dono)
+
+- **RC01** → o `Agent.as_step(name=, task=)` corre o agente num estado seu, feito pelo `init_state`,
+  e devolve só `answer` e `response`. O `Flow.as_step(name=)` continua a partilhar o estado, de
+  propósito. Testes: `tests/agents/test_agent_as_step.py`.
+- **RC10** → cada adaptador diz o limite de saída que o pedido leva (`output_token_bound`), e é esse
+  que o meter reserva. Um pedido sem limite é recusado sob `reserve="strict"` e sob um tecto
+  partilhado, a não ser que a saída do modelo seja grátis. Testes:
+  `tests/test_output_token_bounds.py`.
+- **RC46** → os `rowspan` e `colspan` de uma página gastam de um só orçamento de 500 000 caracteres,
+  também os das tabelas dentro de células (`_tables.SpanBudget`). Testes:
+  `tests/toolkit/test_wiki_html.py`.
+- **RC11** já estava resolvido pela D67; a sonda `probe_no_usage.py` ficou.
+
+### Dois agentes em paralelo escrevem a mesma `answer` → sem tarefa
+
+Numa vaga paralela, o estado fica com a resposta do último agente declarado: um terceiro agente que
+junte as duas não as encontra no estado, só em `result.results[nome].value`, depois do run.
+
+- Exemplo: dois investigadores em paralelo e um redactor que depende dos dois.
+- Hipótese: um `as_step(answer_key=...)`, ou deixar a resposta também sob o nome do step.
