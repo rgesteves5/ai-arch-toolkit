@@ -793,6 +793,10 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
             )
         params["tool_choice"] = _tool_choice(choice)
 
+    def output_token_bound(self, prepared: Prepared[Params]) -> int | None:
+        """``max_tokens``, which an older model's thinking budget has already been added to."""
+        return prepared.params["max_tokens"]
+
     async def send(self, prepared: Prepared[Params]) -> Message:
         """``messages.create``, or a stream when the SDK refuses to send the request unstreamed.
 

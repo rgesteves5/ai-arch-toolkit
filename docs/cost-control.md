@@ -130,14 +130,20 @@ BudgetPolicy(max_cost=0.05, reserve="strict")
 ```
 
 A call's hold is its worst case at the run's prices. The input side is the request's size at four
-characters per token, plus an allowance for each image or document. The output side is the call's
-`max_tokens` (the `LLM` default is 4096), plus, for each image requested, the tokens its provider
-publishes for that model, quality and size (or a generous allowance). The hold is released and
-replaced by the real cost when the call settles.
+characters per token, plus an allowance for each image or document. The output side is the
+limit the request is sent with (`max_tokens`, 4096 by default), plus, for each image requested, the
+tokens its provider publishes for that model, quality and size (or a generous allowance). The hold
+is released and replaced by the real cost when the call settles.
 
 - **The hold follows `max_tokens`.** With `gpt-4.1-mini` ($1.60 per 1M output tokens), a call with
   the default 4096 holds about $0.0066. A call whose hold does not fit is refused, even if its
   real cost would have fit, so set `max_tokens` to what your calls need.
+- **The limit is the one the provider reads.** `max_completion_tokens=100_000` on `gpt-5.5` holds
+  100,000 tokens ($3.00). A Claude 4.5 model's thinking budget is added to `max_tokens`, so with
+  `thinking=True` a default call on `claude-haiku-4-5` holds 14,096 tokens ($0.07).
+- **A call with no output limit is refused**, unless its model's output is free: nothing bounds
+  what it may cost. The multi-agent Grok takes no limit, so it does not run under a strict budget
+  or a shared ceiling.
 - **The input side is an estimate.** Text that splits into more tokens than one per four
   characters (digits, code, non-Latin scripts) can use more input than its hold. The call is
   still charged in full.

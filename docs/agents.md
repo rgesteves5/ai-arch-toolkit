@@ -523,9 +523,35 @@ value is its last step's: the text of a `Response` (which is then also
 
 ## Composition: `Agent.as_step`
 
-`agent.as_step()` returns the agent's `Flow` wrapped as a `Step`, so an agent can
-become one node inside a larger `Flow` — multi-agent pipelines without leaving
-the Flow model. `agent.flow` exposes the compiled `Flow` directly.
+`agent.as_step()` returns the agent as a `Step`, so an agent can become one node
+inside a larger `Flow` — multi-agent pipelines without leaving the Flow model:
+
+```python
+pipeline = Flow(
+    researcher.as_step(name="research"),
+    writer.as_step(name="write", task=lambda snap: f"Write an article from: {snap['answer']}"),
+    name="article",
+)
+state = State(operational={"task": "Why are there two tides a day?"})
+await pipeline.run(state)
+print(state["answer"])  # the writer's
+```
+
+- **Its task** is the outer state's `"task"`, or the last user message of its `"messages"`. A
+  strategy that reads a conversation (`react`, `completion`) takes `"messages"` whole when there
+  is one. `task=` builds it from the state instead: above, the writer works from the researcher's
+  answer; without it, both would answer the same question.
+- **Each run starts afresh**, from the agent's own initial state, so two agents, or one agent in a
+  loop, never read each other's progress. The agent sees the outer state's `current`, `persistent`
+  and `world` layers, and none of its other working keys.
+- **It leaves its answer and nothing else**: the text under `"answer"`, also the step's value, and
+  the `Response` behind it under `"response"`. Of two agents in one parallel wave, the state keeps
+  the answer of the one declared last; read each from `result.results["research"].value`.
+- **`name=`** names the step. Two agents of one strategy need one each: the default is the
+  strategy's name, and a flow refuses two steps with the same one.
+
+`agent.flow` is the compiled `Flow` itself. Nested as it is, it works on the outer state directly
+(see [Flow as Step](flow-architecture.md#composition-flow-as-step)).
 
 ## Custom strategies
 

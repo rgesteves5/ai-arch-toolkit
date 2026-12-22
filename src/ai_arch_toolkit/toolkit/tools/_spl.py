@@ -24,7 +24,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from ai_arch_toolkit.toolkit.tools._tables import cell, table_lines
+from ai_arch_toolkit.toolkit.tools._tables import SpanBudget, cell, table_lines
 
 _V3 = "{urn:hl7-org:v3}"
 _NS = {"v3": "urn:hl7-org:v3"}
@@ -105,12 +105,13 @@ def spl_label(xml_text: str) -> SplLabel:
 class _Writer:
     """The label's text as it is written, and where each section starts and ends."""
 
-    __slots__ = ("lines", "sections", "size")
+    __slots__ = ("lines", "sections", "size", "spans")
 
     def __init__(self) -> None:
         self.lines: list[str] = []
         self.size = 0
         self.sections: list[SplSection] = []
+        self.spans = SpanBudget()  # shared by every table of the label
 
     def add(self, line: str) -> None:
         self.lines.append(line)
@@ -128,10 +129,10 @@ class _Writer:
         index, start = len(self.sections), self.size
         self.sections.append(SplSection(number=0, depth=0, title="", code="", start=0, end=0))
         self.add(f"{'#' * min(depth + 2, 6)} {title}")
-        for line in _blocks(element.find("v3:text", _NS), 0):
+        for line in _blocks(element.find("v3:text", _NS), 0, self.spans):
             self.add(line)
         for highlight in element.iterfind("v3:excerpt/v3:highlight/v3:text", _NS):
-            if lines := _blocks(highlight, 0):
+            if lines := _blocks(highlight, 0, self.spans):
                 self.add("Highlights:")
                 for line in lines:
                     self.add(line)
@@ -153,7 +154,7 @@ def _subsections(element: ET.Element | None) -> Iterator[ET.Element]:
         yield from element.iterfind("v3:component/v3:section", _NS)
 
 
-def _blocks(element: ET.Element | None, depth: int) -> list[str]:
+def _blocks(element: ET.Element | None, depth: int, spans: SpanBudget) -> list[str]:
     """The lines of a narrative ``text``: its paragraphs, lists and tables, and the inline text
     between them."""
     if element is None:
@@ -168,7 +169,7 @@ def _blocks(element: ET.Element | None, depth: int) -> list[str]:
             if tag == "list":
                 lines += _list(child, depth)
             elif tag == "table":
-                lines += _table(child)
+                lines += _table(child, spans)
             else:
                 lines += _lines("".join(_pieces(child, "")))
         else:
@@ -192,7 +193,7 @@ def _list(element: ET.Element, depth: int) -> list[str]:
     return lines
 
 
-def _table(element: ET.Element) -> list[str]:
+def _table(element: ET.Element, spans: SpanBudget) -> list[str]:
     """A table's caption and its own rows, one per line, with the cells that span rows or columns
     laid out (a table in a cell stays in the cell, so each element is read once)."""
     caption = _inline(element.find("v3:caption", _NS))
@@ -207,7 +208,7 @@ def _table(element: ET.Element) -> list[str]:
         for row in group
         if _tag(row) == "tr"
     ]
-    return table_lines(rows, caption)
+    return table_lines(rows, caption, spans=spans)
 
 
 def _inline(element: ET.Element | None, *, skip: str = "") -> str:

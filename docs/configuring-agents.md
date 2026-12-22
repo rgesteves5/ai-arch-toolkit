@@ -61,7 +61,8 @@ print(result.cost, result.usage)      # meter-derived spend (single source of tr
 
 `agent.run(...)` is the async form; `agent.iter(...)` streams `FlowEvent`s (`agent.iter_sync(...)`
 from synchronous code);
-`agent.as_step()` embeds the agent inside a larger `Flow`.
+`agent.as_step(name="writer")` embeds the agent inside a larger `Flow`
+([Composition](agents.md#composition-agentas_step)).
 
 ### Strategies
 

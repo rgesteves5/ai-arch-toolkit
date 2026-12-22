@@ -52,7 +52,3 @@ try:
     g.prepare(req([user(["read", document("https://example.com/doc.pdf")])], max_tokens=10))
 except Exception as exc:  # noqa: BLE001
     print(type(exc).__module__, type(exc).__name__, exc)
-
-print("--- F: OpenAI max_completion_tokens vs the worst case")
-p = o.prepare(req([user("hi")], max_tokens=4096, max_completion_tokens=100_000))
-print("max_output_tokens sent:", p.params.get("max_output_tokens"))

@@ -672,6 +672,13 @@ class XAIProvider(LoopAwareClientCache, BaseProvider[_Call, _Final]):
         bound.proto.CopyFrom(chat.proto)
         return bound
 
+    def output_token_bound(self, prepared: _Call) -> int | None:
+        """``max_tokens``; the multi-agent model takes none (:meth:`_agents`)."""
+        if isinstance(prepared, _ImageCall):
+            return None
+        proto = prepared.params.proto
+        return proto.max_tokens if proto.HasField("max_tokens") else None
+
     async def send(self, prepared: _Call) -> _Final:
         if isinstance(prepared, _ImageCall):
             return await self._sample_images(prepared)

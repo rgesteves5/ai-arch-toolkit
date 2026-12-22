@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from ai_arch_toolkit.core._attempts import request_facts
+from ai_arch_toolkit.core._attempts import prepare, request_facts
 from ai_arch_toolkit.core._exceptions import APIError, TransportError
 from ai_arch_toolkit.core._llm import LLM
 from ai_arch_toolkit.core._metering._admission import (
@@ -378,8 +378,10 @@ def test_content_hint_skipped_unless_a_strict_reserve_wants_it():
 
     def hint_under(config: RunConfig):
         with MeterScope(config) as scope:
-            request = Request(messages=msgs, system=None, tools=None, model=MODEL)
-            req = request_facts(llm, request, "complete", scope)
+            request = Request(
+                messages=msgs, system=None, tools=None, model=MODEL, kwargs={"max_tokens": 10}
+            )
+            req = request_facts(llm, request, prepare(llm._provider, request), "complete", scope)
         assert req is not None
         return req.content_size_hint
 
@@ -403,5 +405,5 @@ async def test_meter_request_tolerates_a_non_callable_wants_request_size():
     msgs = [{"role": "user", "content": "hi"}]
     with MeterScope(RunConfig(controller=_WeirdController())) as scope:
         request = Request(messages=msgs, system=None, tools=None, model=MODEL)
-        req = request_facts(llm, request, "complete", scope)
+        req = request_facts(llm, request, prepare(llm._provider, request), "complete", scope)
     assert req is not None and req.content_size_hint is not None  # no crash; hint computed

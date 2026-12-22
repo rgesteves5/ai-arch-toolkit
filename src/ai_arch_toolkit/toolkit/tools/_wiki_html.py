@@ -22,7 +22,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 
-from ai_arch_toolkit.toolkit.tools._tables import Cell, cell, table_lines
+from ai_arch_toolkit.toolkit.tools._tables import Cell, SpanBudget, cell, table_lines
 
 # What the wiki marks as not part of the content: edit links, footnote markers and lists, the
 # table of contents, navigation boxes, maintenance notices, error text, and everything hidden, not
@@ -103,7 +103,7 @@ _HIDDEN_STYLE = re.compile(r"display\s*:\s*none", re.IGNORECASE)
 _MATH_IMAGES = frozenset({"mwe-math-fallback-image-inline", "mwe-math-fallback-image-display"})
 _TEX_STYLE = re.compile(r"^\{\\(?:display|text)style\s*(.*)\}$", re.DOTALL)
 # Past this depth lists stop indenting, so hostile markup cannot multiply the text it reads as
-# (tables keep their own budgets, ``_tables``).
+# (a page's tables share a budget of their own, ``SpanBudget``).
 _MAX_INDENT = 10
 
 
@@ -147,8 +147,8 @@ class _Table:
     cell: Cell | None = None
     in_caption: bool = False
 
-    def lines(self) -> list[str]:
-        return table_lines(self.rows, " ".join(" ".join(self.caption).split()))
+    def lines(self, spans: SpanBudget) -> list[str]:
+        return table_lines(self.rows, " ".join(" ".join(self.caption).split()), spans=spans)
 
 
 def _classes(attributes: dict[str, str | None]) -> list[str]:
@@ -179,6 +179,7 @@ class _Converter(HTMLParser):
         self._dls = 0  # open definition lists, which indent their ``dd``
         self._item_prefix = ""
         self._tables: list[_Table] = []
+        self._spans = SpanBudget()  # shared by every table of the page
         self._heading: tuple[int, str] | None = None  # (level, anchor) of the open heading
         self._pre = 0
 
@@ -338,7 +339,7 @@ class _Converter(HTMLParser):
         elif tag in ("td", "th"):
             self._tables[-1].cell = None
         elif tag == "table":
-            lines = self._tables.pop().lines()
+            lines = self._tables.pop().lines(self._spans)
             if self._tables and self._tables[-1].cell is not None:
                 self._tables[-1].cell.parts.append("; ".join(lines))  # a table in a cell
             else:

@@ -34,6 +34,7 @@ from ai_arch_toolkit.core._metering._admission import (
     Reservation,
     ResourceLimits,
     limit_denial,
+    unheld,
 )
 from ai_arch_toolkit.core._metering._cost import Cost
 from ai_arch_toolkit.core._metering._events import EventStatus, UsageEvent, UsageSink
@@ -522,9 +523,7 @@ class MeterStore:
             except Exception:
                 logger.exception("the worst case of an operation could not be priced")
         if bound is None:
-            raise AdmissionDenied(
-                "cannot price this operation under a shared cost ceiling", dimension="cost"
-            )
+            raise AdmissionDenied(unheld(request, "a shared cost ceiling"), dimension="cost")
         return replace(reservation, cost=bound) if bound > reservation.cost else reservation
 
     def _would_exceed_unlocked(

@@ -315,15 +315,15 @@ class Answer:
 class BaseProvider[P, F](ABC):
     """A provider adapter in three phases (costura B).
 
-    An adapter supplies six small pieces: :meth:`prepare` builds the SDK request — synchronous and
-    pure, raising ``RequestError`` for what the model or the adapter cannot take (an image
+    An adapter supplies seven small pieces: :meth:`prepare` builds the SDK request — synchronous
+    and pure, raising ``RequestError`` for what the model or the adapter cannot take (an image
     generation is prepared by :meth:`prepare_image`, which only image-capable adapters override,
-    and travels the same way); :meth:`send` and
-    :meth:`open_stream` do all the I/O; :meth:`assemble` turns the SDK's final object into a
-    ``Response`` and :meth:`usage` reads its usage; :meth:`map_error` is the one place that knows
-    the SDK's exceptions. The algorithm lives here, once: :meth:`complete` and :meth:`stream` run
-    the I/O inside the mapper and assemble the final object the same way, so a stream and a
-    complete give the same ``Response`` by construction.
+    and travels the same way) — and :meth:`output_token_bound` reads the output limit it carries;
+    :meth:`send` and :meth:`open_stream` do all the I/O; :meth:`assemble` turns the SDK's final
+    object into a ``Response`` and :meth:`usage` reads its usage; :meth:`map_error` is the one
+    place that knows the SDK's exceptions. The algorithm lives here, once: :meth:`complete` and
+    :meth:`stream` run the I/O inside the mapper and assemble the final object the same way, so a
+    stream and a complete give the same ``Response`` by construction.
     """
 
     _model: str
@@ -349,6 +349,12 @@ class BaseProvider[P, F](ABC):
             f"{self._model}: {type(self).__name__} does not generate images; use an image model "
             "such as gpt-image-2.5-flare, gemini-3.1-flash-image or grok-imagine-image-2.0"
         )
+
+    @abstractmethod
+    def output_token_bound(self, prepared: P) -> int | None:
+        """The most output tokens the answer to a prepared completion may bill: the limit the
+        request carries, thinking included, as the provider will read it; ``None`` when it
+        carries none. The meter holds it as the call's worst case (D49, D57)."""
 
     def image_token_bound(self, image: ImageRequest) -> int | None:
         """The most image output tokens one image of ``image`` costs, by the provider's published

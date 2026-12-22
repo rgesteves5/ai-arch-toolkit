@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -10,16 +10,22 @@ from ai_arch_toolkit.core._content import Content, user
 from ai_arch_toolkit.core._llm import LLM
 from ai_arch_toolkit.core._metering._scope import RunConfig
 from ai_arch_toolkit.core._response import Response, Usage
-from ai_arch_toolkit.core._state import State
-from ai_arch_toolkit.core._step import Step
+from ai_arch_toolkit.core._state import State, StateSnapshot
+from ai_arch_toolkit.core._step import Result, Step
 from ai_arch_toolkit.core._sync import _run_sync
 from ai_arch_toolkit.core._tools._group import ToolGroup
 from ai_arch_toolkit.toolkit.agents._compile import build_flow, initial_state, read_answer
 from ai_arch_toolkit.toolkit.agents._spec import ReasoningSpec
-from ai_arch_toolkit.toolkit.agents.flows._keys import MESSAGES
+from ai_arch_toolkit.toolkit.agents.flows._keys import ANSWER, MESSAGES, RESPONSE, TASK
 from ai_arch_toolkit.toolkit.budget import BudgetPolicy, BudgetReport
 from ai_arch_toolkit.toolkit.flow._executor import FlowExecution, SyncFlowExecution
-from ai_arch_toolkit.toolkit.flow._flow import Flow, FlowEvent, FlowResult
+from ai_arch_toolkit.toolkit.flow._flow import (
+    Flow,
+    FlowEvent,
+    FlowResult,
+    nested_result,
+    nested_state,
+)
 
 __all__ = ["Agent", "AgentExecution", "AgentResult", "SyncAgentExecution"]
 
@@ -145,9 +151,71 @@ class Agent:
             self._flow.iter_sync(state, budget_policy=budget_policy, config=config)
         )
 
-    def as_step(self) -> Step:
-        """Wrap this agent's Flow as a Step for composition into a larger Flow."""
-        return self._flow.as_step()
+    def as_step(
+        self,
+        *,
+        name: str | None = None,
+        task: Callable[[StateSnapshot], Content] | None = None,
+    ) -> Step:
+        """Wrap this agent as a Step of a larger Flow, where it answers one task per run.
+
+        Each run starts from the agent's own initial state, not from what another agent, or an
+        earlier run of this one, left in the outer flow's. It sees the outer state's other layers
+        (``current``, ``persistent``, ``world``), and leaves only its answer: the text under
+        ``"answer"`` (also the step's value) and the ``Response`` behind it under ``"response"``.
+
+        Args:
+            name: The step's name, unique in the outer flow: two agents of one strategy need one
+                each (the strategy's name by default).
+            task: Builds the task from the outer state, for an agent that works on what an
+                earlier step left (``lambda snap: f"Review this: {snap['answer']}"``). Without
+                it, the task is the outer state's ``"task"``, or the last user message of its
+                ``"messages"``; a strategy that reads a conversation (``react``, ``completion``)
+                takes ``"messages"`` whole when there is one.
+        """
+        flow = self._flow
+
+        async def run_agent(snapshot: StateSnapshot) -> Result:
+            if task is not None:
+                operational = self._make_state(task(snapshot))
+            else:
+                operational = self._state_from(snapshot)
+            state = nested_state(snapshot, operational)
+            flow_result = await flow.run(state)
+            text, response = read_answer(state, flow_result)
+            final = flow_result.final_result
+            answered = ANSWER in state or final is None or final.error is None
+            artifacts = {ANSWER: text, RESPONSE: response} if answered else {}
+            return nested_result(flow_result, text, artifacts)
+
+        return Step(name=name or flow.name, fn=run_agent, scope=flow.scope)
+
+    def _state_from(self, snapshot: StateSnapshot) -> dict[str, Any]:
+        """The agent's initial state for the task an outer flow's state holds."""
+        conversation = snapshot.get(MESSAGES)
+        content = snapshot.get(TASK)
+        if content is None:
+            content = _last_question(conversation or ())
+        if content is None:
+            raise KeyError(
+                f"the agent finds no task: the state has no {TASK!r}, nor a user message in "
+                f"{MESSAGES!r}. Set one, or build the task with as_step(task=...). Available "
+                f"keys: {sorted(snapshot.keys())}"
+            )
+        state = self._make_state(content)
+        if conversation and state.get(MESSAGES) == [user(content)]:
+            state[MESSAGES] = list(conversation)  # it reads a conversation: it takes it whole
+        return state
+
+
+def _last_question(conversation: Sequence[Mapping[str, Any]]) -> Content | None:
+    """The content of the last user message, or ``None`` without one."""
+    asked = (message["content"] for message in reversed(conversation) if _is_user(message))
+    return next(asked, None)
+
+
+def _is_user(message: Mapping[str, Any]) -> bool:
+    return message.get("role") == "user" and message.get("content") is not None
 
 
 class AgentExecution:

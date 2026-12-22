@@ -790,6 +790,12 @@ class ResponsesProvider(LoopAwareClientCache, BaseProvider[Call, Final]):
         """The rules of the adapter's model on the Images API; ``None`` for a chat model."""
         return None
 
+    def output_token_bound(self, prepared: Call) -> int | None:
+        """``max_output_tokens``, reasoning included."""
+        return (
+            None if isinstance(prepared, ImagesCall) else prepared.params.get("max_output_tokens")
+        )
+
     async def send(self, prepared: Call) -> Final:
         if isinstance(prepared, ImagesCall):
             return await send_images(self._client, prepared)

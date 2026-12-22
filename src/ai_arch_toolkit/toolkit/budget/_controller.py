@@ -9,6 +9,7 @@ from ai_arch_toolkit.core._metering._admission import (
     MeterSnapshot,
     Reservation,
     limit_denial,
+    unheld,
 )
 from ai_arch_toolkit.core._metering._operation import OperationRequest
 from ai_arch_toolkit.toolkit.budget._estimator import Estimator, HeuristicEstimator
@@ -35,17 +36,20 @@ class BudgetController:
         if self.policy.reserve == "strict":
             estimate = self.estimator.estimate(request)
             if estimate is None:
-                return AdmissionDecision.deny(
-                    BudgetExceeded(
-                        "cannot price this operation under a strict budget",
-                        dimension="cost",
-                    )
-                )
+                message = unheld(request, "a strict budget")
+                return AdmissionDecision.deny(BudgetExceeded(message, dimension="cost"))
+            if request.unlimited_output and self._caps_output():
+                message = unheld(request, "a strict token cap")
+                return AdmissionDecision.deny(BudgetExceeded(message, dimension="output_tokens"))
             reservation = estimate
         denial = self._exceeds(snapshot, request, reservation)
         if denial is not None:
             return AdmissionDecision.deny(denial)
         return AdmissionDecision.allow(reservation, self.policy.to_limits())
+
+    def _caps_output(self) -> bool:
+        policy = self.policy
+        return policy.max_output_tokens is not None or policy.max_total_tokens is not None
 
     def _exceeds(
         self,

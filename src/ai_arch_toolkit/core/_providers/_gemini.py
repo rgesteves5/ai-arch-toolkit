@@ -812,6 +812,10 @@ class GeminiProvider(
             return THINKING_EFFORT_BUDGETS[effort]
         return DEFAULT_THINKING_BUDGET if options.thinking else None
 
+    def output_token_bound(self, prepared: Prepared[_Generate]) -> int | None:
+        """``max_output_tokens``, thinking included."""
+        return prepared.params["config"].max_output_tokens
+
     async def send(self, prepared: Prepared[_Generate]) -> types.GenerateContentResponse:
         """One answer. The SDK resends an answer that stops at a request's output cap
         (``finish_reason`` ``CONTINUATION``, Gemini 4's long decode) with its continuation token

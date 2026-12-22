@@ -107,6 +107,9 @@ class FakeProvider(BaseProvider[Request, Reply]):
             return super().prepare_image(request)
         return self.prepare(request)
 
+    def output_token_bound(self, prepared: Request) -> int | None:
+        return prepared.kwargs.get("max_tokens")
+
     async def _begin(self, request: Request) -> Reply:
         reply = self.script[min(len(self.requests), len(self.script) - 1)]
         self.requests.append(request)

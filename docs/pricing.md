@@ -202,8 +202,8 @@ provider's documented billing ([LLM Facade → Provider errors](llm.md#provider-
 Bounded uncertainty enters `max_cost` and per-step cost checks. `unpriced="fail_closed"` applies
 only to unknowns with no bound. Every failure that may have been billed gets a bound, with or
 without a budget: a strict budget's own worst-case hold, or else the worst case of the request's
-facts at the run's prices (D49). Only what has no price stays unbounded: a provider-hosted tool,
-or a pricer that fails.
+facts at the run's prices (D49). Only what has no price or no limit stays unbounded: a provider-hosted
+tool, a pricer that fails, or a call sent with no output token limit.
 Strict reservations also cover tools priced by a custom `Pricer`. Use
 `budget_scope(policy, pricer=...)` to wire the same pricer into reservation and settlement.
 
