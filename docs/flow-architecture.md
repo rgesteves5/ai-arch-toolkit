@@ -696,7 +696,15 @@ Steps: `llm_call` (when: needs_llm_call) → `execute_tools` (when: has_tool_cal
 
 On the last turn the model is told to answer without tools (`final_answer_hint`); a tool it asks
 for all the same does not run, as no turn is left to read its result. The run leaves the whole
-conversation under `messages`, the answer included, ready for the next question.
+conversation under `messages`, the answer included. The state keeps the marks of a finished run, so
+running it again calls nothing. Ask the next question on a new state:
+
+```python
+state = State(operational={"messages": [*state["messages"], user("And on Mars?")]})
+```
+
+The other flows also start each question from a new state, made by their `*_initial_state`; an
+[`Agent`](agents.md) does it at every run.
 
 ### Reflexion
 
