@@ -437,6 +437,9 @@ def _provider_cost(response: xai_chat.Response) -> float | None:
     return _valid_cost(response.cost_usd)
 
 
+_STOPPED = ("REASON_MAX_LEN", "REASON_MAX_CONTEXT", "REASON_TIME_LIMIT")
+
+
 def _valid_cost(cost: float | None) -> float | None:
     if cost is not None and (cost < 0 or not math.isfinite(cost)):
         logger.warning("Ignoring invalid xAI provider-reported cost: %r", cost)
@@ -453,13 +456,18 @@ def _parse_sdk_response(
     """The ``Response`` for the SDK's response (the base adds usage and cost)."""
     text = response.content
     reasoning = response.reasoning_content
+    # An answer that a limit stopped may end inside its last call.
+    stopped = response.finish_reason in _STOPPED
+    last = len(response.tool_calls) - 1
     return Response(
         text=text.strip(),
         tool_calls=tuple(
             ToolCall(
-                id=call.id, name=call.function.name, input=parse_tool_args(call.function.arguments)
+                id=call.id,
+                name=call.function.name,
+                input=parse_tool_args(call.function.arguments, cut=stopped and place == last),
             )
-            for call in response.tool_calls
+            for place, call in enumerate(response.tool_calls)
         ),
         thinking=(ThinkingBlock(text=reasoning),) if reasoning else (),
         parsed=parse_structured(text, output_schema) if output_schema and text else None,

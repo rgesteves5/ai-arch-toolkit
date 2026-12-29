@@ -792,14 +792,15 @@ def image_prompt(request: Request) -> tuple[str, list[ImagePart]]:
     return prompt, images
 
 
-def parse_tool_args(raw_args: str | dict[str, Any]) -> dict[str, Any]:
+def parse_tool_args(raw_args: str | dict[str, Any], *, cut: bool = False) -> dict[str, Any]:
     """Parse tool call arguments (may be JSON string or dict); empty text and ``null`` are a call
     without arguments, as an OpenAI-compatible server may send for a tool that takes none. What is
-    not a JSON object is kept under ``_raw``, where the tool's schema refuses it."""
+    not a JSON object is kept under ``_raw``, where the tool's schema refuses it; so is the empty
+    text of a call that was ``cut``, whose arguments were still to come."""
     if isinstance(raw_args, dict):
         return raw_args
     if isinstance(raw_args, str) and not raw_args.strip():
-        return {}
+        return {"_raw": raw_args} if cut else {}
     try:
         args = json.loads(raw_args)
     except (json.JSONDecodeError, TypeError):

@@ -2,7 +2,8 @@
 
 "After `max_tokens` the input of the last call can be cut off" (the ``anthropic`` SDK's tool
 runner). The SDK closes what was written as if it were whole, so ``delete`` with a cut path would
-run on its default one. The real SDK reads each answer here.
+run on its default one. The real SDK reads each answer here. OpenAI's interface sends the text of
+the input, where only a call cut before its first letter looks like one without inputs.
 """
 
 from __future__ import annotations
@@ -15,8 +16,15 @@ import anthropic
 import httpx2
 import pytest
 from anthropic.types import Message
+from openai.types.chat import ChatCompletion
+from openai.types.responses import Response as SDKResponse
+from xai_sdk.proto import sample_pb2
 
-from ai_arch_toolkit import LLM, Agent, ReasoningSpec, Response, ToolGroup, tool
+from ai_arch_toolkit import LLM, Agent, ReasoningSpec, Response, ToolGroup, tool, user
+from ai_arch_toolkit.core._providers._openai import OpenAIProvider
+from ai_arch_toolkit.core._providers._openai_compatible import OpenAICompatibleProvider
+from tests.integration import fakegrpc
+from tests.provider_calls import assembled, complete, prepare, stream
 
 LIMITS = ["max_tokens", "model_context_window_exceeded"]
 MESSAGE = {
@@ -248,3 +256,106 @@ async def test_no_part_of_a_cut_password_reaches_the_trace():
     run = await Agent(ReasoningSpec(strategy="react"), llm, ToolGroup(login)).run("Log in.")
     trace = json.dumps(run.flow_result.trace.to_dict(), default=str)
     assert run.text == "Done." and "hunter2" not in trace and "with spaces" not in trace
+
+
+async def _final_of_a_stream(provider: Any, messages: list[dict[str, Any]]) -> Response:
+    return (await stream(provider, messages))[1]
+
+
+def _chat(finish_reason: str, *inputs: str) -> ChatCompletion:
+    calls = [
+        {"id": f"c{i}", "type": "function", "function": {"name": "delete", "arguments": text}}
+        for i, text in enumerate(inputs)
+    ]
+    message = {"role": "assistant", "content": None, "tool_calls": calls}
+    choice = {"index": 0, "finish_reason": finish_reason, "message": message}
+    return ChatCompletion.model_validate(
+        {"id": "c", "object": "chat.completion", "created": 0, "model": "q", "choices": [choice]}
+    )
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "inputs", "expected"),
+    [
+        ("length", ["", ""], [{}, {"_raw": ""}]),
+        ("length", ["", '{"pa'], [{}, {"_raw": '{"pa'}]),
+        ("length", ['{"path": "/a"}'], [{"path": "/a"}]),
+        ("length", ["{}"], [{}]),
+        ("content_filter", ["", ""], [{}, {"_raw": ""}]),
+        ("content_filter", ['{"path": "/a"}'], [{"path": "/a"}]),
+        ("tool_calls", ["", ""], [{}, {}]),
+        ("stop", [""], [{}]),
+    ],
+)
+def test_a_call_of_a_compatible_server_cut_before_its_input(finish_reason, inputs, expected):
+    provider = OpenAICompatibleProvider("q", "k", base_url="http://localhost:11434/v1")
+    response = assembled(provider, _chat(finish_reason, *inputs))
+    assert [call.input for call in response.tool_calls] == expected
+
+
+@pytest.mark.parametrize(
+    ("finish", "inputs", "expected"),
+    [
+        (sample_pb2.REASON_MAX_LEN, ["", ""], [{}, {"_raw": ""}]),
+        (sample_pb2.REASON_MAX_CONTEXT, [""], [{"_raw": ""}]),
+        (sample_pb2.REASON_TIME_LIMIT, [""], [{"_raw": ""}]),
+        (sample_pb2.REASON_MAX_LEN, ['{"path": "/a'], [{"_raw": '{"path": "/a'}]),
+        (sample_pb2.REASON_MAX_LEN, ['{"path": "/a"}'], [{"path": "/a"}]),
+        (sample_pb2.REASON_TOOL_CALLS, ["", ""], [{}, {}]),
+    ],
+)
+@pytest.mark.parametrize("read", [complete, _final_of_a_stream])
+async def test_a_call_of_grok_cut_before_its_input(monkeypatch, read, finish, inputs, expected):
+    # With its telemetry on, the SDK itself refuses an input that is not JSON.
+    monkeypatch.setenv("XAI_SDK_DISABLE_SENSITIVE_TELEMETRY_ATTRIBUTES", "1")
+    calls = [(f"c{i}", "delete", text) for i, text in enumerate(inputs)]
+    script = fakegrpc.Script(
+        response=fakegrpc.answer("", calls=calls, finish=finish),
+        chunks=[fakegrpc.chunk("", calls=calls, finish=finish, usage=fakegrpc.USAGE)],
+    )
+    async with fakegrpc.serving(script) as (_, port):
+        provider = await fakegrpc.provider("grok-4.6", port)
+        response = await read(provider, [user("hi")])
+        await provider.close()
+    assert [call.input for call in response.tool_calls] == expected
+
+
+def _responses(reason: str, *calls: tuple[str, str]) -> SDKResponse:
+    output = [
+        {
+            "type": "function_call",
+            "call_id": f"c{i}",
+            "name": "delete",
+            "arguments": text,
+            "status": status,
+        }
+        for i, (text, status) in enumerate(calls)
+    ]
+    fields = {"parallel_tool_calls": True, "tool_choice": "auto", "tools": []}
+    return SDKResponse.model_validate(
+        {
+            "id": "r",
+            "created_at": 0,
+            "model": "gpt-6-luna",
+            "object": "response",
+            "status": "incomplete",
+            "incomplete_details": {"reason": reason},
+            "output": output,
+            **fields,
+        }
+    )
+
+
+@pytest.mark.parametrize("reason", ["max_output_tokens", "content_filter"])
+def test_a_call_of_openai_cut_before_its_input_goes_back_as_it_came(reason):
+    provider = OpenAIProvider("gpt-6-luna", "k")
+    calls = (("", "completed"), ('{"path": "/a"}', "completed"), ("", "incomplete"))
+    final = _responses(reason, *calls)
+    response = assembled(provider, final)
+    assert [call.input for call in response.tool_calls] == [{}, {"path": "/a"}, {"_raw": ""}]
+    replay = prepare(provider, [user("hi"), response.to_message()]).params["input"]
+    assert [item["arguments"] for item in replay if item.get("type") == "function_call"] == [
+        "",
+        '{"path": "/a"}',
+        "",
+    ]

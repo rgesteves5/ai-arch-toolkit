@@ -328,9 +328,17 @@ def _parse_sdk_response(
     if reasoning := _reasoning_text(message):
         thinking = (ThinkingBlock(text=reasoning),)
 
+    calls = message.tool_calls or []
+    # An answer that a limit or a content filter stopped may end inside its last call.
+    stopped = choice.finish_reason in ("length", "content_filter")
+    unfinished = calls[-1] if calls and stopped else None
     tool_calls = tuple(
-        ToolCall(id=tc.id, name=tc.function.name, input=parse_tool_args(tc.function.arguments))
-        for tc in message.tool_calls or []
+        ToolCall(
+            id=tc.id,
+            name=tc.function.name,
+            input=parse_tool_args(tc.function.arguments, cut=tc is unfinished),
+        )
+        for tc in calls
     )
     return Response(
         text=text.strip(),
