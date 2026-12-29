@@ -183,6 +183,13 @@ It is checked when the step ends. A step that spent more returns an error instea
 with `cost_exceeded` in the trace, and is not retried. To stop the spending itself, use a run
 budget.
 
+A failed call that may have been billed counts at its worst case ([Failed calls](#failed-calls)):
+one that a timeout stopped, a server error of OpenAI, or an answer from Claude that was cut in the
+middle. One such call, with 4,096 output tokens at $15 per million, counts $0.06, and more with a
+larger `max_tokens`. Leave room for it in the limit of a step that has a fallback, or lower
+`max_tokens`. A cost that nobody can bound, such as a provider's web search, refuses the step's own
+answer, but not the answer of a fallback that ran after an error or a timeout.
+
 ## Budgets outside a flow
 
 `budget_scope` puts a budget around any LLM or tool calls. There is no run here to absorb a denial,

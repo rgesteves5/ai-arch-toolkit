@@ -159,7 +159,7 @@ step = Step(name="critical_step", fn=my_fn, policy=policy)
 ```
 Step runs → success?
   Yes → confidence >= threshold?
-    Yes → cost <= max_cost? → done   (also checked on an escalated result and on a fallback's)
+    Yes → cost <= max_cost? → done   (also checked on an escalated result and on every fallback's)
     No  → retry while retries remain / escalate / fallback (per on_low_confidence);
           with no retry left, or no fallback to run, the result is kept
   No (error) → retries left?

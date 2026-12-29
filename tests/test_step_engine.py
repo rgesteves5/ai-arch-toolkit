@@ -249,6 +249,16 @@ def _scripted(*outcomes: Result | Exception | float) -> Step:
     return Step(name="s", fn=fn)
 
 
+def _dear_fallback(error: str | None = None) -> Step:
+    """A fallback that writes a cost of $5 on its result, and fails if ``error`` says so."""
+    result = Result(value=None if error else "fb", error=error, cost=5.0)
+
+    async def fn(snap: StateSnapshot) -> Result:
+        return result
+
+    return Step(name="fallback", fn=fn)
+
+
 def _fallback_step(value: str = "fb", *, sleep: float = 0.0, fails: bool = False) -> Step:
     async def fn(snap: StateSnapshot) -> Result:
         if sleep:
@@ -371,6 +381,60 @@ _PATHS = {
         Policy(max_cost=1.0),
         (None, "Cost exceeded limit 1.0: cost 5.0"),
         ("cost_exceeded",),
+        1,
+    ),
+    "exhausted fallback over the cost limit": (
+        (_BAD,),
+        Policy(on_exhausted="fallback", fallback=_dear_fallback(), max_cost=1.0),
+        (None, "Cost exceeded limit 1.0: cost 5.0"),
+        ("fallback", "cost_exceeded"),
+        1,
+    ),
+    "timeout fallback over the cost limit": (
+        (1.0,),
+        Policy(timeout=0.01, on_timeout="fallback", fallback=_dear_fallback(), max_cost=1.0),
+        (None, "Cost exceeded limit 1.0: cost 5.0"),
+        ("timeout", "fallback", "cost_exceeded"),
+        1,
+    ),
+    "low confidence fallback over the cost limit": (
+        (_LOW,),
+        Policy(
+            confidence_threshold=0.5,
+            on_low_confidence="fallback",
+            fallback=_dear_fallback(),
+            max_cost=1.0,
+        ),
+        (None, "Cost exceeded limit 1.0: cost 5.0"),
+        ("low_confidence", "fallback", "cost_exceeded"),
+        1,
+    ),
+    "exhausted fallback within the cost limit": (
+        (_BAD,),
+        Policy(on_exhausted="fallback", fallback=_dear_fallback(), max_cost=5.0),
+        ("fb", None),
+        ("fallback",),
+        1,
+    ),
+    "exhausted fallback that fails over the cost limit": (
+        (_BAD,),
+        Policy(on_exhausted="fallback", fallback=_dear_fallback("broke"), max_cost=1.0),
+        (None, "broke"),
+        ("fallback",),
+        1,
+    ),
+    "timeout without a fallback under a cost limit": (
+        (1.0,),
+        Policy(timeout=0.01, on_timeout="fallback", max_cost=1.0),
+        (None, "Step timed out"),
+        ("timeout",),
+        1,
+    ),
+    "a failure over the cost limit": (
+        (Result(error="bad", cost=5.0),),
+        Policy(max_cost=1.0),
+        (None, "bad"),
+        ("halt",),
         1,
     ),
     "fallback times out": (
