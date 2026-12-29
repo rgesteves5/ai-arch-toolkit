@@ -1,8 +1,9 @@
 # Examples
 
 Forty-nine runnable scripts that walk through the main public surfaces in the
-toolkit, from a one-line completion to budgets and metering. Each file is
-self-contained — pick a number, copy-paste, run.
+toolkit, from a one-line completion to budgets and metering. Pick a
+number and run it from the repository. Most are one file; 12, 39, 40, 42, 43
+and 44 are about files, and read some that are beside them.
 
 ## Run an example
 
@@ -16,9 +17,10 @@ Many examples default to inexpensive models (`gpt-4.1-mini`,
 `claude-haiku-4-5`, etc.), but provider prices and model availability change.
 Check provider pricing before running the full set.
 
-API keys: each example states which provider it expects. Set the matching env
-var (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, or
-`XAI_API_KEY`). Pure-Python examples (no LLM call) work without any key.
+API keys: as written, the examples call OpenAI and Anthropic (`OPENAI_API_KEY`,
+`ANTHROPIC_API_KEY`), and 49 also needs `BRAVE_SEARCH_API_KEY` or
+`TAVILY_API_KEY`. `.env.example` names the keys of the other providers, for when
+you change the model. Pure-Python examples (no LLM call) work without any key.
 
 ## By topic
 

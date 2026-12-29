@@ -257,7 +257,7 @@ ai_arch_toolkit/
 ```
 
 For a deeper read, see [`docs/framework-overview.md`](docs/framework-overview.md)
-and the 47 runnable scripts under [`examples/`](examples/).
+and the 49 runnable scripts under [`examples/`](examples/).
 
 ## Documentation
 
