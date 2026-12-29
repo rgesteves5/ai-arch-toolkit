@@ -24,6 +24,8 @@ class ReasoningSpec:
     prompt, and limits — not the model or tools, which are runtime objects
     supplied to ``build_flow``. ``knobs`` holds strategy-specific options.
     ``trace_capture`` sets what the compiled flow's trace records (see ``Flow``).
+    ``max_iterations`` limits the strategy's loop: in one that runs a loop inside a step
+    (``plan_execute``, ``reflexion``), each step's or attempt's own, not the run's.
 
     ``knobs`` and ``llm_kwargs`` are copied and frozen at construction (read-only mappings): the
     caller's dicts stay theirs, and a built spec cannot change under a running agent. The copy is

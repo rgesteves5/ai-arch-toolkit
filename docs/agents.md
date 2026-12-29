@@ -72,7 +72,9 @@ copied and pickled; to change one, build another with `dataclasses.replace(spec,
 [Flow Architecture](flow-architecture.md#agent-flows)). Strategies that run an inner
 ReAct loop inside one step — `reflexion`, `plan_execute`, `llm_compiler`, `lats`,
 `self_discovery`, and `generate_review` — do not pass it down, so a step
-timeout there bounds that step's whole inner loop. Bound individual model calls
+timeout there bounds that step's whole inner loop, and a retry there repeats it, with the
+tools it had already called: in `llm_compiler` and in the planning step of `plan_execute` that is
+the plan and all its steps. Bound individual model calls
 with `LLM(timeout=..., retry=...)` and the whole run with `timeout`. When `timeout`
 elapses, the step in flight is cancelled, nothing else starts, and the trace ends
 with a `flow_timeout` step. Manifests set it with `strategy.timeout` or

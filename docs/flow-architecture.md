@@ -726,7 +726,7 @@ state = State(operational=reflexion_initial_state("Solve this math problem"))
 
 Steps: `attempt` → `evaluate` → `reflect` → loop (all gated by `when: not passed`; no reflection
 follows the last attempt). The evaluator is a plain function: an `async` one is refused when the
-flow is built.
+flow is built. Out of attempts, the last one is the answer, even when an earlier one scored higher.
 
 ### ReWOO
 
@@ -818,7 +818,7 @@ state = State(operational=llm_compiler_initial_state("Multi-step research task")
 
 Steps: `compile` (internally: plan → parallel execute → join → optional replan)
 
-The planner generates `$N. task [deps: $1, $2]` format. Independent tasks run concurrently; a `$N` in a task's description is replaced, as a whole token, by the result of task N once it is done (`$1` leaves `$10` alone).
+The planner generates `$N. task [deps: $1, $2]` format. Independent tasks run concurrently; a `$N` in a task's description is replaced, as a whole token, by the result of task N once it is done (`$1` leaves `$10` alone). `[deps: $1]` only sets the order: a task that does not say `$1` in its text never sees that result.
 
 ### Generate-Review
 
