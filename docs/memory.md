@@ -19,7 +19,7 @@ The whole API is async-first. All symbols below are re-exported from the top-lev
 
 ## GraphStore
 
-The primary facade. It wraps a graph backend and handles auto-embedding, access tracking, type indexing, and persistence.
+The primary facade. It wraps a graph backend and handles auto-embedding, access tracking, and persistence.
 
 ```python
 from ai_arch_toolkit import GraphStore, Node
@@ -55,7 +55,9 @@ GraphStore(
 )
 ```
 
-Other store methods: `update()`, `remove()`, `list(type=..., limit=...)`, `count()`, `connect()` / `disconnect()` / `edges()` / `neighbors()`, bulk `add_many()` / `remove_many()`, and persistence (`save()` / `load()` / `to_dict()` / `from_dict()`).
+Other store methods: `update()`, `remove()`, `list(type=..., limit=...)`, `count()`, `connect()` / `disconnect()` / `edges()` / `neighbors()`, bulk `add_many()` / `remove_many()`, and persistence (`save()` / `load()` / `to_dict()` / `from_dict()`). Each, here and in the views
+and presets, has a `_sync` form (`store.add_sync(...)`, `view.recent_sync()`) for code without an
+event loop.
 
 ---
 
@@ -114,6 +116,11 @@ results = await store.search("French capital city", k=5)
 
 `store.has_embeddings` reports whether an embed function is active.
 
+With `type=`, the index is asked for more neighbors until `k` of that type are found, so a few
+rules are not hidden by many facts. A memory embedded by another model has a vector of another
+length, which compares with nothing: `BruteForceIndex` leaves it out of the results and says so
+once in the log. `store.update(node.id, content=node.content)` embeds it anew.
+
 ---
 
 ## Views
@@ -134,6 +141,8 @@ last_hour = await temporal.since(hours=1)              # relative offset (hours/
 window = await temporal.between(start_dt, end_dt)      # absolute datetime range
 node = await temporal.append({"text": "..."}, link_previous=True)  # writes a NEXT edge
 ```
+
+A time without a zone, in a query or in a node, is read as UTC.
 
 ### SimilarityView — vector similarity
 
@@ -192,7 +201,7 @@ ranked = sorted(
 
 ## Presets
 
-A `MemoryPreset` bundles named views over a store and adds a `consolidate()` helper (dedups every node in the store, of any type, by the scalar entries of its `content`). Both factories take a `GraphStore` and return a `MemoryPreset`.
+A `MemoryPreset` bundles named views over a store and adds a `consolidate()` helper, which removes the nodes that repeat another: the same `type` and the same `content`, whole. The first of them stays, and takes the edges of the others. Both factories take a `GraphStore` and return a `MemoryPreset`.
 
 ```python
 from ai_arch_toolkit.toolkit.memory import conversational, cognitive
@@ -209,6 +218,9 @@ events = await brain["episodic"].recent(k=5)
 
 removed = await chat.consolidate()   # drop duplicate nodes; returns count removed
 ```
+
+`preset["semantic"]` is any kind of view to a type checker. `preset.view("semantic",
+SimilarityView)` is a `SimilarityView`, checked when it runs, so its own `find` type-checks.
 
 | Preset | Views |
 |--------|-------|
@@ -233,11 +245,17 @@ flow = react_flow(llm, tools)
 # explore_memory(node_id), forget_memory(node_id)
 ```
 
+`recall` shows the first 500 characters of each memory and says how many it leaves out;
+`explore_memory` shows the memory it is asked for whole. All four declare the capability `memory`,
+and `remember` and `forget_memory` a medium risk. None asks for approval by itself: add a gate
+(see [Tool Governance & Safety](safety.md)) where the model reads text from people it should not take orders from,
+since what it remembers comes back in later conversations.
+
 ---
 
 ## MemoryMiddleware
 
-Auto-injects relevant memories into the system prompt before each LLM call and records the interaction afterward. It is wired with two callables — a `find` (recall) function and a `record` (write) function — typically taken from views.
+Auto-injects the memories relevant to a question into the system prompt and records its answer. It is wired with two callables — a `find` (recall) function and a `record` (write) function — typically taken from views.
 
 ```python
 from ai_arch_toolkit import MemoryMiddleware, SimilarityView, TemporalView
@@ -257,6 +275,14 @@ llm = LLM("claude-sonnet-5", middleware=[mw])
 ```
 
 The recall query is the text of the latest `user` message: string content, or the text parts of a list — plain strings, `cache()` parts and dicts that carry a `text` key — joined by a space. Images and documents are left out, so `user(["What is my cat called?", image(...)])` searches for its question; a message with no text part yields no query, and nothing is injected. A turn with a query or a reply text is recorded as `{"query": ..., "response_summary": ...}`, the summary being the reply's first 200 characters.
+
+Both happen once per question, not once per call. In an agent's tool loop, every turn gets the
+memories found for its question, so the system prompt, and the provider's cache of it, stays the
+same; a turn that calls tools is not recorded, only the answer is.
+
+The memories go into the **system** prompt, a line each, with the line breaks inside them removed.
+With `record` wired to the same store, what a person writes in one conversation is part of the
+system prompt of a later one: keep a store per person, or per group that trusts each other.
 
 > Injection happens in the **async** hooks (`abefore` / `aafter`), which run for every call — `complete()`, `stream()`, `stream_events()`, and their sync wrappers; the sync hooks are no-ops.
 

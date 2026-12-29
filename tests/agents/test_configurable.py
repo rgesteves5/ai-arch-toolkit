@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import copy
+import dataclasses
+import pickle
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -130,6 +133,13 @@ class TestReasoningSpec:
         )
         assert spec.output_schema is not None
         assert spec.output_schema.name == "out"
+
+    def test_output_schema_as_dataclasses_asdict_writes_it(self) -> None:
+        schema = OutputSchema(name="out", schema={"type": "object"})
+
+        spec = ReasoningSpec.from_mapping({"output_schema": dataclasses.asdict(schema)})
+
+        assert spec.output_schema == schema
 
     def test_output_schema_accepts_model_class(self) -> None:
         class StructuredResult:
@@ -397,3 +407,50 @@ class TestEscapeHatch:
         result = await agent.run("Question")
 
         assert result.text == "Echo"
+
+
+def test_from_mapping_takes_null_as_not_set() -> None:
+    nulls = dict.fromkeys(
+        (
+            "strategy",
+            "system",
+            "max_iterations",
+            "knobs",
+            "policy",
+            "timeout",
+            "trace_capture",
+            "llm_kwargs",
+            "output_schema",
+        )
+    )
+
+    assert ReasoningSpec.from_mapping(nulls) == ReasoningSpec()
+
+
+@pytest.mark.parametrize(
+    ("data", "match"),
+    [
+        ({"knobs": 5}, "knobs must be a mapping"),
+        ({"llm_kwargs": ["a"]}, "llm_kwargs must be a mapping"),
+        ({"timeout": "soon"}, "timeout"),
+        ({"max_iterations": "many"}, "max_iterations"),
+        ({"max_iterations": 0}, "max_iterations"),
+        ({"output_schema": {"schema": {"type": "object"}, "strickt": True}}, "strickt"),
+    ],
+)
+def test_from_mapping_names_the_field_it_cannot_use(data: dict[str, Any], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        ReasoningSpec.from_mapping(data)
+
+
+def test_from_mapping_reads_a_number_written_as_text() -> None:
+    assert ReasoningSpec.from_mapping({"timeout": "30"}).timeout == 30.0
+
+
+def test_a_spec_can_be_copied_and_pickled() -> None:
+    spec = ReasoningSpec(strategy="tot", knobs={"n_candidates": 5}, llm_kwargs={"top_k": 1})
+
+    assert copy.deepcopy(spec) == spec
+    assert pickle.loads(pickle.dumps(spec)) == spec
+    with pytest.raises(TypeError):
+        copy.copy(spec).knobs["n_candidates"] = 6  # type: ignore[index]

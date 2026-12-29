@@ -264,3 +264,25 @@ def test_a_file_that_is_not_readable_csv_is_a_validation_error(tmp_path: Path) -
     assert caught.value.error.type == "validation_error"
     assert "not readable CSV" in caught.value.error.message
     assert "row 2" in caught.value.error.message
+
+
+@pytest.mark.parametrize(
+    ("document", "value"),
+    [("null", "null"), ("true", "true"), ('"text"', "text"), ("1.5", "1.5"), ('"é"', "é")],
+)
+def test_a_value_is_written_as_json_writes_it(document: str, value: str) -> None:
+    assert json_extract(f'{{"a": {document}}}', "a") == value
+
+
+def test_the_mark_excel_starts_a_file_with_is_not_in_the_header(tmp_path: Path) -> None:
+    path = tmp_path / "excel.csv"
+    path.write_bytes("\ufeffname,age\nAna,3\n".encode())
+
+    assert "\nname | age\n" in _text(csv_read(str(path)))
+
+
+def test_a_home_of_no_user_is_a_validation_error() -> None:
+    with pytest.raises(ToolFailure) as caught:
+        csv_read("~nobody-of-that-name/x.csv")
+
+    assert caught.value.error.type == "validation_error"

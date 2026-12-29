@@ -5,6 +5,11 @@ from __future__ import annotations
 from ai_arch_toolkit.core._llm import LLM
 from ai_arch_toolkit.core._tools import ToolGroup
 from ai_arch_toolkit.core._tools._approval import ApprovalDecision, ApprovalRequest
+from ai_arch_toolkit.nanope.research_center._sources import (
+    dictionary_entry,
+    wikipedia_article,
+    wikipedia_search,
+)
 from ai_arch_toolkit.nanope.research_center._wiki import (
     wiki_analysis_tools,
     wiki_notes_tools,
@@ -15,14 +20,7 @@ from ai_arch_toolkit.nanope.research_center.reasoning import make_reasoning_tool
 from ai_arch_toolkit.toolkit.agents.flows._generate_review import generate_review_flow
 from ai_arch_toolkit.toolkit.flow._flow import Flow
 from ai_arch_toolkit.toolkit.memory.graph._store import GraphStore
-from ai_arch_toolkit.toolkit.tools._dictionary import define_word
-from ai_arch_toolkit.toolkit.tools._web import http_get, scrape_text
-from ai_arch_toolkit.toolkit.tools._wikipedia import (
-    wikipedia_article,
-    wikipedia_related,
-    wikipedia_search,
-)
-
+from ai_arch_toolkit.toolkit.tools.dangerous import http_get, scrape_text
 
 _WEB_TOOLS = frozenset({"http_get", "scrape_text"})
 
@@ -61,8 +59,7 @@ def researcher_agent(
     gen_tools = ToolGroup(
         wikipedia_search,
         wikipedia_article,
-        wikipedia_related,
-        define_word,
+        dictionary_entry,
         *write_tools.tools,
         *read_tools.tools,
     )
@@ -75,7 +72,8 @@ def researcher_agent(
         review_tools=review_tools,
         gen_system=(
             "You are a research agent. Your job is to thoroughly research the given topic "
-            "using wikipedia and dictionary tools, then store your findings in the wiki.\n\n"
+            "using wikipedia_search, wikipedia_article and dictionary_entry, then store your "
+            "findings in the wiki (the project's knowledge base, not Wikipedia).\n\n"
             "IMPORTANT: Before storing any knowledge, you MUST:\n"
             "1. Call wiki_find_duplicates with the subject to check for existing entries.\n"
             "2. Only create a new entry if the content is genuinely distinct.\n\n"

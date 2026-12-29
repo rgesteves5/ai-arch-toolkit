@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Any, cast
 from unittest.mock import AsyncMock
+
+import pytest
 
 from ai_arch_toolkit.core._response import Response, Usage
 from ai_arch_toolkit.core._state import State
@@ -87,3 +90,59 @@ class TestReflexionInitialState:
         assert init["task"] == "my task"
         assert init["reflections"] == []
         assert init["passed"] is False
+
+
+async def test_no_reflection_is_paid_for_after_the_last_attempt() -> None:
+    llm = AsyncMock()
+    llm.complete = AsyncMock(return_value=_make_response(text="bad answer"))
+    flow = reflexion_flow(llm, ToolGroup(), evaluator=lambda _t, _a: 0.1, max_retries=2)
+    state = State(operational=reflexion_initial_state("task"))
+
+    await flow.run(state)
+
+    assert llm.complete.await_count == 3  # attempt, reflect, attempt
+    assert len(state["reflections"]) == 1
+
+
+class _AsyncJudge:
+    async def __call__(self, task: str, answer: str) -> float:
+        return 0.9
+
+
+async def _judge(task: str, answer: str) -> float:
+    return 0.9
+
+
+@pytest.mark.parametrize("evaluator", [_judge, _AsyncJudge()])
+def test_an_async_evaluator_is_refused_before_anything_is_paid_for(evaluator: Any) -> None:
+    with pytest.raises(ValueError, match="evaluator must be a plain function"):
+        reflexion_flow(AsyncMock(), ToolGroup(), evaluator=evaluator)
+
+
+async def test_an_evaluator_that_returns_a_coroutine_says_so() -> None:
+    llm = AsyncMock()
+    llm.complete = AsyncMock(return_value=_make_response(text="answer"))
+    flow = reflexion_flow(llm, ToolGroup(), evaluator=cast(Any, lambda t, a: _judge(t, a)))
+
+    result = await flow.run(State(operational=reflexion_initial_state("task")))
+
+    assert "evaluator must return a number, got coroutine" in (
+        result.results["evaluate"].error or ""
+    )
+
+
+def test_at_least_one_attempt_is_needed() -> None:
+    with pytest.raises(ValueError, match="max_retries must be at least 1"):
+        reflexion_flow(AsyncMock(), ToolGroup(), evaluator=lambda _t, _a: 1.0, max_retries=0)
+
+
+async def test_a_second_run_on_the_same_state_reflects_too() -> None:
+    llm = AsyncMock()
+    llm.complete = AsyncMock(return_value=_make_response(text="bad answer"))
+    flow = reflexion_flow(llm, ToolGroup(), evaluator=lambda _t, _a: 0.1, max_retries=2)
+    state = State(operational={**reflexion_initial_state("task"), "attempts": 7})
+
+    for calls in (3, 6):
+        await flow.run(state)
+        assert llm.complete.await_count == calls  # attempt, reflect, attempt
+    assert state["attempts"] == 7  # another's key

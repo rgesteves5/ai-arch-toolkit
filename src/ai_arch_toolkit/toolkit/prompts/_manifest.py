@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.resources
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -46,6 +47,7 @@ from ai_arch_toolkit.toolkit.resources import (
     ResourceRef,
     ResourceResolver,
 )
+from ai_arch_toolkit.toolkit.resources._loaders import package_files
 
 if TYPE_CHECKING:
     from ai_arch_toolkit.toolkit.knowledge import KnowledgeRegistry
@@ -127,7 +129,7 @@ def _load_package_prompt(
     if any(part in {"", ".", ".."} for part in resource_path.split("/")):
         raise PromptLoadError("package manifest paths cannot contain '.' or '..' segments")
     try:
-        package_root = importlib.resources.files(package)
+        package_root = package_files(package)
         with importlib.resources.as_file(package_root) as root:
             template = _load_prompt_path(
                 root / resource_path,
@@ -700,19 +702,23 @@ def _infer_manifest_variables(
     from ai_arch_toolkit.toolkit.prompts._template_engines import template_engine
 
     inferred: set[str] = set()
+    in_excerpts: set[str] = set()
     for section in _walk_template_sections(tuple(sections)):
         if section.engine is not None:
             source = section.source
             if isinstance(source, LiteralSource):
                 inferred.update(template_engine(section.engine).variables(source.content))
-            elif isinstance(source, ResourceSource) and source.selector is None:
-                text = source.resource.text
-                if text is not None:
-                    inferred.update(template_engine(section.engine).variables(text))
+            elif isinstance(source, ResourceSource) and not source.selects_by_variable:
+                # An excerpt that cannot be read fails when the prompt renders, with its reason,
+                # and so does one that lacks a variable: it may ask whether it was given.
+                with contextlib.suppress(ResourceError, PromptValidationError):
+                    text = source.resolve({}).content
+                    names = template_engine(section.engine).variables(text)
+                    (inferred if source.selector is None else in_excerpts).update(names)
         if isinstance(section.source, ResourceSource) and isinstance(section.source.selector, str):
             inferred.update(template_engine("string-template").variables(section.source.selector))
-    for name in sorted(inferred - set(variables)):
-        variables[name] = PromptVariable(name=name, required=True)
+    for name in sorted((inferred | in_excerpts) - set(variables)):
+        variables[name] = PromptVariable(name=name, required=name in inferred)
 
 
 def _relative_path(manifest_path: Path, value: str) -> Path:

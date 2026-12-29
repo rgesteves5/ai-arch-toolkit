@@ -4,6 +4,8 @@ Define a tool as a plain dict, detect when the model calls it, execute
 locally, and send the tool_result back for a final answer.
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM, tool_result, user
 
 llm = LLM("claude-haiku-4-5")

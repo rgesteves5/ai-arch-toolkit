@@ -65,9 +65,10 @@ class ApprovalRequest:
 class ApprovalDecision:
     """Decision returned by a human or external approval handler.
 
-    The decision is a single ``status`` — ``"approved"`` or ``"denied"``. There
-    is no ambiguous "neither" state to misinterpret; construct via
-    :meth:`approve` / :meth:`deny`.
+    The decision is a single ``status`` — ``"approved"`` or ``"denied"``;
+    construct via :meth:`approve` / :meth:`deny`. Any other status (one read
+    from a form or a queue, say ``"rejected"``) is a denial: only
+    ``"approved"`` runs the tool.
     """
 
     status: ApprovalStatus
@@ -83,8 +84,8 @@ class ApprovalDecision:
 
     @property
     def denied(self) -> bool:
-        """True when the decision denies execution."""
-        return self.status == "denied"
+        """True when the decision denies execution: any status but ``"approved"``."""
+        return not self.approved
 
     @classmethod
     def approve(
@@ -269,8 +270,8 @@ async def resolve_approval(
         return ApprovalDecision.deny(reason="No approval handler configured")
     decision = handler(request)
     if inspect.isawaitable(decision):
-        return await decision
-    return decision
+        decision = await decision
+    return _decided(request, decision)
 
 
 def resolve_approval_sync(
@@ -285,7 +286,23 @@ def resolve_approval_sync(
         if inspect.iscoroutine(decision):
             decision.close()
         return ApprovalDecision.deny(reason="Synchronous execution cannot await approval handler")
-    return decision
+    return _decided(request, decision)
+
+
+def _decided(request: ApprovalRequest, answer: object) -> ApprovalDecision:
+    """The handler's answer, or a denial when it is not a decision, ``True`` included. That, and a
+    status that is neither ``"approved"`` nor ``"denied"``, is logged: the app has a mistake."""
+    if not isinstance(answer, ApprovalDecision):
+        reason = f"The approval handler returned {type(answer).__name__}, not an ApprovalDecision"
+        logger.warning("tool %r denied: %s", request.tool_name, reason)
+        return ApprovalDecision.deny(reason=reason)
+    if answer.status not in ("approved", "denied"):
+        logger.warning(
+            "tool %r denied: the approval handler's status is %r, not 'approved'",
+            request.tool_name,
+            answer.status,
+        )
+    return answer
 
 
 def _arguments_preview(tool_call: ToolCall) -> str:

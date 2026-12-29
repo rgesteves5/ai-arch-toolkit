@@ -455,6 +455,12 @@ class TestProfiles:
         value: Any = ["END"] if parameter == "stop" else 0.5
         assert parameter in await _refusal(model, **{parameter: value})
 
+    async def test_a_reasoning_fallback_ignores_the_stop_of_another_provider(self):
+        """A Claude call falls back here with the name Claude has for it."""
+        with pytest.warns(UserWarning, match="stop_sequences"):
+            wire = await _wire("grok-4", stop_sequences=["END"])
+        assert list(wire.stop) == []
+
     @pytest.mark.parametrize("model", PLAIN)
     async def test_models_that_do_not_reason_take_stop_and_penalties(self, model: str):
         wire = await _wire(model, stop=["END"], presence_penalty=0.5, frequency_penalty=0.5)

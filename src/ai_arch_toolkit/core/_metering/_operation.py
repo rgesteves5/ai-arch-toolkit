@@ -39,6 +39,10 @@ class OperationRequest:
     declared_image_tokens: int | None = None  # the most image output tokens one of them costs
     content_size_hint: int | None = None
     non_text_parts: int = 0
+    # The most input tokens the content takes, read from it (``core._input_bound``); None when it
+    # was not measured.
+    input_token_bound: int | None = None
+    long_cache_writes: bool = False  # a part asks for the one-hour cache, written at a dearer rate
     has_server_tools: bool = False
     metadata: Mapping[str, str | int | float | bool] = field(default_factory=dict)
 
@@ -70,33 +74,19 @@ class MeterOperation:
     Lifecycle: :meth:`mark_started` commits the call count, then :meth:`settle`
     records actuals on success (:meth:`settle_unmeasured` when the cost was not reported) or
     :meth:`fail` keeps the count on error.
-    :meth:`abort` fully releases an operation that never started. The only local
-    state is the :attr:`abandoned` latch (a stream that quit before draining).
+    :meth:`abort` fully releases an operation that never started.
     """
 
-    __slots__ = ("_abandoned", "_op_id", "_store")
+    __slots__ = ("_op_id", "_store")
 
     def __init__(self, store: MeterStore, op_id: str) -> None:
         self._store = store
         self._op_id = op_id
-        self._abandoned = False
 
     @property
     def op_id(self) -> str:
         """This operation's unique id within the run."""
         return self._op_id
-
-    @property
-    def abandoned(self) -> bool:
-        """True once :meth:`mark_abandoned` ran — the stream quit before it fully drained."""
-        return self._abandoned
-
-    def mark_abandoned(self) -> None:
-        """Latch that a stream was abandoned before full drain, so its settling finalizer skips
-        :meth:`settle`. The consumer's early exit :meth:`fail`\\ s the op (unknown cost — a partial
-        stream's usage is unreliable); without this latch the finalizer would then replay a settle
-        over the failed op and the store would log a spurious ``keeping the first outcome``."""
-        self._abandoned = True
 
     def mark_started(self) -> None:
         """Commit the call count — the operation reached the provider/tool."""
@@ -128,3 +118,7 @@ class MeterOperation:
     def abort(self) -> None:
         """A never-started operation is fully released (no count)."""
         self._store.abort(self._op_id)
+
+    def drop(self) -> None:
+        """:meth:`abort` from the finalizer of an object nobody kept, which takes no lock."""
+        self._store.drop(self._op_id)

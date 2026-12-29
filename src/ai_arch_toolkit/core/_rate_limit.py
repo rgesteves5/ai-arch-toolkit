@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 
 from ai_arch_toolkit.core._middleware import Request
 from ai_arch_toolkit.core._response import Response
+
+# One limiter serves calls on any loop. The lock is the module's, so that a limiter can be copied.
+_COUNTING = threading.Lock()
 
 
 class RateLimitMiddleware:
@@ -20,7 +24,7 @@ class RateLimitMiddleware:
 
     Args:
         requests_per_minute: Maximum sustained rate.
-        burst: Maximum burst size (defaults to ``int(requests_per_minute)``).
+        burst: Maximum burst size (defaults to ``int(requests_per_minute)``, at least 1).
     """
 
     def __init__(self, requests_per_minute: float, burst: int | None = None) -> None:
@@ -30,10 +34,9 @@ class RateLimitMiddleware:
             raise ValueError(f"burst must be positive, got {burst}")
 
         self._rate = requests_per_minute / 60.0  # tokens/sec
-        self._burst = burst or int(requests_per_minute)
+        self._burst = burst or max(1, int(requests_per_minute))
         self._tokens = float(self._burst)
         self._last_refill = time.monotonic()
-        self._lock = asyncio.Lock()
 
     def _refill(self) -> None:
         now = time.monotonic()
@@ -47,13 +50,17 @@ class RateLimitMiddleware:
         return response
 
     async def abefore(self, request: Request) -> Request:
-        async with self._lock:
+        with _COUNTING:
             self._refill()
-            while self._tokens < 1.0:
-                wait = (1.0 - self._tokens) / self._rate
+            self._tokens -= 1.0  # below zero: the calls already waiting for theirs
+            wait = -self._tokens / self._rate
+        if wait > 0:
+            try:
                 await asyncio.sleep(wait)
-                self._refill()
-            self._tokens -= 1.0
+            except asyncio.CancelledError:
+                with _COUNTING:
+                    self._tokens += 1.0
+                raise
         return request
 
     async def aafter(self, request: Request, response: Response) -> Response:

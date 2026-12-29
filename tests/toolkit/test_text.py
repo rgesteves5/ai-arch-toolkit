@@ -271,3 +271,17 @@ def test_a_pattern_the_engine_cannot_compile_is_a_validation_error(pattern):
         regex_search("aaa", pattern)
 
     assert caught.value.error.type == "validation_error"
+
+
+class TestBase64Decode:
+    @pytest.mark.parametrize(
+        "encoded",
+        ["PDw_Pz8-Pg==", "PDw/Pz8+Pg==", "PDw_Pz8-Pg", "PDw/\nPz8+\nPg==\n"],
+    )
+    def test_reads_both_alphabets_line_breaks_and_a_missing_padding(self, encoded: str) -> None:
+        assert base64_decode(encoded) == "<<???>>"
+
+    @pytest.mark.parametrize("encoded", ["aGVs*bG8=", "aGVsb", "not base64!", "aGV=sbG8"])
+    def test_what_is_not_base64_is_refused(self, encoded: str) -> None:
+        with pytest.raises(ToolFailure, match="not valid base64"):
+            base64_decode(encoded)

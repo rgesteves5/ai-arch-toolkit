@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -1427,3 +1428,99 @@ def test_gpt_6_rosalind_is_at_its_promotional_price() -> None:
     assert (now.input, now.output, now.cache_write, now.cache_read) == (10.0, 50.0, 12.50, 1.0)
     assert (now.long_context_input, now.long_context_output) == (20.0, 75.0)
     assert (after.input, after.output) == (15.0, 75.0)
+
+
+class TestNothingIsPricedAtZeroByMistake:
+    def test_cached_tokens_with_no_rate_are_plain_input(self) -> None:
+        reg = PricingRegistry()
+        reg.register("m", ModelPricing(input=15.0, output=120.0))
+        assert reg.estimate_cost("m", cache_read_tokens=1_000_000) == pytest.approx(15.0)
+        assert reg.estimate_cost("m", cache_write_tokens=1_000_000) == pytest.approx(15.0)
+
+    def test_a_cache_kept_for_an_hour_costs_twice_the_input(self) -> None:
+        reg = PricingRegistry()
+        reg.register("m", ModelPricing(input=2.0, output=10.0, cache_write=2.5, batch_input=1.0))
+        written = {"cache_write_tokens": 1_000_000, "cache_write_1h_tokens": 400_000}
+        assert reg.estimate_cost("m", **written) == pytest.approx(0.6 * 2.5 + 0.4 * 4.0)
+        # The multiplier applies to the batch input price; the five-minute rate falls back.
+        assert reg.estimate_cost("m", **written, is_batch=True) == pytest.approx(
+            0.6 * 2.5 + 0.4 * 2.0
+        )
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            "[m]\ninput = 1.0\noutptu = 2.0\n",
+            "[m]\ninput = 1.0\nuntil = 2026-01-01\nthen = { inptu = 2.0 }\n",
+            "[tools.m]\nper_unit = 0.01\nper_uint = 0.02\n",
+        ],
+    )
+    def test_a_misspelt_rate_is_refused_and_the_table_is_left_as_it_was(
+        self, entry: str, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "prices.toml"
+        path.write_text("[good]\ninput = 1.0\n" + entry)
+        reg = PricingRegistry()
+        with pytest.raises(ValueError, match=r"m(\.then)?: unknown key\(s\)"):
+            reg.load(path)
+        assert not reg.has("good")
+
+
+class TestPricesReadWhileTheyChange:
+    """A thread that prices a call meets the table before a change or after it, never half."""
+
+    def test_a_price_never_disappears(self, tmp_path: Path) -> None:
+        registry = PricingRegistry()
+        table = tmp_path / "prices.toml"
+        table.write_text('[mine]\ninput = 1.0\n["llama"]\ninput = 0.0\nmatch = "prefix"\n')
+        stop, problems = threading.Event(), []
+
+        def read() -> None:
+            while not stop.is_set():
+                try:
+                    if registry.get("claude-opus-5") is None:
+                        problems.append("no price for a model that always has one")
+                    registry.get("llama-3")
+                    registry.list_models()
+                    registry.list_tools()
+                except Exception as exc:
+                    problems.append(repr(exc))
+
+        readers = [threading.Thread(target=read) for _ in range(4)]
+        for reader in readers:
+            reader.start()
+        for turn in range(40):
+            registry.register(f"model-{turn}", ModelPricing(input=1.0))
+            registry.register(f"family-{turn}", ModelPricing(), match="prefix")
+            registry.unregister(f"model-{turn - 1}")
+            if turn % 10 == 0:
+                registry.load(table)
+                registry.reset()
+        stop.set()
+        for reader in readers:
+            reader.join()
+
+        assert problems == []
+
+    def test_a_price_read_before_a_change_is_not_kept_after_it(self) -> None:
+        registry = PricingRegistry()
+        assert registry.get("mine") is None
+        registry.register("mine", ModelPricing(input=1.0))
+        assert registry.has("mine")
+        registry.unregister("mine")
+        assert registry.get("mine") is None
+
+    def test_no_change_of_two_threads_is_lost(self) -> None:
+        registry = PricingRegistry()
+
+        def write(name: str) -> None:
+            for turn in range(100):
+                registry.register(f"{name}-{turn}", ModelPricing(input=1.0))
+
+        writers = [threading.Thread(target=write, args=(name,)) for name in "abcd"]
+        for writer in writers:
+            writer.start()
+        for writer in writers:
+            writer.join()
+
+        assert all(registry.has(f"{name}-{turn}") for name in "abcd" for turn in range(100))

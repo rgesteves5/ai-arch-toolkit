@@ -74,8 +74,8 @@ Package manifests can be loaded without copying them to the current working dire
 template = load_prompt("package://my_prompts/manifests/story.prompt.yaml")
 ```
 
-The part after the package name, without its leading slashes, is a path under the package root that
-`importlib.resources.files()` returns; empty, `.`, and `..` segments in it are rejected. A package
+The package is found without being imported. The part after its name, without its leading slashes,
+is a path under the package root; empty, `.`, and `..` segments in it are rejected. A package
 in a regular directory is read in place. Any other package, such as a zipped one, is copied to a
 temporary directory that is removed once the manifest has loaded; every included manifest and file
 source is read during the load. From there the manifest loads like a file path: relative includes

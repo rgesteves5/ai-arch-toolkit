@@ -248,6 +248,9 @@ def text_stats(text: str) -> str:
     )
 
 
+_URL_ALPHABET = str.maketrans("-_", "+/")
+
+
 @tool(capability="compute")
 def base64_encode(text: str) -> str:
     """Encode text to base64.
@@ -263,13 +266,15 @@ def base64_decode(encoded: str) -> str:
     """Decode a base64 string to text.
 
     Args:
-        encoded: The base64-encoded string to decode.
+        encoded: The base64-encoded string to decode, in the standard alphabet or the one for
+            URLs (``-`` and ``_``); its final ``=`` may be missing, and line breaks are ignored.
 
     Raises:
         ToolFailure: validation_error when ``encoded`` is not base64.
     """
     try:
-        decoded = base64.b64decode(encoded)
+        plain = "".join(encoded.split()).translate(_URL_ALPHABET).rstrip("=")
+        decoded = base64.b64decode(plain + "=" * (-len(plain) % 4), validate=True)
     except ValueError as e:  # binascii.Error, or a non-ASCII character
         raise ToolFailure("validation_error", f"not valid base64: {e}.") from e
     return decoded.decode("utf-8", errors="replace")

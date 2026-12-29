@@ -22,10 +22,10 @@ async def test_the_loop_answers_with_its_last_response() -> None:
         _llm(response), ToolGroup(), "capital?", system="", max_iterations=2, llm_kwargs=None
     )
 
-    assert run == ReactRun(answer="Paris", response=response, failed=False)
+    assert run == ReactRun(answer="Paris", response=response, error=None)
 
 
-async def test_a_step_that_ended_in_error_marks_the_run_failed() -> None:
+async def test_a_step_that_ended_in_error_ends_the_run_with_it() -> None:
     run = await run_react(
         _llm(RuntimeError("down")),
         ToolGroup(),
@@ -35,7 +35,8 @@ async def test_a_step_that_ended_in_error_marks_the_run_failed() -> None:
         llm_kwargs=None,
     )
 
-    assert run == ReactRun(answer="", response=None, failed=True)
+    assert run == ReactRun(answer="", response=None, error="down")
+    assert run.outcome == "Error: down"
 
 
 async def test_the_system_prompt_and_llm_kwargs_reach_the_model() -> None:

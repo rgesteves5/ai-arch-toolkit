@@ -128,6 +128,7 @@ async def main() -> None:
     node = await store.get("f1")  # bumps access count
     node = await store.get("f1")  # bumps again
     node = await store.get("f1")  # and again
+    assert node is not None and node.last_accessed is not None
     print(f"  f1 accessed {node.access_count}x, last at {node.last_accessed:%H:%M:%S}")
 
     most = await props.most_accessed(k=2)

@@ -7,6 +7,8 @@ cycle until the model produces a final answer or a stop condition fires.
 Uses real toolkit tools: get_weather (Open-Meteo) and geocode (free API).
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM, State, ToolGroup
 from ai_arch_toolkit.toolkit.agents import react_flow, react_initial_state
 from ai_arch_toolkit.toolkit.tools import geocode, get_weather

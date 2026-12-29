@@ -20,6 +20,7 @@ import urllib.error
 import urllib.request
 import urllib.response
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -1340,3 +1341,64 @@ class TestWholeReply:
 
         with pytest.raises(HttpError, match="could not parse API response"):
             API.get_json_reply("x", parse=lambda reply: len(reply.headers["missing"]))
+
+
+class TestLimits:
+    @pytest.mark.parametrize("asked", ["inf", "1e12", "Fri, 31 Dec 9999 23:59:59 GMT"])
+    def test_a_host_never_rests_for_more_than_an_hour(self, web: _Transport, asked: str) -> None:
+        web.add("https://api.example.org/v1/x", b"", status=429, **{"Retry-After": asked})
+
+        with pytest.raises(HttpError) as caught:
+            API.get_json("x", parse=dict)
+
+        assert caught.value.retry_after_s == 3600
+
+    def test_a_retry_after_that_is_no_number_is_none(self) -> None:
+        assert _http._retry_after_value("nan") is None
+
+    def test_a_request_far_down_the_queue_is_refused_and_takes_no_turn(self) -> None:
+        slept: list[float] = []
+        throttle = _http._Throttle(sleep=slept.append, clock=lambda: 0.0)
+        for _ in range(10):
+            throttle.wait("nvd", 10.0)
+
+        with pytest.raises(HttpError, match="try again in 100 s") as caught:
+            throttle.wait("nvd", 10.0)
+
+        assert caught.value.error.type == "rate_limited" and caught.value.error.retryable
+        assert slept[-1] == 90.0
+        assert throttle._free_at["nvd", 10.0] == 100.0
+
+    def test_the_body_of_an_error_is_read_within_the_deadline(self, web: _Transport) -> None:
+        web.add("https://api.example.org/v1/x", _SlowBody(), status=500)
+        api = replace(API, timeout_s=0.05)
+        started = time.monotonic()
+
+        with pytest.raises(HttpError, match="500"):
+            api.get_json("x", parse=dict)
+
+        assert time.monotonic() - started < 2
+
+
+class TestAddressesOutsideAscii:
+    @pytest.mark.parametrize(
+        ("url", "sent"),
+        [
+            (
+                "https://pt.example.org/wiki/São_Paulo",
+                "https://pt.example.org/wiki/S%C3%A3o_Paulo",
+            ),
+            ("https://example.org/a%20b?q=é#ç", "https://example.org/a%20b?q=%C3%A9"),
+            ("https://bücher.example/x", "https://xn--bcher-kva.example/x"),
+        ],
+    )
+    def test_they_go_percent_encoded(self, web: _Transport, url: str, sent: str) -> None:
+        web.add(sent, "hello")
+
+        assert fetch_page(url, max_bytes=100).text == "hello"
+
+    def test_one_with_no_wire_form_is_a_validation_error(self) -> None:
+        with pytest.raises(HttpError) as caught:
+            fetch_page("https://example.org/\ud800", max_bytes=100)
+
+        assert caught.value.error.type == "validation_error"

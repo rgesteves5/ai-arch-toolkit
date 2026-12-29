@@ -6,6 +6,7 @@ import math
 from collections.abc import Sequence
 from typing import Any
 
+from ai_arch_toolkit.core._extras import install_command
 from ai_arch_toolkit.core._model_id import family
 
 # Correction factors by model family: tiktoken underestimates non-OpenAI models.
@@ -44,10 +45,7 @@ def _get_encoding(model: str) -> Any:
     try:
         import tiktoken
     except ImportError as e:
-        msg = (
-            "Local token counting requires tiktoken. "
-            "Install with: pip install ai-arch-toolkit[tokens]"
-        )
+        msg = f"Local token counting requires tiktoken. Install with: {install_command('tokens')}"
         raise ImportError(msg) from e
 
     return tiktoken.get_encoding(family(model, _ENCODINGS) or "cl100k_base")

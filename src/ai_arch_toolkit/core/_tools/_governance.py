@@ -8,7 +8,7 @@ atomically at the commit step of the pipeline (see ``_executor``).
 
 from __future__ import annotations
 
-import asyncio
+import threading
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
@@ -42,29 +42,34 @@ def default_redactor() -> Redactor:
     return Redactor(RedactionPolicy(trace_mode="redacted"))
 
 
+# One for every budget, held for the time of a comparison: a lock in each would keep a group from
+# being copied, and an event loop's does not hold between loops or threads.
+_COUNTING = threading.Lock()
+
+
 @dataclass(slots=True)
 class RunState:
-    """Per-run execution state.
+    """Per-run execution state: the call-count budget's counter.
 
-    Owns the call-count budget counter and the lock guarding it. A ``ToolGroup``
-    creates one ``RunState`` per instance; reuse across runs requires
-    :meth:`reset`. The lock is created lazily so a ``RunState`` can be built
-    outside a running event loop.
+    A ``ToolGroup`` creates one ``RunState`` per instance; reuse across runs
+    requires :meth:`reset`.
     """
 
     executed: int = 0
-    _lock: asyncio.Lock | None = None
 
     def reset(self) -> None:
         """Reset the call-count budget for a fresh run."""
-        self.executed = 0
+        with _COUNTING:
+            self.executed = 0
 
-    @property
-    def lock(self) -> asyncio.Lock:
-        """Return the budget lock, creating it on first use."""
-        if self._lock is None:
-            self._lock = asyncio.Lock()
-        return self._lock
+    def take(self, max_calls: int) -> bool:
+        """Count one call against ``max_calls``; ``False``, counting nothing, once it is reached.
+        Sync and async calls, from any thread or event loop, count on the same budget."""
+        with _COUNTING:
+            if self.executed >= max_calls:
+                return False
+            self.executed += 1
+            return True
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

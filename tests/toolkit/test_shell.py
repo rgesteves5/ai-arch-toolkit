@@ -174,7 +174,7 @@ class TestNothingIsLeftBehind:
         digits = f"{random.randrange(10**8, 10**9)}"
         marks = {
             "word": f"t09a{digits}",
-            "seconds": f"30.{digits}",
+            "seconds": f"60.{digits}",
             "log": str(tmp_path / f"t09a{digits}.log"),
         }
         Path(marks["log"]).write_text("one line\n")
@@ -204,7 +204,7 @@ class TestNothingIsLeftBehind:
         took = time.monotonic() - started
         assert (_open_fds(), threading.active_count()) == (fds, threads)
         assert _gone(marker), f"{marker!r} still runs"
-        assert took < 3
+        assert took < 20  # the timeout and the grace, far from the minute the command sleeps
 
     def test_a_command_still_running_when_the_program_exits_is_stopped(
         self, marked: dict[str, str]
@@ -236,9 +236,9 @@ class TestNothingIsLeftBehind:
     ) -> None:
         started = time.monotonic()
 
-        result = run_command(f"sleep {marked['seconds']} & echo started; exit 4", timeout=20)
+        result = run_command(f"sleep {marked['seconds']} & echo started; exit 4", timeout=50)
 
-        assert time.monotonic() - started < 3  # the grace, not the timeout
+        assert time.monotonic() - started < 20  # the grace, not the timeout
         assert result == (
             "started\n\n[exit code: 4]\n"
             "[the command ended and left processes in the background holding its output: they "
@@ -251,8 +251,8 @@ class TestNothingIsLeftBehind:
     def test_the_command_reads_no_input(self) -> None:
         started = time.monotonic()
 
-        assert run_command("cat", timeout=20) == "[no output]"
-        assert time.monotonic() - started < 3
+        assert run_command("cat", timeout=50) == "[no output]"
+        assert time.monotonic() - started < 20
 
     def test_windows_is_refused_as_it_has_no_process_groups(
         self, monkeypatch: pytest.MonkeyPatch

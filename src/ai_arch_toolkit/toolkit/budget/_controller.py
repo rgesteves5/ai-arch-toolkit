@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ai_arch_toolkit.core._metering._admission import (
     AdmissionDecision,
@@ -12,6 +12,7 @@ from ai_arch_toolkit.core._metering._admission import (
     unheld,
 )
 from ai_arch_toolkit.core._metering._operation import OperationRequest
+from ai_arch_toolkit.core._metering._scope import Pricer
 from ai_arch_toolkit.toolkit.budget._estimator import Estimator, HeuristicEstimator
 from ai_arch_toolkit.toolkit.budget._exceptions import BudgetExceeded
 from ai_arch_toolkit.toolkit.budget._policy import BudgetPolicy
@@ -30,6 +31,15 @@ class BudgetController:
     def wants_request_size(self) -> bool:
         """Only strict admission needs the size; soft failures size lazily."""
         return self.policy.reserve == "strict"
+
+    def priced_by(self, pricer: Pricer) -> BudgetController:
+        """This budget in a run with its own ``pricer``: the default estimator holds at the prices
+        the run settles at. An estimator given with prices of its own keeps them."""
+        estimator = self.estimator
+        # The class itself: a subclass has an estimate of its own.
+        if type(estimator) is HeuristicEstimator and estimator.pricer is None:
+            return replace(self, estimator=HeuristicEstimator(pricer=pricer))
+        return self
 
     def admit(self, snapshot: MeterSnapshot, request: OperationRequest) -> AdmissionDecision:
         reservation = Reservation()

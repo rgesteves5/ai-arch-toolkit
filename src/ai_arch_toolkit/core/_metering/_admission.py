@@ -11,6 +11,7 @@ from ai_arch_toolkit.core._metering._money import Money
 
 if TYPE_CHECKING:
     from ai_arch_toolkit.core._metering._operation import OperationRequest
+    from ai_arch_toolkit.core._metering._scope import Pricer
 
 __all__ = [
     "AdmissionController",
@@ -215,6 +216,13 @@ class RequestSizing(Protocol):
     """An optional controller capability: whether admission needs sized request facts."""
 
     def wants_request_size(self) -> bool: ...
+
+
+@runtime_checkable
+class RunPriced(Protocol):
+    """An optional controller capability: to hold operations at the prices the run settles at."""
+
+    def priced_by(self, pricer: Pricer) -> AdmissionController: ...
 
 
 def unheld(request: OperationRequest, by: str) -> str:

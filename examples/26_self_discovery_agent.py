@@ -6,6 +6,8 @@ creates a reasoning plan, then solves using that plan with tool access.
 Four phases: Select → Adapt → Operationalize → Solve.
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM, State, ToolGroup, tool
 from ai_arch_toolkit.toolkit.agents import self_discovery_flow, self_discovery_initial_state
 

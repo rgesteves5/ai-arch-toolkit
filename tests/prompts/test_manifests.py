@@ -458,3 +458,72 @@ def test_manifest_uses_custom_serializer_registered_on_resolver(tmp_path: Path) 
     resolver = ResourceResolver()
     resolver.register_serializer("upper", UpperSerializer())
     assert load_prompt(path, resolver=resolver).render().text == "ADA"
+
+
+def _manifest_with_files(root: Path, note: str = "NOTE") -> Path:
+    root.mkdir()
+    write(root / "note.md", note)
+    write(root / "guide.md", "# Rules\nWrite to ${reader}.\n# Other\nIgnore ${nobody}.\n")
+    return write(
+        root / "main.prompt.json",
+        json.dumps(
+            {
+                "version": 1,
+                "sections": [
+                    {"name": "note", "source": "note.md"},
+                    {
+                        "name": "rules",
+                        "template": {
+                            "path": "guide.md",
+                            "select": {"type": "heading", "heading": "Rules"},
+                        },
+                    },
+                ],
+            }
+        ),
+    )
+
+
+def test_a_definition_has_one_fingerprint_wherever_it_is_kept(tmp_path: Path) -> None:
+    first = load_prompt(_manifest_with_files(tmp_path / "here"))
+    second = load_prompt(_manifest_with_files(tmp_path / "there"))
+    changed = load_prompt(_manifest_with_files(tmp_path / "changed", note="ANOTHER"))
+
+    assert first.fingerprint == second.fingerprint != changed.fingerprint
+    assert first.metadata["manifest"] != second.metadata["manifest"]
+
+
+def test_the_variables_of_an_excerpt_are_found(tmp_path: Path) -> None:
+    template = load_prompt(_manifest_with_files(tmp_path / "prompts"))
+
+    assert [variable.name for variable in template.variables] == ["reader"]
+    assert template.render(reader="children").text == "NOTE\n\nWrite to children."
+
+
+def test_a_package_manifest_is_loaded_without_importing_its_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = tmp_path / "loud_prompts"
+    _manifest_with_files(package)
+    write(package / "__init__.py", "raise RuntimeError('imported')")
+    monkeypatch.syspath_prepend(tmp_path)
+    importlib.invalidate_caches()
+
+    template = load_prompt("package://loud_prompts/main.prompt.json")
+
+    assert template.render(reader="you").text.endswith("Write to you.")
+
+
+def test_an_excerpt_may_ask_whether_a_variable_was_given(tmp_path: Path) -> None:
+    guarded = "{% if persona is defined %} You are {{ persona }}.{% endif %}"
+    write(tmp_path / "rules.md", f"# Tone\nBe kind.{guarded}\n# End\n")
+    path = write(
+        tmp_path / "p.prompt.yaml",
+        "version: 1\nname: m\nsections:\n  - name: s\n    template:\n      path: rules.md\n"
+        "      engine: jinja2\n      select: {type: heading, heading: Tone}\n",
+    )
+
+    prompt = load_prompt(path)
+
+    assert prompt.render().text.strip() == "Be kind."
+    assert prompt.render(persona="Ada").text.strip() == "Be kind. You are Ada."

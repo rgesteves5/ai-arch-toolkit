@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from ai_arch_toolkit.core._exceptions import APIError, RateLimitError
 from ai_arch_toolkit.core._moderation import ModerationResult
 from ai_arch_toolkit.core._providers import OWN_BASE_URLS
-from ai_arch_toolkit.core._providers._base import LoopAwareClientCache
+from ai_arch_toolkit.core._providers._base import LoopAwareClientCache, refused_or_unread
 from ai_arch_toolkit.core._providers._imports import require_sdk
+from ai_arch_toolkit.core._providers._openai_errors import map_error
 from ai_arch_toolkit.core._sync import _run_sync
 
 with require_sdk("openai"):
@@ -44,13 +44,15 @@ class OpenAIModerator(LoopAwareClientCache):
         self._model = model
 
     async def moderate(self, text: str) -> ModerationResult:
-        """Check text against OpenAI's moderation endpoint."""
+        """Check text against OpenAI's moderation endpoint.
+
+        Raises:
+            ProviderError: The endpoint refused the call or could not be reached.
+        """
         try:
             response = await self._client.moderations.create(model=self._model, input=text)
-        except openai.RateLimitError as exc:
-            raise RateLimitError(429, str(exc)) from exc
-        except openai.APIStatusError as exc:
-            raise APIError(exc.status_code, str(exc)) from exc
+        except Exception as exc:
+            raise map_error(exc) or refused_or_unread(exc, sent=True) from exc
 
         result = response.results[0]
         cats_dict: dict[str, bool] = result.categories.model_dump()

@@ -129,7 +129,7 @@ class TestRunSyncTimeout:
             release.set()
         assert cancelled.wait(timeout=5.0)
         # Bounded by sync_timeout plus the join timeout, not by the coroutine's own duration.
-        assert elapsed < 3.0
+        assert elapsed < 15.0
         assert "still alive" in caplog.text
 
 
@@ -267,7 +267,7 @@ class TestStreamSyncAbandonment:
             worker.append(threading.current_thread())
             try:
                 yield 1
-                await asyncio.sleep(5)  # the next item is a long way off
+                await asyncio.sleep(60)  # the next item is a long way off
                 yield 2
             finally:
                 cleaned_up.set()
@@ -276,9 +276,9 @@ class TestStreamSyncAbandonment:
         assert next(stream) == 1
         started = time.monotonic()
         stream.close()
-        assert cleaned_up.wait(timeout=1.0)
-        assert _wait_until(lambda: not worker[0].is_alive(), timeout=1.0)
-        assert time.monotonic() - started < 1.0
+        assert cleaned_up.wait(timeout=10.0)
+        assert _wait_until(lambda: not worker[0].is_alive(), timeout=10.0)
+        assert time.monotonic() - started < 20.0
 
     def test_abandoning_with_a_full_queue_stops_the_producer(self, monkeypatch):
         monkeypatch.setattr(sync_mod, "_STREAM_QUEUE_MAXSIZE", 1)

@@ -5,9 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from ai_arch_toolkit.core import tool
+from ai_arch_toolkit.core._extras import install_command
 
 _DEFAULT_YAML = Path(__file__).parent / "thinking_systems.yaml"
 
@@ -17,7 +16,15 @@ def load_reasoning_systems(path: str | Path | None = None) -> dict[str, dict[str
 
     Args:
         path: Path to YAML file. Defaults to thinking_systems.yaml in this package.
+
+    Raises:
+        ImportError: PyYAML is not installed.
     """
+    try:
+        import yaml
+    except ImportError:
+        msg = f"PyYAML is required for the reasoning strategies. {install_command('yaml')}"
+        raise ImportError(msg) from None
     if path is None:
         path = _DEFAULT_YAML
     with open(path) as f:

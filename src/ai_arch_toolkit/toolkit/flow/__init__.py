@@ -6,6 +6,7 @@ from ai_arch_toolkit.toolkit.flow._executor import (
     FlowExecution,
     SyncFlowExecution,
     execute_flow,
+    execute_flow_sync,
     iter_flow,
 )
 from ai_arch_toolkit.toolkit.flow._flow import (
@@ -28,5 +29,6 @@ __all__ = [
     "SyncFlowExecution",
     "apply_scope",
     "execute_flow",
+    "execute_flow_sync",
     "iter_flow",
 ]

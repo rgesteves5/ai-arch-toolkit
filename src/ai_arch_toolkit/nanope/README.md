@@ -88,11 +88,22 @@ Owner (brief) → Manager → [Researcher → Linker → Reviewer → Writer →
 
 | Agent | Model | Role | Tools |
 |---|---|---|---|
-| Researcher | grok-4-1-fast-reasoning | Gather knowledge from wikipedia/dictionary | wikipedia, dictionary, wiki write+read |
+| Researcher | grok-4-1-fast-reasoning | Gather knowledge from Wikipedia and Wiktionary | `wikipedia_search`, `wikipedia_article`, `dictionary_entry`, wiki write+read |
 | Linker | grok-4-1-fast-reasoning | Discover and create connections between nodes | wiki read+write |
 | Reviewer | grok-4-1-fast-reasoning | Audit graph quality, orphans, duplicates, and coverage | wiki read+analysis |
 | Manager | grok-4-1-fast-reasoning | Translate owner's brief into plans for each agent and reassess after each cycle | wiki read, web, reasoning strategies, optional notes |
-| Writer | gemini-3-flash | Synthesize wiki into a structured report | wiki read, reasoning strategies |
+| Writer | gemini-3-flash-preview | Synthesize wiki into a structured report | wiki read, reasoning strategies |
+
+"Wiki" is the project's own knowledge base. The toolkit's Wikipedia tools have the same names as
+its tools (`wiki_search`, `wiki_read`), so `_sources.py` wraps them under names of their own.
+
+### Setup
+
+```bash
+uv sync --extra app --extra xai --extra gemini
+```
+
+The agents read `XAI_API_KEY` and `GEMINI_API_KEY` from the environment.
 
 ### Running
 
@@ -135,4 +146,6 @@ result = run_pipeline_sync(
 
 ### Budget Control
 
-The pipeline checks remaining budget between each agent phase. Set `budget` (USD) and `max_cycles` to control cost and depth. The Manager agent can also decide to stop early if coverage is sufficient.
+The pipeline checks remaining budget between each agent phase. Set `budget` (USD) and `max_cycles`
+to control cost and depth. The Manager stops the pipeline after a cycle when it decides `DONE`. An
+agent whose run fails is named in `result.errors`, and the pipeline goes on without it.

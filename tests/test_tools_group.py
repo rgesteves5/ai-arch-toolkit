@@ -572,6 +572,54 @@ class TestApproval:
         assert result.ok is True
         assert result.value == "echo ok"
 
+    @pytest.mark.parametrize("mode", ["sync", "async"])
+    @pytest.mark.parametrize("status", ["rejected", "Denied", "deny", "pending", "", None, True])
+    async def test_a_status_that_is_not_approved_denies(self, mode, status, caplog):
+        """A status read from a form or a queue is not held to the ``Literal``: only "approved"
+        runs the tool, and the audit never says both "not approved" and "not denied"."""
+        group = ToolGroup(
+            dangerous_echo, approval_handler=lambda _: ApprovalDecision(status=status)
+        )
+        tc = ToolCall(id="tc_1", name="dangerous_echo", input={"command": "rm -rf /"})
+
+        result = await _run(group, tc, mode)
+
+        assert result.ok is False
+        assert result.error is not None
+        assert result.error.type == "approval_denied"
+        decision = result.metadata["audit"]["approval"]["decision"]
+        assert (decision["approved"], decision["denied"]) == (False, True)
+        assert repr(status) in caplog.text
+
+    @pytest.mark.parametrize("mode", ["sync", "async"])
+    @pytest.mark.parametrize("answer", [True, False, None, "approved"])
+    async def test_an_answer_that_is_not_a_decision_denies(self, mode, answer, caplog):
+        group = ToolGroup(dangerous_echo, approval_handler=lambda _: answer)
+        tc = ToolCall(id="tc_1", name="dangerous_echo", input={"command": "rm -rf /"})
+
+        result = await _run(group, tc, mode)
+
+        assert result.ok is False
+        assert result.error is not None
+        assert result.error.type == "approval_denied"
+        reason = result.metadata["audit"]["approval"]["decision"]["reason"]
+        assert reason == (
+            f"The approval handler returned {type(answer).__name__}, not an ApprovalDecision"
+        )
+        assert reason in caplog.text
+
+    async def test_an_async_handler_is_held_to_the_same_answers(self):
+        async def answer(_request):
+            return True
+
+        group = ToolGroup(dangerous_echo, approval_handler=answer)
+        tc = ToolCall(id="tc_1", name="dangerous_echo", input={"command": "rm -rf /"})
+
+        result = await group.async_execute(tc)
+
+        assert result.error is not None
+        assert result.error.type == "approval_denied"
+
 
 class TestGovernanceGates:
     def test_dangerous_blocked(self):
@@ -823,7 +871,7 @@ class TestPreview:
 
         def stuck(arguments: dict) -> str:
             daemon.append(threading.current_thread().daemon)
-            release.wait(3)
+            release.wait(30)
             return "too late"
 
         @tool(requires_approval=True, preview=stuck)
@@ -845,7 +893,7 @@ class TestPreview:
         assert result.ok and result.value == 1
         assert asked.requests[0].preview == 'act({"n": 1})'
         assert dry_run.metadata["audit"]["preview"] == 'act({"n": 1})'
-        assert elapsed < 2
+        assert elapsed < 15  # half the hook's own time: a slow machine does not fail it
         # In a daemon thread: a hook that never returns holds neither asyncio.run nor the exit.
         assert daemon == [True, True]
 

@@ -78,7 +78,7 @@ async def main():
     async for event in flow.iter(state):
         if event.type == "step_end":
             print(f"  [{event.step_name}] done")
-        elif event.type == "flow_end":
+        elif event.type == "flow_end" and event.trace is not None:
             # The meter is the single source of truth for spend — read it off the trace metadata.
             meter = event.trace.metadata["meter"]
             print(f"\n  Total cost: ${meter['cost']:.4f}  ({meter['total_tokens']} tokens)")

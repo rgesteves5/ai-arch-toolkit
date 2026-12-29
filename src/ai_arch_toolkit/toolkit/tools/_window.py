@@ -15,9 +15,11 @@ carry no separators, so the value in the footer is the one the model passes back
 
 from __future__ import annotations
 
+import bisect
+import itertools
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -128,18 +130,18 @@ def find_window(
     """
     matches = re.finditer(re.escape(needle), text, re.IGNORECASE) if needle else ()
     positions = [match.start() for match in matches]
-    later = [position for position in positions if position >= offset]
+    before = bisect.bisect_left(positions, offset)
     context = min(context, max(limit, 1) // 2)
+    later = itertools.islice(positions, before, None)
     shown = _within(text, _passages(text, later, len(needle), context, limit), limit)
     if not shown:
         return Window(body="", unit="matches", first=0, last=0, total=len(positions), label=needle)
-    first = positions.index(shown[0].matches[0]) + 1
-    last = positions.index(shown[-1].matches[-1]) + 1
+    last = before + sum(passage.matches for passage in shown)
     next_call = {"find": needle, "offset": shown[-1].end} if last < len(positions) else None
     return Window(
         body="\n".join(passage.render(text) for passage in shown),
         unit="matches",
-        first=first,
+        first=before + 1,
         last=last,
         total=len(positions),
         next_call=next_call,
@@ -189,40 +191,43 @@ def page_window(
     return list_window(page, first=start + 1, total=len(items), next_call=next_call)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class _Passage:
     start: int
     end: int
-    matches: tuple[int, ...]
+    matches: int = 1
 
     def render(self, text: str) -> str:
         return f"[at char {self.start}]\n{text[self.start : self.end]}"
 
 
 def _passages(
-    text: str, positions: Sequence[int], length: int, context: int, limit: int
-) -> list[_Passage]:
-    """The passages around ``positions``, in order.
+    text: str, positions: Iterable[int], length: int, context: int, limit: int
+) -> Iterator[_Passage]:
+    """The passages around ``positions``, in order, each once it is whole: whoever stops reading
+    them stops the work.
 
     A match that falls inside the current passage counts there (it is on show), and one whose
     lines touch it joins it; either widens the passage only while it stays within ``limit``. So
     every match belongs to exactly one passage, and every match before a passage's end belongs to
     it or to an earlier one.
     """
-    passages: list[_Passage] = []
+    current: _Passage | None = None
     for position in positions:
         start, end = _around(text, position, position + length, context)
-        current = passages[-1] if passages else None
         if current is not None and (position < current.end or start <= current.end + 1):
             wider = end if end - current.start <= limit else current.end
             if position < current.end or wider > current.end:
-                passages[-1] = _Passage(
-                    current.start, max(current.end, wider), (*current.matches, position)
-                )
+                current.end = max(current.end, wider)
+                current.matches += 1
                 continue
-        floor = current.end if current is not None else 0
-        passages.append(_Passage(max(start, floor), end, (position,)))
-    return passages
+        floor = 0
+        if current is not None:
+            floor = current.end
+            yield current
+        current = _Passage(max(start, floor), end)
+    if current is not None:
+        yield current
 
 
 def _around(text: str, start: int, end: int, context: int) -> tuple[int, int]:
@@ -236,7 +241,7 @@ def _around(text: str, start: int, end: int, context: int) -> tuple[int, int]:
     return first, last
 
 
-def _within(text: str, passages: Sequence[_Passage], limit: int) -> list[_Passage]:
+def _within(text: str, passages: Iterable[_Passage], limit: int) -> list[_Passage]:
     shown: list[_Passage] = []
     used = 0
     for passage in passages:

@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from ai_arch_toolkit.core._extras import install_command
+
 
 @contextmanager
 def require_sdk(extra: str) -> Iterator[None]:
@@ -16,5 +18,5 @@ def require_sdk(extra: str) -> Iterator[None]:
     try:
         yield
     except ImportError as missing:
-        msg = f"Install the {extra} extra: pip install ai-arch-toolkit[{extra}]"
+        msg = f"Install the {extra} extra: {install_command(extra)}"
         raise ImportError(msg) from missing

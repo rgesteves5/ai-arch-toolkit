@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import pytest
 
+from ai_arch_toolkit.core import ToolCall, ToolGroup
+from ai_arch_toolkit.core._content import cache, document, image
 from ai_arch_toolkit.core._middleware import Request
 from ai_arch_toolkit.core._moderation import ModerationError, ModerationResult
 from ai_arch_toolkit.core._response import Response, Usage
+from ai_arch_toolkit.toolkit.agents import Agent, ReasoningSpec
 from ai_arch_toolkit.toolkit.moderation._middleware import ModerationMiddleware
+from tests.fake_provider import fake_llm
 
 
 def _make_request(user_text: str | list) -> Request:
@@ -158,3 +162,74 @@ class TestModerationMiddleware:
         result = await mw.abefore(req)
         assert result is req
         assert mod.called_with is None
+
+    @pytest.mark.parametrize(
+        ("content", "screened"),
+        [
+            (["plain"], "plain"),
+            (["look", image(b"\x89PNG")], "look"),
+            ([cache("cached")], "cached"),
+            (("a", "b"), "a b"),
+            ([document(b"in a file", media_type="text/plain")], "in a file"),
+            ([document(b"%PDF")], None),
+        ],
+    )
+    async def test_every_form_of_text_is_screened(self, content, screened) -> None:
+        """Text in a list went to the model with nothing moderated."""
+        mod = FakeModerator(UNFLAGGED)
+        await ModerationMiddleware(input=mod).abefore(_make_request(content))
+        assert mod.called_with == screened
+
+
+class _Records:
+    def __init__(self) -> None:
+        self.texts: list[str] = []
+
+    async def moderate(self, text: str) -> ModerationResult:
+        self.texts.append(text)
+        return FLAGGED if "bad" in text else UNFLAGGED
+
+
+class TestAToolLoop:
+    """RD33: the question was moderated in every turn, and no tool result ever was."""
+
+    @staticmethod
+    async def _run(moderator: _Records, result: str = "found", **options):
+        def look() -> str:
+            return result
+
+        call = Response(text="", tool_calls=(ToolCall(id="c", name="look", input={}),))
+        llm, provider = fake_llm(call, Response(text="done"), call, Response(text="done"))
+        llm._middleware = [ModerationMiddleware(input=moderator, **options)]
+        agent = Agent(ReasoningSpec(strategy="react"), llm=llm, tools=ToolGroup(look))
+        return await agent.run("question"), provider, agent
+
+    async def test_the_question_is_screened_once_a_run(self) -> None:
+        moderator = _Records()
+        _, _, agent = await self._run(moderator)
+        assert moderator.texts == ["question"]
+        await agent.run("question")
+        assert moderator.texts == ["question", "question"]
+
+    async def test_what_a_tool_returned_is_screened_when_asked(self) -> None:
+        moderator = _Records()
+        await self._run(moderator, tool_results=True)
+        assert moderator.texts == ["question", "found"]
+
+    async def test_a_flagged_result_never_reaches_the_model(self) -> None:
+        result, provider, _ = await self._run(_Records(), "bad words", tool_results=True)
+        assert result.errors
+        assert provider.calls == 1
+
+    async def test_a_question_no_turn_screened_is_screened(self) -> None:
+        moderator = _Records()
+        messages = [
+            {"role": "user", "content": "resumed"},
+            {"role": "assistant", "content": "", "tool_calls": []},
+            {"role": "tool", "content": "found"},
+        ]
+        request = Request(messages=messages, system=None, tools=None, model="m")
+        middleware = ModerationMiddleware(input=moderator)
+        await middleware.abefore(request)
+        await middleware.abefore(request)
+        assert moderator.texts == ["resumed"]

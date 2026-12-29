@@ -6,6 +6,8 @@ then joins the results. Supports replanning if results are insufficient.
 Three phases per iteration: Plan DAG → Parallel Execute → Join.
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM, State, ToolGroup, tool
 from ai_arch_toolkit.toolkit.agents import llm_compiler_flow, llm_compiler_initial_state
 

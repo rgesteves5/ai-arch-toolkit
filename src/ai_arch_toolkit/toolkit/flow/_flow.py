@@ -80,14 +80,36 @@ class FlowResult:
     results: dict[str, Result] = field(default_factory=dict)
     meter_scope: MeterScope | None = field(default=None, repr=False, compare=False)
     denied_by: str | None = field(default=None, repr=False, compare=False)
+    final_step: str | None = field(default=None, repr=False, compare=False)
+    failed_step: str | None = field(default=None, repr=False, compare=False)
 
     @property
     def final_result(self) -> Result | None:
-        """Last non-skipped result."""
+        """The result of the step the run ended with (skipped steps do not count).
+
+        The last step that ran; in a DAG, whose steps end in any order, the last *declared* of
+        those no other step that ran came after (``final_step``), so that it does not depend on
+        which parallel step finished last.
+        """
+        if self.final_step is not None:
+            return self.results[self.final_step]
         for st in reversed(self.trace.steps):
             if not st.skipped and st.name in self.results:
                 return self.results[st.name]
         return None
+
+    @property
+    def error(self) -> str | None:
+        """The error the run ended with, or ``None``.
+
+        That of its last step; in a DAG, that of the first declared step that failed with no step
+        after it taking care of the failure, through ``after_any`` or ``after_optional``
+        (``failed_step``).
+        """
+        if self.failed_step is not None:
+            return self.results[self.failed_step].error
+        final = self.final_result
+        return final.error if final is not None else None
 
     @property
     def meter(self) -> BudgetReport | None:
@@ -176,14 +198,24 @@ def nested_result(flow_result: FlowResult, value: Any, artifacts: dict[str, Any]
     Its usage and cost are left out: the nested run is metered under the shared scope (the single
     source of truth), so annotating the result would count them twice in the raw trace.
     """
-    final = flow_result.final_result
     return Result(
         value=value,
         artifacts=artifacts,
         confidence=flow_result.trace.confidence,
-        error=final.error if final else None,
+        error=flow_result.error,
         duration=flow_result.total_duration,
     )
+
+
+def nested_scope(flow: Flow) -> Scope | None:
+    """The scope of the step that wraps ``flow``: one that hides nothing, when the flow has its
+    own.
+
+    The nested run gives its scope to its own steps. On the wrapping step too, it would run twice
+    (a ``transform`` applied to its own output) and reach the steps that declare another; and a
+    wrapping step with none would take the outer flow's default.
+    """
+    return None if flow.scope is None else Scope()
 
 
 class Flow:
@@ -400,7 +432,7 @@ class Flow:
 
         # No policy on the wrapper: the nested run applies its own policy and timeout, so putting
         # them here too would apply them twice (e.g. retries multiplying).
-        return Step(name=name or self._name, fn=_run_flow, scope=self._scope)
+        return Step(name=name or self._name, fn=_run_flow, scope=nested_scope(self))
 
     @staticmethod
     def _validate_names(steps: list[FlowStep]) -> None:

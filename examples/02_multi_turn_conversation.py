@@ -4,6 +4,8 @@ Build a conversation with plain dict messages, use a system prompt,
 and continue the conversation by appending the assistant's reply.
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM, user
 
 llm = LLM("claude-haiku-4-5")

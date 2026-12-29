@@ -104,7 +104,10 @@ class TestRequireSdk:
             __import__("json")  # json is always available
 
     def test_missing_package_raises(self):
-        with pytest.raises(ImportError, match="pip install ai-arch-toolkit"), require_sdk("x"):
+        with (
+            pytest.raises(ImportError, match=r"pip install \"ai-arch-toolkit\[x\] @ git"),
+            require_sdk("x"),
+        ):
             __import__("nonexistent_package_xyz")
 
     def test_error_message_includes_extra_name(self):

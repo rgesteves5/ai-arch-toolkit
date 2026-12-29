@@ -31,6 +31,7 @@ from ai_arch_toolkit.core._providers._base import on_request
 from ai_arch_toolkit.core._providers._gemini import (
     GeminiProvider,
     _extract_usage,
+    _joined,
     _messages_to_sdk,
     _parse_sdk_response,
     _tool_to_sdk,
@@ -562,9 +563,19 @@ class TestParseSdkResponse:
         assert [block.text for block in r.thinking] == ["Let me think..."]
         assert r.text == "Answer."
 
-    def test_empty_candidates(self):
-        r = _parse_sdk_response(types.GenerateContentResponse(candidates=[]), "gemini-3.8-flash")
-        assert r.text == ""
+    def test_no_candidates_and_no_reason_is_an_error(self):
+        with pytest.raises(ResponseError, match="no candidates"):
+            _parse_sdk_response(types.GenerateContentResponse(candidates=[]), "gemini-3.8-flash")
+
+    def test_a_blocked_prompt_says_why(self):
+        blocked = types.GenerateContentResponse(
+            prompt_feedback=types.GenerateContentResponsePromptFeedback(
+                block_reason=types.BlockedReason.PROHIBITED_CONTENT
+            )
+        )
+        for final in (blocked, _joined([blocked])):  # one answer, and a stream's chunks
+            r = _parse_sdk_response(final, "gemini-3.8-flash")
+            assert (r.text, r.stop_reason) == ("", "PROHIBITED_CONTENT")
 
     def test_structured_output_parsed(self):
         schema = OutputSchema(name="Person", schema={"type": "object"})
@@ -618,8 +629,17 @@ class TestCalls:
         )
         messages = [{"role": "system", "content": "A"}, {"role": "user", "content": "x"}]
         assert await provider.count_tokens(messages, system="B") == 9
-        kwargs = provider._client.aio.models.count_tokens.call_args.kwargs
-        assert kwargs["config"].system_instruction == "B\n\nA"
+        # The Gemini API counts contents only: the SDK refuses a config with a system prompt.
+        contents = provider._client.aio.models.count_tokens.call_args.kwargs["contents"]
+        assert [part.text for content in contents for part in content.parts] == ["B\n\nA", "x"]
+
+    async def test_count_tokens_counts_the_tools_as_text(self):
+        provider = _mocked(
+            count_tokens=AsyncMock(return_value=types.CountTokensResponse(total_tokens=9))
+        )
+        await provider.count_tokens(HI, tools=[{"name": "lookup", "input_schema": {}}])
+        contents = provider._client.aio.models.count_tokens.call_args.kwargs["contents"]
+        assert '"lookup"' in contents[0].parts[0].text
 
     async def test_stream_text(self):
         provider = _streaming(
@@ -784,3 +804,22 @@ class TestGeminiRoundtrip:
         assert contents[1].role == "model"
         assert contents[1].parts[0].text == "Let me check."
         assert contents[1].parts[1].function_call.name == "get_weather"
+
+
+class TestLongDecode:
+    """An answer the SDK fetches in several requests, each billed (RD06)."""
+
+    @pytest.mark.parametrize(("code", "after_one"), [(500, "unbilled"), (429, "unbilled")])
+    async def test_a_failed_continuation_may_have_been_billed(self, code: int, after_one: str):
+        provider = GeminiProvider("gemini-4-hydrogen", "test-key")
+        for requests, delivery in ((1, after_one), (2, "indeterminate")):
+            with pytest.raises(APIError) as failed, provider._mapped():
+                for _ in range(requests):
+                    await on_request(object())
+                raise _http_error(code)
+            assert failed.value.delivery == delivery
+
+
+def test_the_apis_own_name_for_the_output_limit_wins():
+    config = _config("gemini-3.8-flash", max_tokens=4096, max_output_tokens=20_000)
+    assert config.max_output_tokens == 20_000

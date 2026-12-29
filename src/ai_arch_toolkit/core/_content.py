@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 from dataclasses import dataclass
 from typing import Any
 
@@ -68,20 +67,6 @@ def document(
 def cache(content: str) -> CachePart:
     """Create a cache-control annotated text part (Anthropic prompt caching)."""
     return CachePart(content=content)
-
-
-def _encode_b64(source: str | bytes) -> str:
-    """Ensure source is a base64 string. Encodes raw bytes if needed."""
-    if isinstance(source, bytes):
-        return base64.b64encode(source).decode("ascii")
-    return source
-
-
-def _is_url(source: str | bytes) -> bool:
-    """Check if source looks like a URL."""
-    if isinstance(source, bytes):
-        return False
-    return source.startswith(("https://", "http://", "data:"))
 
 
 # ---------------------------------------------------------------------------

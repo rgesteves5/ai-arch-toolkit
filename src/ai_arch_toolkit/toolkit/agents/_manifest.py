@@ -20,6 +20,7 @@ from types import MappingProxyType
 from typing import Any
 
 from ai_arch_toolkit.core import OutputSchema, Policy
+from ai_arch_toolkit.core._extras import install_command
 from ai_arch_toolkit.toolkit._safe_data import (
     UnsafeDataError,
     check_depth,
@@ -373,8 +374,7 @@ def _read_manifest(path: Path) -> dict[str, Any]:
                 import yaml  # noqa: F401 — load_yaml needs it
             except ImportError as exc:  # pragma: no cover - exercised without yaml extra
                 raise ImportError(
-                    "pyyaml is required for YAML agent manifests: "
-                    "pip install 'ai-arch-toolkit[yaml]'"
+                    f"pyyaml is required for YAML agent manifests: {install_command('yaml')}"
                 ) from exc
             loaded = load_yaml(text)
         elif path.name.endswith(".agent.json"):
@@ -531,9 +531,9 @@ def _resolve_path_fields(
         section_value[field] = str(path)
     for name, phase in _phase_sections(data):
         value = phase.get("system_file")
-        if not isinstance(value, str) or not value or "://" in value:
+        if not isinstance(value, str) or not value:
             continue
-        path = (base / value).resolve()
+        path = (base / value).resolve()  # a local path, whatever it looks like: it is read as one
         _require_allowed(
             path, roots, context=f"{context_prefix}strategy.phases.{name}.system_file"
         )
@@ -575,7 +575,7 @@ def _referenced_fingerprints(data: Mapping[str, Any], roots: tuple[Path, ...]) -
         fingerprints[f"{section}.{field}:{_portable(path, roots)}"] = _file_fingerprint(path)
     for name, phase in _phase_sections(data):
         value = phase.get("system_file")
-        if not isinstance(value, str) or not value or "://" in value:
+        if not isinstance(value, str) or not value:
             continue
         path = Path(value).resolve()
         _require_allowed(path, roots, context=f"strategy.phases.{name}.system_file")
@@ -597,7 +597,7 @@ def _portable_config(data: Mapping[str, Any], roots: tuple[Path, ...]) -> dict[s
             section_value[field] = _portable(Path(value), roots)
     for _name, phase in _phase_sections(portable):
         value = phase.get("system_file")
-        if isinstance(value, str) and value and "://" not in value:
+        if isinstance(value, str) and value:
             phase["system_file"] = _portable(Path(value), roots)
     return portable
 

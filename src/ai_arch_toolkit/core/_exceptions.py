@@ -9,6 +9,11 @@ from ai_arch_toolkit.core._response import Usage
 type Delivery = Literal["not_sent", "unbilled", "indeterminate"]
 
 
+def error_text(exc: BaseException) -> str:
+    """What ``exc`` says, or its type's name when it says nothing: an error is never empty."""
+    return str(exc) or type(exc).__name__
+
+
 class ProviderError(Exception):
     """A provider failure whose delivery determines metering, independently of retry.
 
@@ -36,7 +41,9 @@ class UnpricedModelError(RequestError):
 
 
 class APIError(ProviderError):
-    """An HTTP error response; billing remains uncertain unless explicitly classified."""
+    """A failure the provider reported with an HTTP error status: an error response, an error event
+    inside a stream, or an error in the body of a 200. Billing remains uncertain unless explicitly
+    classified."""
 
     def __init__(
         self,
@@ -52,15 +59,19 @@ class APIError(ProviderError):
 
 
 class RateLimitError(APIError):
-    """An unbilled rate-limit response, with an optional server retry delay."""
+    """A rate-limit response, with an optional server retry delay. It is unbilled, unless it came
+    inside an answer already under way."""
 
     def __init__(
         self,
         status_code: int,
         body: dict[str, object] | str,
         retry_after: float | None = None,
+        *,
+        delivery: Delivery = "unbilled",
+        usage: Usage | None = None,
     ) -> None:
-        super().__init__(status_code, body, delivery="unbilled")
+        super().__init__(status_code, body, delivery=delivery, usage=usage)
         self.retry_after = retry_after
 
 

@@ -34,7 +34,12 @@ request.system      # system prompt (str | None)
 request.tools       # tool definitions (list | None)
 request.model       # model name
 request.kwargs      # extra provider kwargs
+request.state       # a dict the hooks of this call share; never sent
 ```
+
+Change a request with `dataclasses.replace(request, system=...)`, which keeps the fields you do not
+name. Keep what `after` needs from `before` (a start time, a span) in `request.state`, not on the
+middleware: concurrent calls share the middleware, not the request.
 
 A middleware defines both hooks (or their async variants, below): `before` returns a (possibly new) `Request`; `after` returns a (possibly new) `Response`. A hook with nothing to do returns its argument.
 
@@ -57,6 +62,10 @@ class AsyncMiddleware:
 ```
 
 The framework auto-detects async variants and falls back to the sync hooks if they're absent.
+
+A middleware may also define `on_error(request, error)`, plain or async: it runs when the call fails
+or is cancelled after this middleware's `before`, in place of `after`. Use it to release or close
+what `before` opened. The error is raised all the same.
 
 The same hooks run for every call — `complete()`, `stream()`, `stream_events()`, and their sync wrappers:
 
@@ -120,11 +129,11 @@ llm = LLM("claude-sonnet-5", middleware=[RateLimitMiddleware(requests_per_minute
 # burst defaults to int(requests_per_minute); override with burst=...
 ```
 
-> The limiter acts in `abefore`, which runs for `complete()` and for every stream (before the provider is called), so streamed calls are rate limited too.
+> The limiter acts in `abefore`, which runs for `complete()` and for every stream (before the provider is called), so streamed calls are rate limited too. One limiter holds its rate across threads and event loops.
 
 ### TracingMiddleware
 
-Emits an OpenTelemetry span per LLM call, tagged with input/output tokens, cost, and duration. It's a **no-op if OpenTelemetry isn't installed**, so it's safe to leave in.
+Emits an OpenTelemetry span per LLM call, tagged with input/output tokens, cost, and duration; a failed call's span records its error. It's a **no-op if OpenTelemetry isn't installed**, so it's safe to leave in.
 
 ```python
 from ai_arch_toolkit import LLM, TracingMiddleware

@@ -235,10 +235,8 @@ class KnowledgeRegistry:
             resolver=resolver,
         )
         for resource in resources:
-            source_path = Path(resource.provenance.resolved_uri) if resource.provenance else None
-            if source_path is None:
-                raise ValueError("directory resources must provide a resolved filesystem path")
-            relative = source_path.relative_to(root)
+            # The name in the directory, which a link has whatever file it names.
+            relative = Path(resource.ref.uri).relative_to(root)
             key_path = relative.with_suffix("") if recursive else Path(relative.stem)
             key = prefix + key_path.as_posix().replace("/", ".")
             if registry.has(key):

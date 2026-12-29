@@ -46,6 +46,8 @@ class Usage:
     ``input_tokens`` contains non-cached input only. Cache reads and writes are recorded
     separately, so total input is the sum of all three input counters. ``output_tokens`` includes
     billable reasoning/thinking tokens where the provider reports them separately.
+    ``cache_write_1h_tokens`` says how many of ``cache_write_tokens`` were written for an hour,
+    which Anthropic bills at a dearer rate.
 
     An image model bills image tokens at their own rates: ``image_input_tokens`` and
     ``image_output_tokens`` hold them, apart from the text counters. ``image_count`` counts the
@@ -55,6 +57,7 @@ class Usage:
     input_tokens: int = 0
     output_tokens: int = 0
     cache_write_tokens: int = 0
+    cache_write_1h_tokens: int = 0
     cache_read_tokens: int = 0
     image_input_tokens: int = 0
     image_output_tokens: int = 0
@@ -68,6 +71,7 @@ class Usage:
             input_tokens=self.input_tokens + other.input_tokens,
             output_tokens=self.output_tokens + other.output_tokens,
             cache_write_tokens=self.cache_write_tokens + other.cache_write_tokens,
+            cache_write_1h_tokens=self.cache_write_1h_tokens + other.cache_write_1h_tokens,
             cache_read_tokens=self.cache_read_tokens + other.cache_read_tokens,
             image_input_tokens=self.image_input_tokens + other.image_input_tokens,
             image_output_tokens=self.image_output_tokens + other.image_output_tokens,
@@ -179,6 +183,7 @@ class Response:
     thinking: tuple[ThinkingBlock, ...] = ()
     images: tuple[GeneratedImage, ...] = ()
     parsed: Any = None  # populated only when output_schema was requested
+    parse_error: str = ""  # why the answer does not fit the output_schema requested, if so
     usage: Usage = field(default_factory=Usage)
     cost: float | None = None
     provider_cost: float | None = None  # exact per-request USD reported by the provider
@@ -270,7 +275,7 @@ class StreamResponse:
         print(stream.response.cost)
     """
 
-    __slots__ = ("_aiter", "_chunks", "_finalizer", "_lifecycle", "_partial_parsed", "_response")
+    __slots__ = ("_aiter", "_chunks", "_finalizer", "_lifecycle", "_response")
 
     def __init__(
         self,
@@ -284,7 +289,6 @@ class StreamResponse:
         self._lifecycle = lifecycle
         self._response: Response | None = None
         self._chunks: list[str] = []
-        self._partial_parsed: Any = None
 
     def __aiter__(self) -> StreamResponse:
         return self
@@ -293,10 +297,6 @@ class StreamResponse:
         try:
             chunk = await self._aiter.__anext__()
             self._chunks.append(chunk)
-            # Attempt incremental JSON parsing
-            text = "".join(self._chunks)
-            with contextlib.suppress(json.JSONDecodeError, ValueError):
-                self._partial_parsed = json.loads(text)
             return chunk
         except StopAsyncIteration:
             self._response = self._finalizer("".join(self._chunks))
@@ -313,8 +313,13 @@ class StreamResponse:
 
     @property
     def partial_parsed(self) -> Any:
-        """Latest successfully parsed partial JSON, or None."""
-        return self._partial_parsed
+        """The JSON value the text so far begins with, once it is whole, or ``None``.
+
+        Read from the text each time it is asked for, so a stream nobody asks costs nothing.
+        """
+        with contextlib.suppress(ValueError):
+            return json.JSONDecoder().raw_decode("".join(self._chunks).lstrip())[0]
+        return None
 
     async def __aenter__(self) -> StreamResponse:
         return self

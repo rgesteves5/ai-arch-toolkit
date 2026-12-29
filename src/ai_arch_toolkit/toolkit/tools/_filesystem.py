@@ -79,6 +79,18 @@ def _is_directory(path: Path) -> bool:
     return stat.S_ISDIR(path.stat().st_mode)
 
 
+def expanded(path: str) -> Path:
+    """``path`` with its ``~`` as the home folder.
+
+    Raises:
+        ValueError: It starts with ``~name``, and the system has no such user.
+    """
+    try:
+        return Path(path).expanduser()
+    except RuntimeError as e:
+        raise ValueError(f"no home folder for {Path(path).parts[0]!r}") from e
+
+
 def _error_text(error: Exception) -> str:
     """The useful OS detail, or the exception text for non-OS path errors."""
     return str(getattr(error, "strerror", None) or error)
@@ -156,7 +168,7 @@ def read_file(
             regular file or is malformed; upstream when the OS refuses or fails the read.
     """
     try:
-        p = Path(path).expanduser()
+        p = expanded(path)
         if not _is_regular_file(p):
             raise ToolFailure("validation_error", _not_a_file(path))
         # newline="": the offsets are those of the file's own characters, line ends included.
@@ -236,7 +248,11 @@ def list_directory(
             directory, is malformed, or ``pattern`` is unusable or matches too much; upstream
             when the OS refuses or fails the listing.
     """
-    return _listing(Path(path).expanduser(), path, pattern, offset, shows=_anything)
+    try:
+        folder = expanded(path)
+    except ValueError as e:
+        raise path_failure(e, "list", path) from e
+    return _listing(folder, path, pattern, offset, shows=_anything)
 
 
 def _anything(_entry: Path) -> bool:
@@ -326,13 +342,14 @@ def _entry_line(entry: Path) -> str:
 
 def _human_size(size: int) -> str:
     """Format byte size as human-readable string."""
-    for unit in ("B", "KB", "MB", "GB"):
-        if size < 1024:
-            if unit == "B":
-                return f"{size} {unit}"
-            return f"{size:.1f} {unit}"
-        size = int(size / 1024)
-    return f"{size:.1f} TB"
+    if size < 1024:
+        return f"{size} B"
+    scaled = float(size)
+    for unit in ("KB", "MB", "GB"):
+        scaled /= 1024
+        if scaled < 1023.95:  # more would round to 1024.0
+            return f"{scaled:.1f} {unit}"
+    return f"{scaled / 1024:.1f} TB"
 
 
 # --- search_files ------------------------------------------------------------------------------
@@ -364,7 +381,11 @@ def search_files(
             refuses or fails the search.
     """
     _check_pattern(pattern)
-    scan = _Scan(Path(directory).expanduser(), Path(directory), _open_binary)
+    try:
+        folder = expanded(directory)
+    except ValueError as e:
+        raise path_failure(e, "search", directory) from e
+    scan = _Scan(folder, Path(directory), _open_binary)
     return _search(scan, directory, pattern, max_results, offset)
 
 
@@ -632,10 +653,10 @@ def bound_reads(policy: FilesystemPolicy) -> tuple[Callable[..., ToolResult], ..
     def read(path: str, offset: int = 0, max_lines: int = _DEFAULT_MAX_LINES) -> ToolResult:
         canonical = checked(policy, path, "read")
         try:
-            raw = _open_within(policy, canonical)
+            raw = open_within(policy, canonical)
             with io.TextIOWrapper(raw, encoding="utf-8", errors="replace", newline="") as handle:
                 return _file_window(handle, offset, max_lines).result()
-        except _NotRegular as e:
+        except NotRegular as e:
             raise ToolFailure("validation_error", _not_a_file(str(canonical))) from e
         except (OSError, ValueError) as e:
             raise path_failure(e, "read", str(canonical)) from e
@@ -656,35 +677,35 @@ def bound_reads(policy: FilesystemPolicy) -> tuple[Callable[..., ToolResult], ..
         return _search(scan, str(canonical), pattern, max_results, offset)
 
     return (
-        _like(read_file, _READ_REASON, read),
-        _like(list_directory, _LIST_REASON, listing),
-        _like(search_files, _SEARCH_REASON, search),
+        bound_like(read_file, _READ_REASON, read),
+        bound_like(list_directory, _LIST_REASON, listing),
+        bound_like(search_files, _SEARCH_REASON, search),
     )
 
 
-def _like(
+def bound_like(
     original: Callable[..., ToolResult], reason: str, body: Callable[..., ToolResult]
 ) -> Callable[..., ToolResult]:
     """``body`` as a tool with ``original``'s name, signature, docstring and governance."""
     return governed(reason)(functools.wraps(original)(body))
 
 
-class _NotRegular(OSError):
+class NotRegular(OSError):
     """What a bound read opened is not a regular file (a folder, a pipe, a device)."""
 
 
-def _open_within(policy: FilesystemPolicy, canonical: Path) -> io.BufferedReader:
+def open_within(policy: FilesystemPolicy, canonical: Path) -> io.BufferedReader:
     """The regular file at ``canonical``, opened from its read root down.
 
     Raises:
-        _NotRegular: It is not a regular file.
+        NotRegular: It is not a regular file.
         FilesystemPolicyError: A link took the place of a folder, or of the file.
         OSError: It cannot be opened.
     """
     descriptor = open_beneath(policy, canonical, "read", os.O_RDONLY)
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise _NotRegular(errno.EISDIR, "not a regular file", str(canonical))
+            raise NotRegular(errno.EISDIR, "not a regular file", str(canonical))
         return open(descriptor, "rb")
     except BaseException:
         os.close(descriptor)
@@ -693,7 +714,7 @@ def _open_within(policy: FilesystemPolicy, canonical: Path) -> io.BufferedReader
 
 def _found_within(policy: FilesystemPolicy, path: Path) -> io.BufferedReader:
     """The file a search found at ``path`` (a link resolved), if inside the read roots."""
-    return _open_within(policy, policy.check(path, "read"))
+    return open_within(policy, policy.check(path, "read"))
 
 
 def _within(policy: FilesystemPolicy, entry: Path) -> bool:

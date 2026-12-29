@@ -36,7 +36,7 @@ Work that spans several agents or sessions is coordinated in `blackboard/`: read
 
 ## Architecture
 
-Two layers under `src/ai_arch_toolkit/`, plus the `ai-arch` CLI (`_cli.py`: `prompt validate|inspect|render`, `agent validate|inspect`) and `nanope/` (WIP sub-projects, a Reflex app among them — not public API, excluded from ruff and pyright):
+Two layers under `src/ai_arch_toolkit/`, plus the `ai-arch` CLI (`_cli.py`: `prompt validate|inspect|render`, `agent validate|inspect`) and `nanope/` (nano projects that show the framework in use, a Reflex app among them — not public API, excluded from ruff and pyright; keep them running when a tool or an API they use changes):
 
 - **`core/`** — stateless, async-first mechanism layer: `LLM` facade, provider adapters, `@tool`/`ToolGroup` + governance gates, metering, pricing, retry/middleware/policy, general-purpose graph. Zero opinions; **never imports `toolkit/`**.
 - **`toolkit/`** — opinionated convenience layer on core: `Agent`/`ReasoningSpec`, agent flow factories, budget, pre-built tools, memory, prompts/resources/knowledge, moderation.

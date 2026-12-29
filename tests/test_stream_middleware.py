@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
+import gc
 from typing import Any
 
 import pytest
@@ -20,6 +23,7 @@ from ai_arch_toolkit.core._response import Response, Usage
 from ai_arch_toolkit.core._retry import RetryConfig
 from ai_arch_toolkit.core._server_tools import web_search
 from ai_arch_toolkit.core._tools import prepare_tools
+from ai_arch_toolkit.toolkit.budget import BudgetController, BudgetPolicy, SharedBudget
 from ai_arch_toolkit.toolkit.memory import MemoryMiddleware
 from ai_arch_toolkit.toolkit.moderation import ModerationMiddleware
 from tests.fake_provider import FakeProvider, Reply
@@ -214,8 +218,9 @@ async def test_a_stream_that_is_never_iterated_releases_its_reservation() -> Non
     llm = _llm(_provider())
 
     with MeterScope() as scope:
-        llm.stream("hi")
+        stream = llm.stream("hi")
         assert scope.snapshot().out_llm_calls == 1  # reserved at creation (admission stays eager)
+        assert stream.response is None
 
     snap = scope.snapshot()
     assert snap.llm_calls == 0
@@ -361,3 +366,39 @@ async def test_a_stream_whose_rewritten_request_is_denied_never_calls_the_provid
     assert stream.response is not None and stream.response.attempts == ()
     snap = scope.snapshot()
     assert snap.llm_calls == 0 and snap.out_llm_calls == 0
+
+
+async def test_a_stream_let_go_unread_releases_its_hold_at_once() -> None:
+    # RC22: the hold stayed until the scope closed, and refused the next call.
+    llm = _llm(_provider())
+    budget = BudgetController(BudgetPolicy(max_llm_calls=1))
+    with MeterScope(RunConfig(controller=budget)) as scope:
+        llm.stream("hi")
+        llm.stream_events("hi")
+        llm.stream_sync("hi")
+        llm.stream_events_sync("hi")
+        assert scope.snapshot().out_llm_calls == 0
+        assert (await llm.complete("hi")).text
+
+
+async def test_a_stream_let_go_in_one_run_frees_a_shared_ceiling_for_another() -> None:
+    llm = _llm(_provider())
+    shared = SharedBudget(BudgetPolicy(max_llm_calls=1))
+    with MeterScope(RunConfig(shared=shared)):
+        llm.stream("hi")
+        with MeterScope(RunConfig(shared=shared)):
+            await llm.complete("hi")
+    assert shared.snapshot().llm_calls == 1
+
+
+async def test_a_sync_stream_kept_and_read_later_still_runs() -> None:
+    llm = _llm(_provider())
+
+    def read() -> str:
+        stream = llm.stream_sync("hi")
+        gc.collect()
+        return "".join(stream)
+
+    with MeterScope() as scope:
+        assert await asyncio.to_thread(contextvars.copy_context().run, read)
+    assert scope.snapshot().llm_calls == 1

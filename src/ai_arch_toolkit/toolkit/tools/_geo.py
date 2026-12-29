@@ -182,6 +182,7 @@ def distance_between(
         math.sin(delta_phi / 2) ** 2
         + math.cos(phi1) * math.cos(phi2) * math.sin(delta_lambda / 2) ** 2
     )
+    a = min(max(a, 0.0), 1.0)  # rounding takes opposite points just past 1
     c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
     distance = radius * c
 

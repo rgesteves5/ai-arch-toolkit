@@ -8,6 +8,8 @@ The plan_execute_flow works in three phases:
 Supports replanning on failure (max_replans > 0).
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM, State, ToolGroup
 from ai_arch_toolkit.toolkit.agents import plan_execute_flow, plan_execute_initial_state
 from ai_arch_toolkit.toolkit.tools import geocode, get_weather, math_eval

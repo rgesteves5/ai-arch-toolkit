@@ -252,8 +252,8 @@ ai_arch_toolkit/
 │                Flow orchestration, 9 agent flow factories, budget helpers,
 │                pre-built tools, graph-backed memory, structured prompts,
 │                resources, knowledge registry, moderation
-└── nanope/      Work-in-progress sub-projects — not part of the public API,
-                 no stability guarantees
+└── nanope/      Nano projects that show the framework in use — not part of the
+                 public API, no stability guarantees
 ```
 
 For a deeper read, see [`docs/framework-overview.md`](docs/framework-overview.md)

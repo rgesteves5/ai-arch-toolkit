@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from ai_arch_toolkit.core._server_tools import ServerTool
@@ -80,8 +80,14 @@ __all__ = [
 ]
 
 
+type ToolLike = dict[str, Any] | Callable[..., Any] | ToolGroup | ServerTool
+"""One tool: a ``@tool`` or plain function, a definition dict, a group, or a server tool."""
+type Tools = Sequence[ToolLike] | ToolLike
+"""What a call's ``tools=`` takes: one tool, or several of any kind."""
+
+
 def prepare_tools(
-    tools: list[Any] | ToolGroup | Callable[..., Any] | None,
+    tools: Tools | None,
 ) -> list[dict[str, Any]] | None:
     """Normalize tool inputs into a list of provider-facing definition dicts.
 
@@ -89,7 +95,7 @@ def prepare_tools(
     - ``None`` → ``None``
     - A ``ToolGroup`` → its ``.definitions`` (provider-safe)
     - A single tool → list with one provider dict
-    - A list containing any mix of:
+    - A list or a tuple containing any mix of:
         - tools: ``@tool`` functions, :func:`tool_from_schema` tools, plain callables
         - Plain dicts (``{"name": ..., "input_schema": ...}``)
         - ``ToolGroup`` instances (flattened)
@@ -105,9 +111,9 @@ def prepare_tools(
         return None
     if isinstance(tools, ToolGroup):
         return tools.definitions
-    if callable(tools):
+    if callable(tools) or isinstance(tools, dict | ServerTool):
         tools = [tools]
-    if not isinstance(tools, list):
+    if not isinstance(tools, list | tuple):
         warnings.warn(
             "Unsupported tools input type "
             f"{type(tools).__name__}; expected list, ToolGroup, or tool",

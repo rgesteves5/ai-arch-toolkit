@@ -446,3 +446,26 @@ class TestHttpGetGovernance:
         assert second.ok
         assert second.metadata["window"]["first"] == first.metadata["window"]["last"]
         assert len(asked) == 2
+
+
+def _scraped(html: str) -> str:
+    with patch(HTTP_OPEN, return_value=respond(html.encode())):
+        return _text(scrape_text("https://example.org/"))
+
+
+@pytest.mark.parametrize(
+    ("html", "text"),
+    [
+        ("<h1>Title</h1>Intro", "Title\nIntro"),
+        ("<section>One</section><section>Two</section>", "One\nTwo"),
+        (
+            "<table><tr><th>Item</th><th>Price</th></tr><tr><td>Tea</td><td>10</td></tr></table>",
+            "Item | Price\nTea | 10",
+        ),
+        ("<p>a <b>bold</b> word</p>", "a bold word"),
+        ("<head><title>T</title><body><p>No end of the head</p>", "No end of the head"),
+        ("<p>salt &amp", "salt &"),  # read up to its last character
+    ],
+)
+def test_the_text_of_a_page_keeps_its_words_apart(html: str, text: str) -> None:
+    assert _scraped(html) == text

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from ai_arch_toolkit.core._content import cache, document, image, system, user
+from ai_arch_toolkit.core._exceptions import RequestError
 from ai_arch_toolkit.core._providers import _anthropic, _gemini, _openai_compatible, _xai
 from ai_arch_toolkit.core._providers._openai import OpenAIProvider
 from tests.provider_calls import complete, prepare
@@ -36,7 +37,7 @@ class TestOpenAICompatible:
         assert texts == ["Answer briefly.", "LONG CONTEXT", "What is a decorator?"]
 
     def test_an_image_in_a_system_message_is_rejected(self) -> None:
-        with pytest.raises(TypeError, match="user message"):
+        with pytest.raises(RequestError, match="user message"):
             _openai_compatible._messages_to_sdk([SYSTEM_WITH_IMAGE])
 
 
@@ -69,7 +70,7 @@ class TestGemini:
         assert texts == ["Answer briefly.", "LONG CONTEXT", "What is a decorator?"]
 
     def test_an_image_in_a_system_message_is_rejected(self) -> None:
-        with pytest.raises(TypeError, match="user message"):
+        with pytest.raises(RequestError, match="user message"):
             _gemini._messages_to_sdk([SYSTEM_WITH_IMAGE])
 
 
@@ -91,7 +92,7 @@ class TestXai:
         assert messages[0].content[0].text == "Summarise:"
 
     def test_an_image_in_a_system_message_is_rejected(self) -> None:
-        with pytest.raises(TypeError, match="user message"):
+        with pytest.raises(RequestError, match="user message"):
             _xai._messages_to_sdk([SYSTEM_WITH_IMAGE])
 
 
@@ -127,7 +128,7 @@ class TestAnthropic:
         assert system_param == [{"type": "text", "text": "Be terse."}, CACHED_POLICY]
 
     def test_an_image_in_a_system_message_is_rejected(self) -> None:
-        with pytest.raises(TypeError, match="user message"):
+        with pytest.raises(RequestError, match="user message"):
             _anthropic._messages_to_sdk([SYSTEM_WITH_IMAGE])
 
     @patch("ai_arch_toolkit.core._providers._anthropic.anthropic")

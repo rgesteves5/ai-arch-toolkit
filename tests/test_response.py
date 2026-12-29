@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import time
+from email.utils import formatdate
+
 import pytest
 
 from ai_arch_toolkit.core._providers._base import _parse_retry_after
@@ -243,8 +246,14 @@ class TestParseRetryAfter:
     def test_none(self):
         assert _parse_retry_after(None) is None
 
-    def test_non_numeric(self):
-        assert _parse_retry_after("Thu, 01 Jan 2026 00:00:00 GMT") is None
+    def test_a_date(self):
+        in_a_minute = formatdate(time.time() + 60, usegmt=True)
+        assert _parse_retry_after(in_a_minute) == pytest.approx(60, abs=2)
+        assert _parse_retry_after("Thu, 01 Jan 2026 00:00:00 GMT") == 0.0
+
+    def test_not_a_time(self):
+        for value in ("soon", "nan", "inf"):
+            assert _parse_retry_after(value) is None
 
     def test_empty_string(self):
         assert _parse_retry_after("") is None

@@ -48,6 +48,10 @@ _DOT_SEGMENTS = frozenset({"", ".", ".."})
 _CHUNK_BYTES = 64 * 1024
 _ERROR_BODY_CHARS = 2000
 _SOURCE_TEXT_CHARS = 300  # of a source's own error text, without a reader
+# A request waits this long for its turn at most: with its own time, still within the executor's
+# default deadline, so none goes out after the run gave the call up.
+_LONGEST_WAIT_S = 90.0
+_LONGEST_REST_S = 3600.0  # the most a host's Retry-After is taken for
 
 
 class HttpError(ToolFailure):
@@ -178,8 +182,7 @@ def _tls_context() -> ssl.SSLContext:
 _TLS = _tls_context()
 _SYSTEM_STORE = type(_TLS) is not ssl.SSLContext
 _TRUSTSTORE_HINT = (
-    " (to verify with the system's certificate store, install truststore: "
-    "pip install truststore, or the ai-arch-toolkit[truststore] extra)"
+    " (to verify with the system's certificate store, install truststore: pip install truststore)"
 )
 
 
@@ -217,13 +220,24 @@ class _Throttle:
         self._rest_until: dict[str, float] = {}
 
     def wait(self, host: str, interval_s: float) -> None:
-        """Block until this caller's slot: reserved under the lock, slept outside it."""
+        """Block until this caller's slot: reserved under the lock, slept outside it.
+
+        Raises:
+            HttpError: rate_limited, with no slot taken, when the slot is more than
+                ``_LONGEST_WAIT_S`` away: whoever called would give up before it.
+        """
         if interval_s <= 0:
             return
         key = (host, interval_s)
         with self._lock:
             now = self._clock()
             slot = max(now, self._free_at.get(key, now))
+            if (ahead := slot - now) > _LONGEST_WAIT_S:
+                msg = (
+                    f"too many requests to {host} are waiting their turn, one every "
+                    f"{interval_s:g} s: try again in {math.ceil(ahead)} s."
+                )
+                raise HttpError(msg, kind="rate_limited", retryable=True, retry_after_s=ahead)
             self._free_at[key] = slot + interval_s
         self._sleep(slot - now)
 
@@ -292,11 +306,17 @@ def _status_text(status: int, reason: str) -> str:
     return f"HTTP error {status}: {reason}"
 
 
-def _error_body(error: urllib.error.HTTPError) -> str:
+def _error_body(error: urllib.error.HTTPError, deadline: float) -> str:
+    """The start of an error's body: what of it arrives before the deadline."""
+    raw = b""
     try:
-        raw = error.read(_ERROR_BODY_CHARS * 4)
+        while len(raw) < _ERROR_BODY_CHARS * 4 and time.monotonic() <= deadline:
+            chunk = cast("_Response", error).read1(_ERROR_BODY_CHARS * 4 - len(raw))
+            if not chunk:
+                break
+            raw += chunk
     except (OSError, ValueError, http.client.HTTPException):
-        return ""
+        pass  # the status still says what happened
     finally:
         error.close()
     return raw.decode("utf-8", errors="replace")
@@ -364,7 +384,9 @@ def _fetch(
             response.close()
     except urllib.error.HTTPError as error:
         reply = Reply(
-            status=error.code, headers=_header_map(error.headers), body=_error_body(error)
+            status=error.code,
+            headers=_header_map(error.headers),
+            body=_error_body(error, deadline),
         )
         raise failure(reply, str(error.reason)) from error
     except _Redirected as refused:
@@ -392,17 +414,19 @@ def _header_map(headers: Message | None) -> Mapping[str, str]:
 
 
 def _retry_after_value(value: str | None) -> float | None:
-    """The seconds a ``Retry-After`` header asks to wait: a number, or an HTTP date."""
+    """The seconds a ``Retry-After`` header asks to wait: a number, or an HTTP date; at most
+    ``_LONGEST_REST_S``, so a wrong one never closes a host for as long as the program runs."""
     value = value or ""
     try:
-        return max(0.0, float(value))
+        seconds = float(value)
     except ValueError:
-        pass
-    try:
-        when = email.utils.parsedate_to_datetime(value)
-    except (TypeError, ValueError):
+        try:
+            seconds = email.utils.parsedate_to_datetime(value).timestamp() - time.time()
+        except (TypeError, ValueError, OverflowError):
+            return None
+    if math.isnan(seconds):
         return None
-    return max(0.0, when.timestamp() - time.time())
+    return min(max(0.0, seconds), _LONGEST_REST_S)
 
 
 def _text(body: bytes, charset: str) -> str:
@@ -872,6 +896,29 @@ class Page:
     complete: bool
 
 
+def _ascii(url: str, parts: urllib.parse.SplitResult) -> str:
+    """``url`` as it goes on the wire: "/São_Paulo" is "/S%C3%A3o_Paulo", and a host outside
+    ASCII its IDNA name.
+
+    Raises:
+        HttpError: Its host has no such name, or it holds half a character.
+    """
+    if url.isascii():
+        return url
+    try:
+        netloc = parts.netloc
+        if not netloc.isascii():
+            host = (parts.hostname or "").encode("idna").decode("ascii")
+            netloc = host if parts.port is None else f"{host}:{parts.port}"
+        path, query = (
+            "".join(char if char.isascii() else urllib.parse.quote(char) for char in part)
+            for part in (parts.path, parts.query)
+        )
+    except UnicodeError as error:
+        raise HttpError(f"invalid URL {url!r}: {error}", kind="validation_error") from error
+    return urllib.parse.urlunsplit((parts.scheme, netloc, path, query, ""))
+
+
 def fetch_page(url: str, *, max_bytes: int, timeout_s: float = 10.0) -> Page:
     """GET any http(s) page a person approved; redirects stay on its host.
 
@@ -884,7 +931,7 @@ def fetch_page(url: str, *, max_bytes: int, timeout_s: float = 10.0) -> Page:
     if parts is None or not _web_origin(parts, _WEB_SCHEMES):
         msg = f"Invalid URL: {url!r}. Use an http:// or https:// URL without credentials."
         raise HttpError(msg, kind="validation_error")
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    request = urllib.request.Request(_ascii(url, parts), headers={"User-Agent": USER_AGENT})
     _, raw, charset, complete, _ = _fetch(
         request,
         timeout_s=timeout_s,

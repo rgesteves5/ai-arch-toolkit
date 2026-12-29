@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from ai_arch_toolkit.toolkit.memory._types import Node, SearchResult, _now_utc
 from ai_arch_toolkit.toolkit.memory._views import (
@@ -182,3 +182,56 @@ class TestCompositeScore:
             score=0.8,
         )
         assert composite_score(recent) > composite_score(old)
+
+    def test_a_node_dated_in_the_future_is_as_recent_as_one_of_now(self) -> None:
+        """A date a year ahead outscored everything, by 15 orders of magnitude."""
+        planned = make_node(id="planned", timestamp=_now_utc() + timedelta(days=365))
+        now = make_node(id="now", timestamp=_now_utc())
+        scores = [composite_score(SearchResult(node=node, score=0.5)) for node in (planned, now)]
+        assert abs(scores[0] - scores[1]) < 1e-6
+
+
+class TestTimesWithoutAZone:
+    """A time without a zone is read as UTC, which is what the store writes."""
+
+    async def test_every_query_by_time_takes_them(self):
+        store = GraphStore(NetworkXBackend())
+        now = datetime.now(UTC)
+        naive = now.replace(tzinfo=None)
+        await store.add(make_node(id="aware", timestamp=now - timedelta(minutes=5)))
+        await store.add(make_node(id="naive", timestamp=naive - timedelta(minutes=10)))
+        await store.add(make_node(id="old", timestamp=naive - timedelta(days=3)))
+        view = TemporalView(store)
+
+        assert [node.id for node in await view.recent()] == ["aware", "naive", "old"]
+        assert {node.id for node in await view.since(hours=1)} == {"aware", "naive"}
+        between = await view.between(naive - timedelta(minutes=12), naive)
+        assert {node.id for node in between} == {"aware", "naive"}
+        node = await store.get("naive")
+        assert node is not None
+        assert composite_score(SearchResult(node=node, score=1.0)) > 0.5
+
+
+class TestSyncWrappers:
+    def test_each_view_is_used_without_a_loop(self):
+        store = GraphStore(NetworkXBackend())
+        events, words = TemporalView(store, node_type="event"), SimilarityView(store)
+        first = events.append_sync({"text": "cat"}, source="user")
+        second = events.append_sync({"text": "dog"})
+
+        assert len(events.recent_sync()) == len(events.since_sync(hours=1)) == 2
+        start, end = datetime(2020, 1, 1), datetime(2100, 1, 1)
+        assert len(events.between_sync(start, end)) == 2
+        assert [result.node.id for result in words.find_sync("cat")] == [first.id]
+        assert words.similar_to_sync(first.id) == []
+
+        relations, properties = RelationalView(store), PropertyView(store)
+        assert [node.id for node in relations.neighbors_sync(first.id)] == [second.id]
+        assert len(relations.path_sync(first.id, second.id) or ()) == 2
+        relations.connect_sync(first.id, second.id, "LIKES")
+        assert len(relations.edges_sync(first.id)) == 2
+        assert relations.disconnect_sync(first.id, second.id, "LIKES")
+        assert [node.id for node in properties.by_source_sync("user")] == [first.id]
+        assert len(properties.by_confidence_sync()) == 2
+        assert properties.most_accessed_sync(k=1) and properties.least_accessed_sync(k=1)
+        assert properties.filter_sync(topic="none") == []

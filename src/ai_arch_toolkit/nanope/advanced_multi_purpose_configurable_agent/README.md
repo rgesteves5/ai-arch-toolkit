@@ -353,7 +353,7 @@ Example:
 from ai_arch_toolkit.nanope.advanced_multi_purpose_configurable_agent import (
     ConfigurableAgent,
 )
-from ai_arch_toolkit.toolkit.tools import wikipedia_search
+from ai_arch_toolkit.toolkit.tools import wiki_read, wiki_search
 
 agent = ConfigurableAgent(
     {
@@ -371,14 +371,14 @@ agent = ConfigurableAgent(
             "max_iterations": 8,
         },
         "tools": {
-            "enabled": ["wikipedia_search"],
+            "enabled": ["wiki_search", "wiki_read"],
         },
         "override_policy": {
             "allow": ["model.temperature", "limits.max_cost", "tools.enabled"],
             "deny": ["identity.name", "identity.description", "memory.private_enabled"],
         },
     },
-    tool_registry={"wikipedia_search": wikipedia_search},
+    tool_registry={"wiki_search": wiki_search, "wiki_read": wiki_read},
 )
 
 result = agent.run_sync(
@@ -416,16 +416,16 @@ uv run python -m ai_arch_toolkit.nanope.advanced_multi_purpose_configurable_agen
   --strategy react \
   --profiles web_researcher \
   --max-iterations 6 \
-  --tools wikipedia_search,wikipedia_article,define_word,math_eval,datetime_now
+  --tools wiki_search,wiki_read,wiktionary_entry,math_eval,datetime_now
 ```
 
 Use `--tools none` for a pure chat without tools.
 
 Use `--tools all` to expose all built-in chat tools.
 
-Dangerous tools (`run_command`, `python_repl`, `read_file`, `list_directory`, `search_files`,
-`http_get`, `scrape_text`) are blocked unless explicitly allowed. The flag also approves their
-calls, which the toolkit otherwise denies for lack of an approval handler:
+Dangerous tools (`run_command`, `python_repl`, `read_file`, `csv_read`, `list_directory`,
+`search_files`, `http_get`, `scrape_text`) are blocked unless explicitly allowed. The flag also
+approves their calls, which the toolkit otherwise denies for lack of an approval handler:
 
 ```bash
 uv run python -m ai_arch_toolkit.nanope.advanced_multi_purpose_configurable_agent \

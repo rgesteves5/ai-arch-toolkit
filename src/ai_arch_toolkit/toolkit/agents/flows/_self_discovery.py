@@ -9,7 +9,7 @@ from ai_arch_toolkit.core._llm import LLM
 from ai_arch_toolkit.core._state import StateSnapshot
 from ai_arch_toolkit.core._step import Result, Step
 from ai_arch_toolkit.core._tools._group import ToolGroup
-from ai_arch_toolkit.toolkit.agents.flows._common import FlowOptions, check_llm_kwargs
+from ai_arch_toolkit.toolkit.agents.flows._common import FlowOptions, check_llm_kwargs, task_text
 from ai_arch_toolkit.toolkit.agents.flows._keys import ANSWER, RESPONSE, TASK
 from ai_arch_toolkit.toolkit.agents.flows._react import run_react
 from ai_arch_toolkit.toolkit.flow._flow import Flow
@@ -146,6 +146,8 @@ def self_discovery_flow(
             llm_kwargs=extra or None,
             **options,
         )
+        if run.error is not None:
+            return Result(error=run.error)
         return Result(value=run.answer, artifacts={ANSWER: run.answer, RESPONSE: run.response})
 
     return Flow(
@@ -160,5 +162,4 @@ def self_discovery_flow(
 
 def self_discovery_initial_state(task: Content) -> dict[str, Any]:
     """Create the initial operational state for a self_discovery_flow."""
-    task_str = task if isinstance(task, str) else str(task)
-    return {TASK: task_str}
+    return {TASK: task_text(task)}

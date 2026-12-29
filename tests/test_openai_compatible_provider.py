@@ -15,11 +15,13 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from openai.types.chat import ChatCompletion
 from pydantic import BaseModel, Field
 
 from ai_arch_toolkit.core import Response, ThinkingBlock, ToolCall, tool_result, user
 from ai_arch_toolkit.core._content import document, image, system
-from ai_arch_toolkit.core._exceptions import APIError, RateLimitError, RequestError
+from ai_arch_toolkit.core._exceptions import APIError, RateLimitError, RequestError, ResponseError
+from ai_arch_toolkit.core._providers import create_provider
 from ai_arch_toolkit.core._providers._base import on_request, parse_tool_args
 from ai_arch_toolkit.core._providers._openai_compatible import (
     OpenAICompatibleProvider,
@@ -510,9 +512,10 @@ class TestParseSdkResponse:
         r = _parse_sdk_response(comp, "llama3.2")
         assert r.tool_calls == (ToolCall(id="tc_1", name="get_weather", input={"city": "NYC"}),)
 
-    def test_empty_choices(self):
+    def test_no_choices_is_an_error(self):
         comp = SimpleNamespace(choices=[], model="llama3.2", usage=None)
-        assert _parse_sdk_response(comp, "llama3.2").text == ""
+        with pytest.raises(ResponseError, match="no choices"):
+            _parse_sdk_response(comp, "llama3.2")
 
     async def test_cost_is_computed(self):
         client = _client(
@@ -703,7 +706,13 @@ def _batch_client(*, endpoint: str = "/v1/chat/completions", output: str = "") -
     client.files.content = AsyncMock(return_value=MagicMock(text=output))
     client.batches.create = AsyncMock(return_value=MagicMock(id="batch-1"))
     client.batches.retrieve = AsyncMock(
-        return_value=MagicMock(endpoint=endpoint, output_file_id="file-out", status="completed")
+        return_value=MagicMock(
+            endpoint=endpoint,
+            output_file_id="file-out",
+            error_file_id=None,
+            errors=None,
+            status="completed",
+        )
     )
     return client
 
@@ -739,3 +748,101 @@ class TestBatch:
         assert result.response is not None
         assert result.response.text == "Hi there"
         assert result.response.usage == Usage(input_tokens=10, output_tokens=5)
+
+
+class TestAnswersThatAreErrors:
+    """RD24: some servers report a failure in the body of a 200."""
+
+    @staticmethod
+    def _completion(**fields: Any) -> Any:
+        body = {"id": "x", "object": "chat.completion", "created": 1, "model": "m", "choices": []}
+        return ChatCompletion.model_construct(**{**body, "usage": None, **fields})
+
+    @pytest.mark.parametrize(
+        ("error", "kind", "says"),
+        [
+            ({"message": "No credits left", "code": 402}, APIError, "402"),
+            ({"message": "wait", "code": "429"}, RateLimitError, "wait"),
+            ({"message": "broke"}, ResponseError, "broke"),
+            ("broke", ResponseError, "broke"),
+        ],
+    )
+    async def test_its_error_is_raised(self, error: Any, kind: type, says: str) -> None:
+        client = _client(self._completion(error=error))
+        with pytest.raises(kind, match=says):
+            await complete(_provider(client=client), HI)
+
+    async def test_a_429_there_may_be_billed(self) -> None:
+        """The answer was under way: free, a cost cap would never stop the calls."""
+        completion = _sdk_completion(text="half", finish_reason="error")
+        completion.choices[0].error = {"message": "slow down", "code": 429}
+        with pytest.raises(RateLimitError, match="slow down") as failed:
+            await complete(_provider(client=_client(completion)), HI)
+        assert failed.value.delivery == "indeterminate"
+        assert failed.value.usage == Usage(input_tokens=10, output_tokens=5)
+
+    async def test_an_error_in_the_choice_is_raised(self) -> None:
+        completion = _sdk_completion(text="half", finish_reason="error")
+        completion.choices[0].error = {"message": "upstream down", "code": 502}
+        with pytest.raises(APIError, match="upstream down") as failed:
+            await complete(_provider(client=_client(completion)), HI)
+        assert failed.value.usage == Usage(input_tokens=10, output_tokens=5)
+
+
+class TestAnswersThatMissTheSchema:
+    """RD26: such an answer came back as a success, told only by a line in the log."""
+
+    class Person(BaseModel):
+        name: str
+
+    @pytest.mark.parametrize(
+        ("text", "parsed", "says"),
+        [
+            ('{"name": "Ana"}', Person(name="Ana"), ""),
+            ('{"name": 3}', {"name": 3}, "valid string"),
+            ("no JSON", None, "does not fit"),
+            ("", None, "no text"),
+        ],
+    )
+    async def test_the_response_says_why(self, text: str, parsed: Any, says: str) -> None:
+        response = await complete(
+            _provider(client=_client(_sdk_completion(text=text))),
+            HI,
+            output_schema=_resolve_output_schema(self.Person),
+        )
+        assert response.parsed == parsed
+        assert says in response.parse_error
+        assert bool(response.parse_error) == bool(says)
+
+    async def test_a_turn_that_calls_tools_is_not_an_answer(self) -> None:
+        call = {"id": "c", "name": "lookup", "arguments": "{}"}
+        response = await complete(
+            _provider(client=_client(_sdk_completion(text="", tool_calls=[call]))),
+            HI,
+            output_schema=_resolve_output_schema(self.Person),
+        )
+        assert response.parse_error == ""
+
+
+class TestOptions:
+    def test_an_effort_applies_on_its_own(self) -> None:
+        params = prepare(_provider(), HI, thinking_effort="low").params
+        assert params["reasoning_effort"] == "low"
+
+    def test_a_tool_choice_without_tools_is_not_sent(self) -> None:
+        assert "tool_choice" not in prepare(_provider(), HI, tool_choice="auto").params
+
+    def test_stop_sequences_go_under_the_name_the_server_takes(self) -> None:
+        assert prepare(_provider(), HI, stop_sequences=["END"]).params["stop"] == ["END"]
+        claude = create_provider("claude-sonnet-5-6", api_key="k")
+        params = prepare(claude, HI, stop="END", max_tokens=5).params
+        assert params["stop_sequences"] == ["END"]
+
+    @pytest.mark.parametrize("raw", ["null", "", " "])
+    def test_a_call_without_arguments(self, raw: str) -> None:
+        assert parse_tool_args(raw) == {}
+
+    @pytest.mark.parametrize("raw", ["[1, 2]", "5", '"x"'])
+    def test_arguments_that_are_no_object(self, raw: str) -> None:
+        """RC21: they broke ``Response.to_message()`` in the middle of a tool loop."""
+        assert parse_tool_args(raw) == {"_raw": raw}

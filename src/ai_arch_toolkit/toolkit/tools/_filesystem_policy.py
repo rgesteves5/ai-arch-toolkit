@@ -40,6 +40,7 @@ _DEFAULT_PATHS: Mapping[str, Mapping[str, FilesystemAction]] = {
     "read_file": {"path": "read"},
     "list_directory": {"path": "read"},
     "search_files": {"directory": "read"},
+    "csv_read": {"path": "read"},
     "write_file": {"path": "write"},
     "append_file": {"path": "write"},
     "make_directory": {"path": "write"},

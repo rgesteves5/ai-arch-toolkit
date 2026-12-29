@@ -9,6 +9,8 @@ Part 2 declares the same thing in a manifest and assembles it with
 ``agent_from_manifest``.
 """
 
+from __future__ import annotations
+
 import json
 import tempfile
 from pathlib import Path

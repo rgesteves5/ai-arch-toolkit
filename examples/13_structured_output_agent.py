@@ -4,6 +4,8 @@ A react_flow that uses tools to gather data and returns a typed JSON
 weather report via OutputSchema passed as an llm_kwarg.
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM, OutputSchema, State, ToolGroup
 from ai_arch_toolkit.toolkit.agents import react_flow, react_initial_state
 from ai_arch_toolkit.toolkit.tools import geocode, get_weather

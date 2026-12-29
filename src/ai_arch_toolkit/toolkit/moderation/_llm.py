@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import json
 import logging
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from ai_arch_toolkit.core._metering._admission import AdmissionDenied
 from ai_arch_toolkit.core._moderation import ModerationResult
+from ai_arch_toolkit.core._providers._base import json_of
 from ai_arch_toolkit.core._sync import _run_sync
 
 if TYPE_CHECKING:
@@ -29,6 +29,30 @@ Text to analyze:
 Respond with ONLY a JSON object (no markdown, no extra text):
 {{"flagged": true/false, "categories": ["list of violated categories or empty"], \
 "explanation": "brief reason"}}"""
+
+
+_VERDICTS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "no": False}
+
+
+def _verdict(data: Any) -> ModerationResult:
+    """The classifier's answer. A weaker model writes the verdict as text, or as 0 or 1, and the
+    one category as text.
+
+    Raises:
+        KeyError, TypeError, ValueError: It gave no verdict that reads as true or false.
+    """
+    flagged = data["flagged"]
+    said = _VERDICTS.get(str(flagged).strip().lower())
+    if said is None:
+        raise ValueError(f"'flagged' must be true or false, got {flagged!r}")
+    categories = data.get("categories") or []
+    if isinstance(categories, str):
+        categories = [categories]
+    return ModerationResult(
+        flagged=said,
+        categories=[str(category) for category in categories],
+        explanation=str(data.get("explanation") or ""),
+    )
 
 
 class LLMModerator:
@@ -65,13 +89,8 @@ class LLMModerator:
         )
         try:
             response = await self._llm.complete(prompt, json_mode=True)
-            data = json.loads(response.text)
-            return ModerationResult(
-                flagged=bool(data["flagged"]),
-                categories=list(data.get("categories", [])),
-                explanation=str(data.get("explanation", "")),
-            )
-        except (json.JSONDecodeError, KeyError, TypeError) as exc:
+            return _verdict(json_of(response.text))
+        except (ValueError, KeyError, TypeError) as exc:
             logger.warning("LLMModerator: failed to parse classifier response: %s", exc)
             return self._fail_result()
         except AdmissionDenied:

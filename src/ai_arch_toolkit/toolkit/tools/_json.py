@@ -8,16 +8,24 @@ unless the file is huge, and the footer reads on (D39).
 from __future__ import annotations
 
 import csv
+import io
 import itertools
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Annotated, TextIO
+from typing import Annotated, BinaryIO, TextIO
 
 from ai_arch_toolkit.core import Range, ToolResult, tool
 from ai_arch_toolkit.core._tools._result import ToolFailure
-from ai_arch_toolkit.toolkit.tools._filesystem import _is_regular_file, path_failure
+from ai_arch_toolkit.toolkit.tools._filesystem import (
+    NotRegular,
+    _is_regular_file,
+    bound_like,
+    expanded,
+    open_within,
+    path_failure,
+)
+from ai_arch_toolkit.toolkit.tools._filesystem_policy import FilesystemPolicy, checked
 from ai_arch_toolkit.toolkit.tools._window import list_window
 
 _DEFAULT_MAX_ROWS = 100
@@ -30,6 +38,7 @@ _PAD_CHARS = 40
 # The rows after a page are counted up to here: past it, the heading says "at least", so a page
 # never parses a huge file to its end (the parser reads about 80 MB/s, so 0.6 s at most).
 _COUNT_CHARS = 50_000_000
+_CSV_REASON = "Reading CSV files can expose secrets or private data."
 # The keys of an object a not_found names.
 _KEYS_NAMED = 20
 
@@ -72,9 +81,9 @@ def json_extract(json_string: str, path: str) -> str:
                 "use a key for an object and a number in brackets for a list",
             ) from e
 
-    if isinstance(current, (dict, list)):
-        return json.dumps(current, indent=2, ensure_ascii=False)
-    return str(current)
+    if isinstance(current, str):
+        return current
+    return json.dumps(current, indent=2, ensure_ascii=False)
 
 
 def _holds(value: object) -> str:
@@ -126,7 +135,7 @@ def _parse_path(path: str) -> list[str | int]:
     capability="filesystem",
     risk_level="high",
     requires_approval=True,
-    approval_reason="Reading CSV files can expose secrets or private data.",
+    approval_reason=_CSV_REASON,
 )
 def csv_read(
     path: str,
@@ -145,17 +154,39 @@ def csv_read(
             regular file, a malformed path or not readable CSV; upstream when the filesystem
             refuses it.
     """
-    p = Path(path).expanduser()
     try:
+        p = expanded(path)
         if not _is_regular_file(p):
-            raise ToolFailure(
-                "validation_error", f"{path!r} is not a file; pass a CSV file's path"
-            )
-        with p.open(encoding="utf-8", errors="replace", newline="") as handle:
-            table = _page(_Lines(handle), offset, max_rows)
+            raise ToolFailure("validation_error", _not_a_csv(path))
+        with p.open("rb") as raw:
+            return _read(raw, path, offset, max_rows)
     except (OSError, ValueError) as e:
         raise path_failure(e, "read", path) from e
-    return _answer(path, table, offset)
+
+
+def _not_a_csv(path: str) -> str:
+    return f"{path!r} is not a file; pass a CSV file's path"
+
+
+def _read(raw: BinaryIO, path: str, offset: int, max_rows: int) -> ToolResult:
+    # utf-8-sig: the mark Excel starts a file with is no part of the first column's name.
+    with io.TextIOWrapper(raw, encoding="utf-8-sig", errors="replace", newline="") as handle:
+        return _answer(path, _page(_Lines(handle), offset, max_rows), offset)
+
+
+def bound_csv_read(policy: FilesystemPolicy) -> Callable[..., ToolResult]:
+    """``csv_read`` bound to ``policy``'s read roots, as :func:`bound_reads` binds the others."""
+
+    def read(path: str, offset: int = 0, max_rows: int = _DEFAULT_MAX_ROWS) -> ToolResult:
+        canonical = checked(policy, path, "read")
+        try:
+            return _read(open_within(policy, canonical), str(canonical), offset, max_rows)
+        except NotRegular as e:
+            raise ToolFailure("validation_error", _not_a_csv(str(canonical))) from e
+        except (OSError, ValueError) as e:
+            raise path_failure(e, "read", str(canonical)) from e
+
+    return bound_like(csv_read, _CSV_REASON, read)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

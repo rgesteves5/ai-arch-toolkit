@@ -3,23 +3,25 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import contextlib
 import copy
 import dataclasses
 import json
 import logging
+import math
 import re
+import threading
+import time
 import uuid
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Callable, Hashable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields
-from typing import Any, Literal, cast
+from email.utils import parsedate_to_datetime
+from typing import Any, ClassVar, Literal, cast
 
-from ai_arch_toolkit.core._content import CachePart, ImagePart
+from ai_arch_toolkit.core._content import DocumentPart, ImagePart
 from ai_arch_toolkit.core._exceptions import (
     Delivery,
     ProviderError,
@@ -30,6 +32,7 @@ from ai_arch_toolkit.core._exceptions import (
 )
 from ai_arch_toolkit.core._images import ImageRequest
 from ai_arch_toolkit.core._middleware import Request
+from ai_arch_toolkit.core._parts import content_parts, part_text
 from ai_arch_toolkit.core._pricing import _estimate_response_cost
 from ai_arch_toolkit.core._response import (
     OutputSchema,
@@ -86,9 +89,11 @@ def refused_or_unread(exc: Exception, *, sent: bool) -> RequestError | ResponseE
 
 @dataclass(slots=True)
 class Dispatch:
-    """Whether one call's request has been handed to the transport."""
+    """Whether one call's request has been handed to the transport, and how many HTTP requests
+    were: more than one for an answer the SDK fetches in parts."""
 
     sent: bool = False
+    requests: int = 0
 
 
 _dispatch: ContextVar[Dispatch | None] = ContextVar("provider_dispatch", default=None)
@@ -111,47 +116,60 @@ async def on_request(request: object) -> None:
     """An ``httpx``/``httpx2`` request event hook: the SDK hands a built request to the
     transport. Adapters install it on their SDK's HTTP client."""
     mark_dispatched()
+    current = _dispatch.get()
+    if current is not None:
+        current.requests += 1
 
 
 def _parse_retry_after(value: str | None) -> float | None:
     """Parse a retry-after header value to seconds.
 
-    Handles numeric seconds (int or float). Returns None if missing or unparseable.
+    A number of seconds, or an HTTP date (RFC 9110, section 10.2.3). Returns None if missing or
+    unparseable.
     """
     if value is None:
         return None
     try:
-        return float(value)
+        seconds = float(value)
     except (ValueError, TypeError):
-        logger.debug("Could not parse retry-after header: %r", value)
-        return None
+        try:
+            seconds = parsedate_to_datetime(value).timestamp() - time.time()
+        except (ValueError, TypeError):
+            logger.debug("Could not parse retry-after header: %r", value)
+            return None
+    return max(0.0, seconds) if math.isfinite(seconds) else None
+
+
+# One lock for every provider, held while a client is built: one of its own would keep an ``LLM``
+# that has not been used from being copied.
+_CLIENTS = threading.Lock()
 
 
 class LoopAwareClientCache:
-    """Build an async SDK client on first use, and rebuild it when its event loop dies.
+    """Build an async SDK client on first use, one for each live event loop.
 
     Building a provider does no work bound to an event loop (G-17): an app may build its ``LLM``
     in a worker thread or before its loop runs, and a gRPC aio channel (xAI's) cannot be created
     outside a running loop. Providers install a factory with ``_install_client``; the ``_client``
     property builds the client when it is first read, which in a call is inside the loop.
 
-    The sync wrappers drive every call through a fresh ``asyncio.run()`` loop that is closed
-    afterwards. An async SDK client binds its connection pool (httpx2, gRPC aio) to the loop that
-    served its first request, so the next call, on a new loop, would fail with a connection error:
-    ``_client`` rebuilds it from the factory once the loop it served is closed. A client assigned
-    directly (``provider._client = mock`` in tests) has no factory and is never replaced. Using
-    one provider from two concurrently *live* loops remains unsupported.
+    An async SDK client binds its connection pool (httpx2, gRPC aio) to the loop that served its
+    first request, and fails on any other. The sync wrappers drive every call through a fresh
+    ``asyncio.run()`` loop, closed afterwards, and inside a running loop (Jupyter, FastAPI) that
+    second loop runs beside the first: each loop gets its own client, and a closed loop's is
+    dropped. A client assigned directly (``provider._client = mock`` in tests) has no factory and
+    serves every loop.
     """
 
-    _client_value: Any = None
+    _client_value: Any = None  # assigned directly, or built before any loop ran
     _client_factory: Callable[[], Any] | None = None
-    _client_loop: asyncio.AbstractEventLoop | None = None
+    _loop_clients: dict[asyncio.AbstractEventLoop, Any]
 
     def _install_client(self, factory: Callable[[], Any]) -> None:
         """Install the factory of the SDK client, which ``_client`` builds on first use."""
         self._client_value = None
         self._client_factory = factory
-        self._client_loop = None
+        self._loop_clients = {}
 
     @property
     def _client(self) -> Any:
@@ -162,39 +180,56 @@ class LoopAwareClientCache:
             loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
         except RuntimeError:
             loop = None
-        if self._client_value is None:
-            self._client_value = factory()
-            self._client_loop = loop
-        elif loop is not None:
-            if self._client_loop is None:
-                self._client_loop = loop
-            elif self._client_loop is not loop and self._client_loop.is_closed():
-                # The dead loop's pool cannot be closed without its loop —
-                # drop the old client and start fresh on this one.
-                self._client_value = factory()
-                self._client_loop = loop
-        return self._client_value
+        with _CLIENTS:
+            if loop is None:
+                if self._client_value is None:
+                    self._client_value = factory()
+                return self._client_value
+            self._drop_closed_loops()
+            if loop not in self._loop_clients:
+                # A client built before any loop ran belongs to the first that uses it.
+                early, self._client_value = self._client_value, None
+                self._loop_clients[loop] = factory() if early is None else early
+            return self._loop_clients[loop]
 
     @_client.setter
     def _client(self, value: Any) -> None:
         self._client_value = value
         self._client_factory = None
-        self._client_loop = None
+
+    def _drop_closed_loops(self) -> None:
+        """Forget the clients of closed loops: their connections died with the loop, and closing
+        them from another would touch the dead one."""
+        for loop in [loop for loop in self._loop_clients if loop.is_closed()]:
+            del self._loop_clients[loop]
 
     async def close(self) -> None:
-        """Close the SDK client, if one was built: a provider that never ran built none.
+        """Close the SDK clients that were built: a provider that never ran built none.
 
-        A client whose event loop has closed (a sync call's) is dropped instead: its connections
-        died with that loop, and closing them from this one would touch the dead loop. A later
-        call builds a new client.
+        The client of a loop running in another thread is closed there, without waiting for it. A
+        later call builds a new client.
         """
-        client, loop = self._client_value, self._client_loop
-        if client is None:
+        if self._client_factory is None:
+            if self._client_value is not None:
+                await self._close_client(self._client_value)
             return
-        if loop is not None and loop.is_closed():
-            self._client_value = None
-            return
-        await self._close_client(client)
+        with _CLIENTS:
+            self._drop_closed_loops()
+            clients, self._loop_clients = self._loop_clients, {}
+            early, self._client_value = self._client_value, None
+        here = asyncio.get_running_loop()
+        own = [early] if early is not None else []
+        for loop, client in clients.items():
+            if loop is here or not loop.is_running():  # an idle loop may never run again
+                own.append(client)
+                continue
+            closing = self._close_client(client)
+            try:
+                asyncio.run_coroutine_threadsafe(closing, loop)
+            except RuntimeError:  # it closed meanwhile
+                closing.close()
+        for client in own:
+            await self._close_client(client)
 
     async def _close_client(self, client: Any) -> None:
         """Close ``client``; an SDK whose client closes another way overrides this."""
@@ -327,6 +362,9 @@ class BaseProvider[P, F](ABC):
     """
 
     _model: str
+    # Whether the SDK may fetch one answer with several requests, each billed: a failure after the
+    # first is then never free, whatever its own status says.
+    _answers_in_parts: ClassVar[bool] = False
 
     @classmethod
     def model_facts(cls, model: str) -> AdapterFacts:
@@ -434,6 +472,8 @@ class BaseProvider[P, F](ABC):
             error = self.map_error(exc, sent=dispatch.sent)
             if error is None:
                 raise
+            if self._answers_in_parts and dispatch.requests > 1:
+                error.delivery = "indeterminate"  # the parts before this one were billed
             raise error from exc
         finally:
             _dispatch.reset(token)
@@ -444,6 +484,8 @@ class BaseProvider[P, F](ABC):
         try:
             response = self.assemble(final, prepared)
             usage = self.usage(final)
+        except ProviderError:  # an answer that says it failed
+            raise
         except Exception as exc:
             raise ResponseError(f"could not read the provider's response: {exc!r}") from exc
         cost = response.provider_cost
@@ -454,6 +496,7 @@ class BaseProvider[P, F](ABC):
             usage=usage or Usage(),
             cost=cost,
             tool_calls=named_calls(response.tool_calls),
+            parse_error=_parse_error(response, getattr(prepared, "output_schema", None)),
         )
         return Answer(response, usage_reported=usage is not None)
 
@@ -589,8 +632,10 @@ _OPTION_NAMES = frozenset(option.name for option in fields(Options)) - {"params"
 def parse_options(kwargs: Mapping[str, Any], forwarded: frozenset[str], provider: str) -> Options:
     """Split a request's kwargs into the toolkit's options and the SDK parameters ``forwarded``.
 
-    Any other keyword is ignored with a warning that names ``provider``.
+    ``stop`` and ``stop_sequences`` are one parameter under two names: either reaches a provider
+    that takes the other. Any other keyword is ignored with a warning that names ``provider``.
     """
+    kwargs = _named_stop(kwargs, forwarded)
     unknown = set(kwargs) - forwarded - _OPTION_NAMES
     if unknown:
         warnings.warn(
@@ -603,10 +648,20 @@ def parse_options(kwargs: Mapping[str, Any], forwarded: frozenset[str], provider
     return Options(**options, params=params)
 
 
+def _named_stop(kwargs: Mapping[str, Any], forwarded: frozenset[str]) -> Mapping[str, Any]:
+    """``kwargs`` with the stop sequences under the name ``forwarded`` has for them."""
+    for given, taken in (("stop", "stop_sequences"), ("stop_sequences", "stop")):
+        stop = kwargs.get(given)
+        if stop is not None and given not in forwarded and taken in forwarded:
+            sequences = [stop] if isinstance(stop, str) else stop
+            return {taken: sequences, **{k: v for k, v in kwargs.items() if k != given}}
+    return kwargs
+
+
 _JSON_FENCE = re.compile(r"```(?:json)?\s*\n?(.*?)\n?\s*```", re.DOTALL)
 
 
-def _json_of(text: str) -> Any:
+def json_of(text: str) -> Any:
     """The JSON value of ``text``, or of a Markdown code fence in it; raises ``ValueError``."""
     try:
         return json.loads(text)
@@ -621,10 +676,11 @@ def parse_structured(text: str, schema: OutputSchema) -> Any:
     """``text`` as the structured output ``schema`` asks for, validated into its model if any.
 
     JSON inside a Markdown code fence is accepted. ``None`` when the text holds no JSON; the plain
-    data when it does not validate against the schema's Pydantic model.
+    data when it does not validate against the schema's Pydantic model. ``Response.parse_error``
+    says so in both cases.
     """
     try:
-        data = _json_of(text.strip())
+        data = json_of(text.strip())
     except ValueError:
         logger.warning("Failed to parse structured output as JSON")
         return None
@@ -635,6 +691,25 @@ def parse_structured(text: str, schema: OutputSchema) -> Any:
     except Exception:
         logger.warning("Failed to validate structured output against schema")
         return data
+
+
+def _parse_error(response: Response, schema: OutputSchema | None) -> str:
+    """Why an answer that should fit ``schema`` does not; empty when it does, when none was asked
+    for, and for a turn that calls tools instead of answering."""
+    if schema is None or response.tool_calls:
+        return ""
+    model = schema.model_class
+    if response.parsed is not None and (model is None or isinstance(response.parsed, model)):
+        return ""
+    if not response.text:
+        return f"the answer has no text (stop reason: {response.stop_reason or 'none given'})"
+    try:
+        data = json_of(response.text)
+        if model is not None:
+            cast("Any", model).model_validate(data)
+    except Exception as exc:
+        return f"the answer does not fit the schema {schema.name!r}: {exc}"
+    return ""  # the JSON value null
 
 
 def merge_system_prompts(*parts: str | None) -> str | None:
@@ -662,26 +737,21 @@ def system_content_text(content: Any) -> str:
     marker; the others send its text.
 
     Raises:
-        TypeError: The content holds an image, a document, or anything else that is not text.
+        RequestError: The content holds an image, a document, or anything else that is not text.
     """
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list | tuple):
-        texts = (_system_part_text(part) for part in content)
-        return "\n\n".join(text for text in texts if text)
-    return _system_part_text(content)
+    parts = content_parts(content)
+    if isinstance(parts, str):
+        return parts
+    return "\n\n".join(text for part in parts if (text := _system_part_text(part)))
 
 
 def _system_part_text(part: Any) -> str:
-    if isinstance(part, str):
-        return part
-    if isinstance(part, CachePart):
-        return part.content
-    msg = (
-        f"a system message takes text or cache() parts, not {type(part).__name__}; "
-        "send images and documents in a user message"
-    )
-    raise TypeError(msg)
+    if isinstance(part, ImagePart | DocumentPart):
+        raise RequestError(
+            f"a system message takes text or cache() parts, not {type(part).__name__}; "
+            "send images and documents in a user message"
+        )
+    return part_text(part)
 
 
 def image_prompt(request: Request) -> tuple[str, list[ImagePart]]:
@@ -718,53 +788,21 @@ def image_prompt(request: Request) -> tuple[str, list[ImagePart]]:
     return prompt, images
 
 
-def image_bytes(part: ImagePart) -> bytes:
-    """The bytes of an input image given as bytes, base64 text or a ``data:`` URL.
-
-    Raises:
-        RequestError: The image is a web URL (the provider takes the file itself) or its text is
-            not base64.
-    """
-    source = part.source
-    if isinstance(source, bytes):
-        return source
-    if source.startswith(("https://", "http://")):
-        raise RequestError("this provider uploads the image file: pass its bytes, not a URL")
-    encoded = source.split(",", 1)[1] if source.startswith("data:") else source
-    try:
-        return base64.b64decode(encoded, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise RequestError("an image source string must be base64 or a data: URL") from exc
-
-
-_SIGNATURES = (
-    (b"\x89PNG\r\n\x1a\n", "image/png"),
-    (b"\xff\xd8\xff", "image/jpeg"),
-    (b"GIF8", "image/gif"),
-)
-
-
-def image_media_type(data: bytes, declared: str | None = None) -> str:
-    """The MIME type of image bytes by their signature, else the provider's ``declared`` one."""
-    for signature, media_type in _SIGNATURES:
-        if data.startswith(signature):
-            return media_type
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp"
-    return declared or "application/octet-stream"
-
-
 def parse_tool_args(raw_args: str | dict[str, Any]) -> dict[str, Any]:
-    """Parse tool call arguments (may be JSON string or dict); empty text is a call without
-    arguments, as an OpenAI-compatible server may send for a tool that takes none."""
+    """Parse tool call arguments (may be JSON string or dict); empty text and ``null`` are a call
+    without arguments, as an OpenAI-compatible server may send for a tool that takes none. What is
+    not a JSON object is kept under ``_raw``, where the tool's schema refuses it."""
     if isinstance(raw_args, dict):
         return raw_args
     if isinstance(raw_args, str) and not raw_args.strip():
         return {}
     try:
-        return json.loads(raw_args)
+        args = json.loads(raw_args)
     except (json.JSONDecodeError, TypeError):
         return {"_raw": raw_args}
+    if args is None:
+        return {}
+    return args if isinstance(args, dict) else {"_raw": raw_args}
 
 
 def strict_schema(schema: dict[str, Any]) -> dict[str, Any]:

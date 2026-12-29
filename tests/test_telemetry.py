@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-import time
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from ai_arch_toolkit.core._exceptions import APIError
 from ai_arch_toolkit.core._middleware import Request
 from ai_arch_toolkit.core._response import Response, Usage
 from ai_arch_toolkit.core._telemetry import TracingMiddleware
+from tests.fake_provider import fake_llm
 
 
 def _make_request(**overrides):
@@ -63,26 +66,52 @@ class TestTracingMiddlewareWithOtel:
         result = mw.before(request)
 
         mock_tracer.start_span.assert_called_once()
-        assert "_otel_span" in result.kwargs
-        assert "_otel_start" in result.kwargs
+        assert result.kwargs == {}  # nothing of the span reaches the provider
 
-    def test_after_sets_attributes_and_ends_span(self):
-        mock_span = MagicMock()
-        request = _make_request(
-            kwargs={"_otel_span": mock_span, "_otel_start": time.monotonic()},
-        )
-        response = _make_response()
+    @patch("ai_arch_toolkit.core._telemetry._HAS_OTEL", True)
+    @patch("ai_arch_toolkit.core._telemetry.trace", create=True)
+    async def test_a_call_ends_its_span_with_its_usage(self, mock_trace):
+        span = mock_trace.get_tracer.return_value.start_span.return_value
+        llm, provider = fake_llm(_make_response())
+        llm._middleware = [TracingMiddleware()]
 
-        mw = TracingMiddleware.__new__(TracingMiddleware)
-        mw._tracer = None  # not needed for after()
+        await llm.complete("hi")
 
-        result = mw.after(request, response)
+        assert not any(name.startswith("_") for name in provider.last.kwargs)
+        span.set_attribute.assert_any_call("llm.input_tokens", 10)
+        span.set_attribute.assert_any_call("llm.output_tokens", 20)
+        span.end.assert_called_once()
 
-        assert result is response
-        mock_span.set_attribute.assert_any_call("llm.input_tokens", 10)
-        mock_span.set_attribute.assert_any_call("llm.output_tokens", 20)
-        mock_span.set_attribute.assert_any_call("llm.cost", 0.001)
-        mock_span.end.assert_called_once()
+    @patch("ai_arch_toolkit.core._telemetry._HAS_OTEL", True)
+    @patch("ai_arch_toolkit.core._telemetry.trace", create=True)
+    async def test_a_failed_call_ends_its_span_too(self, mock_trace):
+        span = mock_trace.get_tracer.return_value.start_span.return_value
+        failure = APIError(400, "no")
+        llm, _ = fake_llm(failure)
+        llm._middleware = [TracingMiddleware()]
+
+        with pytest.raises(APIError):
+            await llm.complete("hi")
+
+        span.record_exception.assert_called_once_with(failure)
+        span.end.assert_called_once()
+
+    @patch("ai_arch_toolkit.core._telemetry._HAS_OTEL", True)
+    @patch("ai_arch_toolkit.core._telemetry.trace", create=True)
+    async def test_a_call_another_hook_stops_ends_its_span(self, mock_trace):
+        class Refuses:
+            def before(self, request):
+                raise PermissionError("blocked")
+
+        span = mock_trace.get_tracer.return_value.start_span.return_value
+        llm, provider = fake_llm()
+        llm._middleware = [TracingMiddleware(), Refuses()]
+
+        with pytest.raises(PermissionError):
+            await llm.complete("hi")
+
+        assert provider.calls == 0
+        span.end.assert_called_once()
 
 
 class TestTracingMiddlewareAsync:

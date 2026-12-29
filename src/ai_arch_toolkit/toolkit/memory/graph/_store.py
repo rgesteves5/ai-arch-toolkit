@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from ai_arch_toolkit.core._persistence import load_json_object
+from ai_arch_toolkit.core._sync import _run_sync
 from ai_arch_toolkit.core.graph._facade import GraphFacade, check_payload, edges_from
 from ai_arch_toolkit.toolkit.memory._types import (
     EmbedFn,
@@ -38,8 +39,7 @@ class GraphStore(GraphFacade[Node]):
     """Primary interface for the memory graph.
 
     Coordinates a graph backend, optional vector index, and optional embedding
-    function. Handles auto-embedding, access tracking, type indexing, and
-    persistence.
+    function. Handles auto-embedding, access tracking, and persistence.
     """
 
     __slots__ = ("_backend", "_embed", "_index")
@@ -97,10 +97,12 @@ class GraphStore(GraphFacade[Node]):
 
     async def update(self, node_id: NodeID, **attrs: Any) -> Node | None:
         """Update node attributes. Re-embeds if content changes."""
-        changed = await self._update(node_id, attrs)
-        if changed is None:
+        old = await self._backend.get_node(node_id)
+        if old is None:
             return None
-        old, updated = changed
+        updated = await self._backend.update_node(node_id, **attrs)
+        if updated is None:
+            return None
         if "content" not in attrs or self._embed is None:
             return updated
         return await self._reembed(updated, self._embed, stale=old.embedding is not None)
@@ -131,12 +133,13 @@ class GraphStore(GraphFacade[Node]):
         return removed
 
     async def clear(self, *, type: NodeType | None = None) -> int:
-        """Clear nodes. Updates type index and vector index accordingly."""
-        ids = self._indexed_ids(type)  # before clearing: the vector index is cleaned after
+        """Clear nodes, and their entries in the vector index."""
+        # Read before clearing: the vector index is cleaned after.
+        nodes = [] if self._index is None else await self._backend.list_nodes(type=type)
         count = await super().clear(type=type)
         if self._index is not None:
-            for node_id in ids:
-                await self._index.remove(node_id)
+            for node in nodes:
+                await self._index.remove(node.id)
         return count
 
     # --- Search ---
@@ -161,21 +164,29 @@ class GraphStore(GraphFacade[Node]):
                 return [SearchResult(node=n, score=1.0) for n in native]
             # Fall back to index
             if self._index is not None:
-                pairs = await self._index.search(query_embedding, k=k * 2)
-                results: list[SearchResult] = []
-                for nid, score in pairs:
-                    node = await self._backend.get_node(nid)
-                    if node is None:
-                        continue
-                    if type is not None and node.type != type:
-                        continue
-                    results.append(SearchResult(node=node, score=score))
-                    if len(results) >= k:
-                        break
-                return results
+                return await self._indexed(self._index, query_embedding, type, k)
         # Keyword fallback
         nodes = await self._backend.search_content(query, type=type, k=k)
         return [SearchResult(node=n, score=1.0) for n in nodes]
+
+    async def _indexed(
+        self, index: VectorIndex, embedding: list[float], type: NodeType | None, k: int
+    ) -> list[SearchResult]:
+        """The ``k`` nearest nodes of ``type``: the index knows no types, so it is asked for more
+        until enough of them are of this one, or it has no more."""
+        results: list[SearchResult] = []
+        asked, read = max(k, 1) * 2, 0
+        while True:
+            pairs = await index.search(embedding, k=asked)
+            for node_id, score in pairs[read:]:
+                node = await self._backend.get_node(node_id)
+                if node is not None and (type is None or node.type == type):
+                    results.append(SearchResult(node=node, score=score))
+                if len(results) >= k:
+                    return results[:k]
+            if len(pairs) < asked:
+                return results
+            asked, read = asked * 4, len(pairs)
 
     # --- Persistence ---
 
@@ -227,6 +238,35 @@ class GraphStore(GraphFacade[Node]):
         """Load a graph from a JSON file."""
         data = load_json_object(path)
         return await cls.from_dict(data, backend, embed=embed, index=index)
+
+    # --- Sync wrappers (with the facade's) ---
+
+    def search_sync(
+        self, query: str, *, type: NodeType | None = None, k: int = 5
+    ) -> Sequence[SearchResult]:
+        return _run_sync(self.search(query, type=type, k=k))
+
+    @classmethod
+    def from_dict_sync(
+        cls,
+        data: dict[str, Any],
+        backend: MemoryBackend,
+        *,
+        embed: EmbedFn | None = None,
+        index: VectorIndex | None = None,
+    ) -> GraphStore:
+        return _run_sync(cls.from_dict(data, backend, embed=embed, index=index))
+
+    @classmethod
+    def load_sync(
+        cls,
+        path: str | Path,
+        backend: MemoryBackend,
+        *,
+        embed: EmbedFn | None = None,
+        index: VectorIndex | None = None,
+    ) -> GraphStore:
+        return _run_sync(cls.load(path, backend, embed=embed, index=index))
 
 
 def _memory_node(record: dict[str, Any]) -> Node:

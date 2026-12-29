@@ -7,7 +7,7 @@ import asyncio
 import contextvars
 import threading
 import time
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -21,6 +21,10 @@ from tests.fake_provider import MODEL, FakeProvider, Reply, fake_llm
 from tests.flow.event_grammar import steps_story
 
 HELLO = Response(text="Hello", usage=Usage(input_tokens=3, output_tokens=2), model=MODEL)
+
+
+# Its artifacts are not a mapping: the engine cannot record it, and the exception leaves the run.
+NOT_READABLE = Result(value="late", artifacts=cast(Any, 5))
 
 
 def _streaming_llm() -> tuple[Any, FakeProvider]:
@@ -199,9 +203,9 @@ class TestEveryStepThatStartsEnds:
             await asyncio.sleep(10)
             return Result(value="late")
 
-        async def broken(snap: StateSnapshot) -> Any:
+        async def broken(snap: StateSnapshot) -> Result:
             await asyncio.sleep(0.01)
-            return "not a Result"  # the engine trips on it: a bug that leaves the engine
+            return NOT_READABLE  # the engine trips on it: a bug that leaves the engine
 
         flow = Flow(
             FlowStep(step=Step(name="slow", fn=slow)),
@@ -211,7 +215,7 @@ class TestEveryStepThatStartsEnds:
         )
         events: list[FlowEvent] = []
 
-        with pytest.raises(AttributeError):
+        with pytest.raises(TypeError):
             async for event in flow.iter(State()):
                 events.append(event)
 
@@ -307,9 +311,9 @@ class TestWhatTheReviewFound:
             await gate.wait()
             return Result(value="a")
 
-        async def buggy(snap: StateSnapshot) -> Any:
+        async def buggy(snap: StateSnapshot) -> Result:
             await gate.wait()
-            return "not a Result"
+            return NOT_READABLE
 
         async def slow(snap: StateSnapshot) -> Result:
             await asyncio.sleep(10)
@@ -325,7 +329,7 @@ class TestWhatTheReviewFound:
         )
         events: list[FlowEvent] = []
 
-        with pytest.raises(AttributeError):
+        with pytest.raises(TypeError):
             async for event in flow.iter(State()):
                 events.append(event)
                 if sum(e.type == "step_start" for e in events) == 2 and not gate.is_set():

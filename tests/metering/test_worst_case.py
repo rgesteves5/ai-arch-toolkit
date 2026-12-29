@@ -17,6 +17,7 @@ from ai_arch_toolkit.core import (
     web_search,
 )
 from ai_arch_toolkit.core._exceptions import APIError
+from ai_arch_toolkit.core._metering._cost import Cost
 from ai_arch_toolkit.core._metering._worst_case import (
     CHARS_PER_TOKEN,
     IMAGE_OUTPUT_TOKEN_ALLOWANCE,
@@ -65,6 +66,20 @@ def test_what_cannot_be_priced_has_no_worst_case() -> None:
             raise RuntimeError("no price")
 
     assert worst_case(_llm(), Raising()) is None
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_a_pricer_without_cache_prices_holds_the_plain_input(raises: bool) -> None:
+    class Plain:
+        def price(self, request, usage):
+            if usage.cache_write_tokens:
+                if raises:
+                    raise ValueError("no price for a cache")
+                return Cost.unknown("no price for a cache")
+            return Cost.known(Money.from_usd(usage.input_tokens * 0.01))
+
+    found = worst_case(_llm(input_token_bound=5, declared_max_output_tokens=1), Plain())
+    assert found is not None and found.cost == Money.from_usd(0.05)
 
 
 async def test_a_measured_failure_is_bounded_by_its_worst_case() -> None:

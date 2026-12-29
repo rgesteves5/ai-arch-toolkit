@@ -8,6 +8,7 @@ from ai_arch_toolkit.core._response import ToolCall
 from ai_arch_toolkit.core._tools._decorator import tool
 from ai_arch_toolkit.core._tools._executor import execute_tool
 from ai_arch_toolkit.core._tools._result import ToolResult
+from ai_arch_toolkit.toolkit.tools import _window
 from ai_arch_toolkit.toolkit.tools._window import (
     Window,
     find_window,
@@ -215,3 +216,19 @@ class TestResult:
 
         assert result.ok and str(result.value).startswith(TEXT[1000:1020])
         assert result.metadata["window"]["first"] == 1000
+
+
+class TestFindWindowWork:
+    def test_only_the_matches_shown_are_worked_on(self, monkeypatch) -> None:
+        looked: list[int] = []
+        around = _window._around
+
+        def counted(text: str, start: int, end: int, context: int) -> tuple[int, int]:
+            looked.append(start)
+            return around(text, start, end, context)
+
+        monkeypatch.setattr(_window, "_around", counted)
+        window = find_window("some e words\n" * 5_000, "e", limit=1_000)
+
+        assert window.total == 10_000 and window.first == 1
+        assert len(looked) < 1_000

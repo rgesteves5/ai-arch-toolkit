@@ -161,3 +161,62 @@ def _refused(tool, *args) -> str:
         tool(*args)
     assert caught.value.error.type == "validation_error"
     return caught.value.error.message
+
+
+class TestMathAnswers:
+    @pytest.mark.parametrize(
+        ("expression", "answer"),
+        [
+            ("1e23", "1e+23"),  # not the 99999999999999991611392 its float holds
+            ("6 / 2", "3"),
+            ("2.0 ** 53", "9007199254740992"),
+            ("10 ** 20", "100000000000000000000"),
+            ("inf", "inf"),
+            ("round(sin(radians(30)), 6)", "0.5"),
+            ("degrees(pi)", "180"),
+        ],
+    )
+    def test_a_value_reads_as_it_is(self, expression, answer):
+        assert math_eval(expression) == answer
+
+    @pytest.mark.parametrize(
+        ("expression", "said"),
+        [
+            ("(-8) ** (1/3)", "complex number"),
+            ("inf - inf", "undefined"),
+            ("2 ** 14290", "result too large"),  # past what str() writes, 4300 digits
+            ("2 ** 14284 + 2 ** 14284", "result too large"),
+        ],
+    )
+    def test_an_expression_with_no_real_value_says_why(self, expression, said):
+        message = _refused(math_eval, expression)
+
+        assert said in message and "sys." not in message
+
+    def test_the_model_reads_that_angles_are_in_radians(self):
+        assert "radians" in (math_eval.__doc__ or "")
+
+
+class TestUnitSymbols:
+    @pytest.mark.parametrize(
+        ("value", "unit", "to", "answer"),
+        [
+            (500, "nm", "m", "0.0000005 m"),
+            (1, "NM", "m", "1852 m"),
+            (1, "nmi", "km", "1.852 km"),
+            (1, "Mg", "kg", "1000 kg"),
+            (500, "ML", "L", "0.5 L"),  # milliliters, as most people who write it mean
+            (1, "mg", "g", "0.001 g"),
+            (2, "µm", "nm", "2000 nm"),
+        ],
+    )
+    def test_a_symbol_means_what_it_says(self, value, unit, to, answer):
+        assert f"= {answer} " in unit_convert(value, unit, to)
+
+    @pytest.mark.parametrize(("value", "unit"), [(-300, "C"), (-1, "K"), (-460, "fahrenheit")])
+    def test_a_temperature_below_absolute_zero_is_refused(self, value, unit):
+        assert "absolute zero" in _refused(unit_convert, value, unit, "k")
+
+    @pytest.mark.parametrize(("value", "unit"), [(-273.15, "C"), (0, "K"), (-459.67, "F")])
+    def test_absolute_zero_itself_converts(self, value, unit):
+        assert "= " in unit_convert(value, unit, "C")

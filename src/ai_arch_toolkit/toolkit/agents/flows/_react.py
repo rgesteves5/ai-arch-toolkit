@@ -7,13 +7,15 @@ from dataclasses import dataclass
 from typing import Any, Unpack
 
 from ai_arch_toolkit.core._content import Content, tool_result, user
+from ai_arch_toolkit.core._exceptions import error_text
 from ai_arch_toolkit.core._llm import LLM
 from ai_arch_toolkit.core._metering._admission import AdmissionDenied
-from ai_arch_toolkit.core._response import Response
+from ai_arch_toolkit.core._response import Response, ToolCall
 from ai_arch_toolkit.core._state import State, StateSnapshot
 from ai_arch_toolkit.core._step import Result, Step
 from ai_arch_toolkit.core._tools._group import ToolGroup
 from ai_arch_toolkit.core._tools._result import ToolResult
+from ai_arch_toolkit.toolkit._turns import last_turn_note, turn_counter
 from ai_arch_toolkit.toolkit.agents.flows._common import FlowOptions, check_llm_kwargs, nested
 from ai_arch_toolkit.toolkit.agents.flows._keys import ANSWER, MESSAGES, RESPONSE
 from ai_arch_toolkit.toolkit.flow._flow import Flow, FlowStep
@@ -44,7 +46,9 @@ def react_flow(
             ``system`` or ``tools``, which the strategy sends itself.
         final_answer_hint: On the last turn, inject a message asking the model
             to provide a final text answer without calling tools. Fixes models
-            that always emit tool calls and never produce a text response.
+            that always emit tool calls and never produce a text response. A tool
+            the model asks for all the same does not run: no turn is left to read
+            its result.
         strip_tools_on_final: On the last turn, pass an empty ToolGroup so the
             model physically cannot call tools. More aggressive than hint alone. Not for a
             Claude model that checks the history of its thinking (Opus 5.6, Sonnet 5.6, Fable
@@ -66,16 +70,11 @@ def react_flow(
         call_messages = list(messages)
 
         if show_turn_counter and not is_final:
-            call_messages.append(user(f"[Turn {turn}/{max_iterations}]"))
+            call_messages.append(user(turn_counter(turn, max_iterations)))
 
         if is_final and final_answer_hint:
-            label = f"[Turn {turn}/{max_iterations} — FINAL] " if show_turn_counter else ""
-            call_messages.append(
-                user(
-                    f"{label}This is your last turn. Provide your final answer "
-                    "as text. Do not call any tools."
-                )
-            )
+            note = last_turn_note(turn, max_iterations, counted=show_turn_counter)
+            call_messages.append(user(note))
 
         call_tools = ToolGroup() if (is_final and strip_tools_on_final) else tools
 
@@ -89,17 +88,24 @@ def react_flow(
         except AdmissionDenied:
             raise  # budget denial is terminal — the flow executor converts it
         except Exception as exc:
-            return Result(error=str(exc))
+            return Result(error=error_text(exc))
+
+        # What the model was shown is part of what it answered: a counter or a hint dropped later
+        # would rewrite the history under its thinking. The answer itself closes the conversation;
+        # a turn with tool calls joins it with their results.
+        history: dict[str, Any] = {}
+        if not response.has_tool_calls:
+            history[MESSAGES] = [*call_messages, response.to_message()]
+        elif show_turn_counter and not is_final:
+            history[MESSAGES] = call_messages
 
         return Result(
             value=response,
             artifacts={
-                # The counter is part of what the model answered: dropping it later would rewrite
-                # the history under its thinking.
-                **({MESSAGES: call_messages} if show_turn_counter and not is_final else {}),
+                **history,
                 ANSWER: response.text,
                 RESPONSE: response,
-                "has_tool_calls": response.has_tool_calls,
+                "has_tool_calls": response.has_tool_calls and not (is_final and final_answer_hint),
                 "needs_llm_call": False,
                 "turn": turn,
             },
@@ -110,71 +116,26 @@ def react_flow(
         response = snap.require(RESPONSE)
         messages: list[dict[str, Any]] = snap.require(MESSAGES)
 
-        tool_result_dicts: list[dict[str, Any]] = []
-        structured_results: list[ToolResult] = []
-
-        if parallel_tool_calls and len(response.tool_calls) > 1:
-
-            async def _safe_execute(tc: Any) -> ToolResult:
-                try:
-                    result = await tools.async_execute(tc)
-                except AdmissionDenied:
-                    raise
-                except Exception as exc:
-                    return ToolResult.failure(
-                        "runtime_error",
-                        str(exc),
-                        retryable=True,
-                        details={"tool_name": tc.name, "exception_type": type(exc).__name__},
-                    )
-                if isinstance(result, ToolResult):
-                    return result
-                return ToolResult.success(result)
-
+        calls = response.tool_calls
+        if parallel_tool_calls and len(calls) > 1:
             # return_exceptions=True so a mid-batch AdmissionDenied lets the siblings FINISH (their
             # ops settle — no STARTED-op leak) before we re-raise the terminal denial.
-            raw = await asyncio.gather(
-                *[_safe_execute(tc) for tc in response.tool_calls], return_exceptions=True
+            ended = await asyncio.gather(
+                *[_run_tool(tools, call) for call in calls], return_exceptions=True
             )
-            checked: list[ToolResult] = []
-            for r in raw:
-                if isinstance(r, BaseException):
-                    raise r  # AdmissionDenied surfaces after every sibling has completed
-                checked.append(r)
-            for tc, result in zip(response.tool_calls, checked, strict=True):
+            structured_results: list[ToolResult] = []
+            for result in ended:
+                if isinstance(result, BaseException):
+                    raise result  # AdmissionDenied surfaces after every sibling has completed
                 structured_results.append(result)
-                tool_result_dicts.append(
-                    tool_result(
-                        result.to_model_text(),
-                        tool_use_id=tc.id,
-                        name=tc.name,
-                        is_error=not result.ok,
-                    )
-                )
         else:
-            for tc in response.tool_calls:
-                try:
-                    result = await tools.async_execute(tc)
-                except AdmissionDenied:
-                    raise
-                except Exception as exc:
-                    result = ToolResult.failure(
-                        "runtime_error",
-                        str(exc),
-                        retryable=True,
-                        details={"tool_name": tc.name, "exception_type": type(exc).__name__},
-                    )
-                if not isinstance(result, ToolResult):
-                    result = ToolResult.success(result)
-                structured_results.append(result)
-                tool_result_dicts.append(
-                    tool_result(
-                        result.to_model_text(),
-                        tool_use_id=tc.id,
-                        name=tc.name,
-                        is_error=not result.ok,
-                    )
-                )
+            structured_results = [await _run_tool(tools, call) for call in calls]
+        tool_result_dicts = [
+            tool_result(
+                result.to_model_text(), tool_use_id=call.id, name=call.name, is_error=not result.ok
+            )
+            for call, result in zip(calls, structured_results, strict=True)
+        ]
 
         updated_messages = [*messages, response.to_message(), *tool_result_dicts]
 
@@ -203,6 +164,22 @@ def react_flow(
     )
 
 
+async def _run_tool(tools: ToolGroup, call: ToolCall) -> ToolResult:
+    """The tool's result; an exception is a failed one, except the budget's terminal denial."""
+    try:
+        result: Any = await tools.async_execute(call)
+    except AdmissionDenied:
+        raise
+    except Exception as exc:
+        return ToolResult.failure(
+            "runtime_error",
+            error_text(exc),
+            retryable=True,
+            details={"tool_name": call.name, "exception_type": type(exc).__name__},
+        )
+    return result if isinstance(result, ToolResult) else ToolResult.success(result)
+
+
 def react_initial_state(task: Content) -> dict[str, Any]:
     """Create the initial operational state for a react_flow.
 
@@ -221,8 +198,13 @@ class ReactRun:
 
     answer: str
     response: Response | None
-    failed: bool
-    """A step of the loop ended in error."""
+    error: str | None = None
+    """The error that ended the loop, if one did: ``answer`` is then no answer to the task."""
+
+    @property
+    def outcome(self) -> str:
+        """The answer, or the error in its place: what a later phase reads of this run."""
+        return self.answer if self.error is None else f"Error: {self.error}"
 
 
 async def run_react(
@@ -256,5 +238,5 @@ async def run_react(
     return ReactRun(
         answer=state.get(ANSWER, ""),
         response=response if isinstance(response, Response) else None,
-        failed=any(step.error is not None for step in result.trace.steps if not step.skipped),
+        error=result.error,
     )

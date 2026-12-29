@@ -4,6 +4,11 @@ from __future__ import annotations
 
 from ai_arch_toolkit.toolkit._runner import run_tools, run_tools_sync
 from ai_arch_toolkit.toolkit.agents import (
+    Agent,
+    AgentResult,
+    ReasoningSpec,
+    generate_review_flow,
+    generate_review_initial_state,
     lats_flow,
     lats_initial_state,
     llm_compiler_flow,
@@ -32,6 +37,7 @@ from ai_arch_toolkit.toolkit.flow import (
     SyncFlowExecution,
     apply_scope,
     execute_flow,
+    execute_flow_sync,
     iter_flow,
 )
 from ai_arch_toolkit.toolkit.knowledge import (
@@ -94,6 +100,8 @@ from ai_arch_toolkit.toolkit.resources import (
 )
 
 __all__ = [
+    "Agent",
+    "AgentResult",
     "BruteForceIndex",
     "ConditionFn",
     "Flow",
@@ -124,6 +132,7 @@ __all__ = [
     "PromptTemplate",
     "PromptVariable",
     "PropertyView",
+    "ReasoningSpec",
     "RelationalView",
     "RenderedPrompt",
     "RenderedPromptConversation",
@@ -148,6 +157,9 @@ __all__ = [
     "cognitive",
     "conversational",
     "execute_flow",
+    "execute_flow_sync",
+    "generate_review_flow",
+    "generate_review_initial_state",
     "iter_flow",
     "lats_flow",
     "lats_initial_state",

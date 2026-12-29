@@ -9,6 +9,8 @@ Anthropic and Gemini run web search and code execution, and Meta and OpenAI
 OpenAI-compatible servers raise RequestError.
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM
 from ai_arch_toolkit.core import web_search
 

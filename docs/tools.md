@@ -14,7 +14,9 @@ Provider-hosted **server tools** (code execution, web search) are covered after 
 
 Decorate a typed function with a Google-style docstring. The schema (name, description, parameters) is inferred from the type hints and docstring — you don't write JSON Schema by hand.
 
-A parameter typed `Any` or `object` accepts any JSON value, so its schema sets no type. A parameter with no annotation, or with a type the generator does not know (a `Path`, a custom class), is described as a string.
+A parameter typed `Any` or `object` accepts any JSON value, so its schema sets no type. A parameter with no annotation, or with a type the generator does not know (a custom class), is described as a string.
+
+The function gets the types its annotations name, not the JSON the model sent: a `date` parameter is described as a string in ISO form and arrives as a `date`, `list[Order]` arrives as `Order` objects, an `Enum` as its member. That holds for Pydantic models, dataclasses, `TypedDict`, `Enum`, `date`, `datetime`, `time`, `Decimal`, `UUID`, `Path`, sets, tuples, and any of them inside lists, dictionaries and unions. A value that does not convert is a `validation_error` that names its place (`orders[1].when: ...`), before any gate; the gates and the approver see the JSON. A list or an object a model sends as JSON text (`"[1, 2]"`) is read as what it holds.
 
 A Pydantic model parameter is described by its own JSON Schema, with nested models inlined, so the tool's schema stands on its own. A recursive model keeps a `$defs` table, placed at the root of the tool's schema.
 
@@ -62,7 +64,7 @@ def delete_table(name: str) -> str:
 
 These attach a `ToolRuntimePolicy` to the tool that gates read at execution time — see [Tool Governance & Safety](safety.md). A result longer than `max_output_chars` is cut on a line break when one lies in the second half of the kept text, and ends with `[chars 0-200000 of 5000000 | cut at the output limit; ask for less]`; `result.metadata["truncated"]` holds the two sizes.
 
-A tool built on the toolkit's window (`toolkit/tools/_window.py`, see `CONTRIBUTING.md`) that returns part of something longer ends its text with a footer in the same vocabulary, naming the call that reads on — `[chars 0-4000 of 34651 | next: offset=4000]`, `[results 21-40 of 1234 | next: offset=40]`, `[matches 1-3 of 5 for "1960" | next: find="1960", offset=16500]` — and puts the same facts in `result.metadata["window"]` (`unit`, `first`, `last`, `total`, `next_call`). None of the pre-built tools is built on it: those that mark a cut do so in their own words.
+A tool built on the toolkit's window (`toolkit/tools/_window.py`, see `CONTRIBUTING.md`) that returns part of something longer ends its text with a footer in the same vocabulary, naming the call that reads on — `[chars 0-4000 of 34651 | next: offset=4000]`, `[results 21-40 of 1234 | next: offset=40]`, `[matches 1-3 of 5 for "1960" | next: find="1960", offset=16500]` — and puts the same facts in `result.metadata["window"]` (`unit`, `first`, `last`, `total`, `next_call`). The pre-built tools with long answers are built on it.
 
 Full `@tool` signature:
 
@@ -201,7 +203,7 @@ results = run_tools_sync(response, group)        # list[dict] — tool_result me
 # feed `results` back into the next llm.complete(...) call
 ```
 
-`run_tools()` accepts either a `ToolGroup` or a plain `list[Callable]`. A `ToolGroup` runs every call through its own governance — its gates, `approval_handler`, and `max_calls` budget, exactly as `group.execute()` does — so `approval_handler=` is only for a plain list: passing it together with a group raises `ValueError`. Every tool name in the response is checked before any call runs: an unknown name raises `KeyError`, and a list holding two different tools with one name raises `ValueError`, and nothing executes, so a response never half-runs.
+`run_tools()` accepts either a `ToolGroup` or a plain `list[Callable]`. A `ToolGroup` runs every call through its own governance — its gates, `approval_handler`, and `max_calls` budget, exactly as `group.execute()` does — so `approval_handler=` is only for a plain list: passing it together with a group raises `ValueError`. Every tool name in the response is checked before any call runs: an unknown name raises `KeyError`, and a list holding two different tools with one name raises `ValueError`, and nothing executes, so a response never half-runs. A `ToolGroup` inside a plain list keeps its own gates and `max_calls` for the calls to its tools.
 
 ---
 
@@ -262,7 +264,7 @@ Every network tool but the three `youtube_*` ones (which go through `youtube-tra
 
 A paid API declares the price its requests are billed at, `Api(billed_as="brave_search")`: each request it accepts records its units (one, or what the answer says with `bill_units=`), and the tool executor charges them at the price table's `[tools]` entry when the call ends ([Pricing](pricing.md#paid-tools)). With `key_required=True`, a request without the API's key fails before it is sent, saying where to get one; `key_prefix=` puts a scheme before the key (`"Bearer "`).
 
-After a 429, or an answer in which the source says it is rate limited (MediaWiki's `maxlag`), a host rests for the time its `Retry-After` asks, or the time the module declares (GDELT: 60 s, since its free API shuts its gate a minute or more after one): a call in that time fails at once, without a request, and says when to try again ("GDELT asked to slow down: try again in 42 s."). A source that takes an optional key reads it from the environment at each request: `SEMANTIC_SCHOLAR_API_KEY` (free, sent in `x-api-key`) gives its holder 1 request per second, where keyless callers share one limit that is often spent; without the key, its 429 says where to get one. Every request names the toolkit, its version and its repository in the `User-Agent`.
+After a 429, or an answer in which the source says it is rate limited (MediaWiki's `maxlag`), a host rests for the time its `Retry-After` asks (an hour at most), or the time the module declares (GDELT: 60 s, since its free API shuts its gate a minute or more after one): a call in that time fails at once, without a request, and says when to try again ("GDELT asked to slow down: try again in 42 s."). So does a call whose turn, under a rate limit, is more than 90 seconds away. A source that takes an optional key reads it from the environment at each request: `SEMANTIC_SCHOLAR_API_KEY` (free, sent in `x-api-key`) gives its holder 1 request per second, where keyless callers share one limit that is often spent; without the key, its 429 says where to get one. Every request names the toolkit, its version and its repository in the `User-Agent`.
 
 TLS is verified against OpenSSL's CA file by default. On a Python whose file lacks recent roots (uv's standalone builds on macOS read `/etc/ssl/cert.pem`, which has no root for Eurostat's certificate), install the `truststore` extra: the tools then verify with the system's certificate store, as pip does, and the certificate error says so when it is missing.
 

@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import gc
 import json
+import time
 import warnings
 from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from ai_arch_toolkit.core._response import ToolCall
+from ai_arch_toolkit.core._response import Response, ToolCall
+from ai_arch_toolkit.core._server_tools import web_search
 from ai_arch_toolkit.core._tools._approval import ApprovalDecision
 from ai_arch_toolkit.core._tools._decorator import tool
 from ai_arch_toolkit.core._tools._executor import (
@@ -17,6 +20,7 @@ from ai_arch_toolkit.core._tools._executor import (
     execute_tool,
 )
 from ai_arch_toolkit.core._tools._group import ToolGroup
+from ai_arch_toolkit.toolkit import run_tools, run_tools_sync
 
 
 @tool
@@ -431,3 +435,106 @@ class TestPositionalOnlyParameters:
         assert result.ok is False
         assert result.error is not None
         assert result.error.type == "validation_error"
+
+
+# ---------------------------------------------------------------------------
+# The executor's own answers
+# ---------------------------------------------------------------------------
+
+
+class TestAuditAndBounds:
+    @staticmethod
+    def _group(fn: Any, **options: Any) -> ToolGroup:
+        return ToolGroup(fn, approval_handler=lambda _: ApprovalDecision.approve(), **options)
+
+    def test_a_tool_that_failed_keeps_its_approval_in_the_audit(self) -> None:
+        @tool(requires_approval=True)
+        def fails() -> str:
+            """Fail."""
+            raise RuntimeError("no")
+
+        @tool(requires_approval=True, timeout_s=0.01)
+        def slow() -> str:
+            """Take long."""
+            time.sleep(0.2)
+            return ""
+
+        for fn in (fails, slow):
+            result = self._group(fn).execute(ToolCall(id="1", name=fn.__name__, input={}))
+            assert not result.ok
+            assert "approval" in result.metadata["audit"]
+
+    def test_the_cut_of_an_error_counts_what_the_model_reads(self) -> None:
+        def fails() -> str:
+            raise RuntimeError("x" * 100)
+
+        result = ToolGroup(fails, max_output_chars=40).execute(
+            ToolCall(id="1", name="fails", input={})
+        )
+        text, note = result.to_model_text().split("\n", 1)
+        assert len(text) == 40
+        assert note.startswith("[chars 0-40 of 128 |")
+
+    def test_a_schema_entry_that_is_no_parameter_is_refused_before_the_approval(self) -> None:
+        asked: list[Any] = []
+
+        @tool(requires_approval=True, schema={"ghost": {"type": "string"}})
+        def act() -> str:
+            """Act."""
+            return ""
+
+        group = ToolGroup(act, approval_handler=asked.append)
+        result = group.execute(ToolCall(id="1", name="act", input={"ghost": "a"}))
+        assert result.error is not None
+        assert result.error.type == "validation_error"
+        assert asked == []
+
+    def test_threads_share_one_call_budget(self) -> None:
+        def count() -> str:
+            return "ok"
+
+        group = ToolGroup(count, max_calls=5)
+        call = ToolCall(id="1", name="count", input={})
+        with ThreadPoolExecutor(8) as pool:
+            results = list(pool.map(lambda _: group.execute(call), range(16)))
+        assert sum(result.ok for result in results) == 5
+
+    def test_a_decorated_method_runs_on_its_object(self) -> None:
+        class Shop:
+            stock = 3
+
+            @tool
+            def left(self, taken: int) -> int:
+                """Count what is left."""
+                return self.stock - taken
+
+        call = ToolCall(id="1", name="left", input={"taken": 1})
+        assert ToolGroup(Shop().left).execute(call).value == 2
+
+
+class TestAGroupInAList:
+    """RC34: ``prepare_tools`` sent a group's tools from a list, and nothing could run them."""
+
+    @staticmethod
+    def _tools(**options: Any) -> list[Any]:
+        def ping() -> str:
+            return "pong"
+
+        def loose() -> str:
+            return "loose"
+
+        return [ToolGroup(ping, **options), loose, web_search()]
+
+    async def test_its_tools_run_through_it(self) -> None:
+        tools = self._tools(max_calls=1)
+        call = ToolCall(id="1", name="ping", input={})
+        assert execute_tool(call, tools).value == "pong"
+        spent = await async_execute_tool(call, tools)
+        assert spent.error is not None
+        assert spent.error.type == "max_calls_exceeded"
+        assert execute_tool(ToolCall(id="2", name="loose", input={}), tools).value == "loose"
+
+    async def test_run_tools_takes_what_complete_takes(self) -> None:
+        response = Response(text="", tool_calls=(ToolCall(id="1", name="ping", input={}),))
+        assert run_tools_sync(response, self._tools())[0]["content"] == "pong"
+        assert (await run_tools(response, self._tools()))[0]["content"] == "pong"

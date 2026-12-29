@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from datetime import date, time
 from typing import Any, Protocol
 
+from ai_arch_toolkit.core._extras import install_command
 from ai_arch_toolkit.toolkit.resources._errors import ResourceSerializationError
 
 
@@ -49,7 +51,7 @@ class JsonSerializer:
 
     def serialize(self, value: Any) -> str:
         try:
-            return json.dumps(value, indent=2, ensure_ascii=False)
+            return json.dumps(value, indent=2, ensure_ascii=False, default=_json_leaf)
         except (TypeError, ValueError) as exc:
             raise ResourceSerializationError(f"value is not JSON serializable: {exc}") from exc
 
@@ -64,7 +66,7 @@ class YamlSerializer:
             import yaml
         except ImportError:
             raise ImportError(
-                "pyyaml is required for YAML serialization: pip install 'ai-arch-toolkit[yaml]'"
+                f"pyyaml is required for YAML serialization: {install_command('yaml')}"
             ) from None
         try:
             return yaml.safe_dump(value, allow_unicode=True, sort_keys=False).rstrip("\n")
@@ -88,9 +90,19 @@ def _inline(value: Any) -> str:
         return ""
     if isinstance(value, bool):
         return "true" if value else "false"
-    if isinstance(value, int | float):
+    if isinstance(value, int | float | date | time):  # a datetime is a date
         return str(value)
-    return json.dumps(value, ensure_ascii=False)
+    try:
+        return json.dumps(value, ensure_ascii=False, default=_json_leaf)
+    except (TypeError, ValueError) as exc:
+        raise ResourceSerializationError(f"value cannot be serialized as text: {exc}") from exc
+
+
+def _json_leaf(value: Any) -> str:
+    """A date of a TOML or a YAML file, for which JSON has no form, as its ISO text."""
+    if isinstance(value, date | time):
+        return value.isoformat()
+    raise TypeError(f"{type(value).__name__} has no JSON form")
 
 
 def _markdown(value: Any, *, indent: int = 0) -> str:

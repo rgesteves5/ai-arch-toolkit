@@ -226,7 +226,27 @@ Notes:
 | `usage` | `Usage` | Cumulative token usage across the run |
 | `cost` | `float` | Cumulative USD cost |
 | `report` | `BudgetReport \| None` | The run's meter projection, set on every run — one without a budget is still measured ([Budgets](#budgets)) |
-| `errors` | `tuple[str, ...]` | Error strings from the flow's failed steps (an inner loop's stay in the trace) |
+| `errors` | `tuple[str, ...]` | Error strings from the flow's failed steps ([When an inner loop fails](#when-an-inner-loop-fails)) |
+
+### When an inner loop fails
+
+Six strategies run a ReAct loop inside a step. When that loop ends in an error (the provider is
+down, say), no answer is made of nothing:
+
+| Strategy | What happens |
+|---|---|
+| `reflexion`, `self_discovery`, `generate_review` | The step fails with the loop's error, which is in `errors`; the spec's `policy` can retry it |
+| `plan_execute`, `llm_compiler` | The planner is asked again, with the plan and what each step gave. After the last plan, the solver or joiner reads `Error: …` in the place of the results that are missing; if every step failed, the run fails and nothing is solved |
+| `lats` | The rollout counts and adds nothing to the tree; if every rollout failed, the run fails |
+
+An error the strategy worked around stays in the trace, among the step's `children`.
+
+A model rarely writes a plan exactly as asked. The planners' `1.`, `1)`, `**1.**`, `Step 1:` and
+indented lists are read alike, `$1. task` needs no `[deps: …]`, `#E1: tool[a[0]]` keeps its brackets,
+and a plan with no list at all is run as one step.
+
+The strategies that read the task as text (all but `react` and `completion`) refuse one with an
+image or a document (`ValueError`), before any call.
 
 The meter is the single source of truth for spend — read totals off the result,
 never by summing yourself. `result.cost` / `result.usage` are conveniences over
@@ -339,9 +359,8 @@ have no fallback of their own, so from a mapping `"on_timeout": "fallback"` find
 run and a timed-out step fails as with `"halt"`. `output_schema` accepts a
 `{"name", "schema", "strict"}` mapping, an `OutputSchema`, or a supported model class such
 as a Pydantic model. An unknown key, top-level or in `policy`, raises `ValueError` naming
-it, as does a `policy`, `output_schema`, or `trace_capture` value in none of the accepted
-forms. Other values are converted as given (`int(max_iterations)`, `dict(knobs)`, …), and
-`timeout` is first checked when the flow is built.
+it, as does a value in none of the accepted forms. A `None` (JSON's `null`) is a field that is
+not set.
 
 ## File-backed agent manifests
 
@@ -486,7 +505,9 @@ ai-arch agent inspect agents/support.agent.yaml --allowed-root .
 `--allowed-root` (repeatable) mirrors the loader's `allowed_roots` — without it
 only the manifest's own directory may be referenced, so layouts that keep
 profiles or prompt files in sibling directories need it. `inspect` prints the
-resolved config and fingerprint.
+resolved config and fingerprint. `--import MODULE` (repeatable) imports a module
+first, found from the current directory too: the one that registers your own
+strategies. It runs that module's code, so name only one you trust.
 
 `validate` runs the loader with all its checks, then checks one resolved config —
 the base one, or the one `--profile NAME` selects, so run it for the base and for
@@ -539,7 +560,8 @@ print(state["answer"])  # the writer's
 
 - **Its task** is the outer state's `"task"`, or the last user message of its `"messages"`. A
   strategy that reads a conversation (`react`, `completion`) takes `"messages"` whole when there
-  is one. `task=` builds it from the state instead: above, the writer works from the researcher's
+  is one, and asks the `"task"` at its end unless the conversation is already waiting for it.
+  `task=` builds it from the state instead: above, the writer works from the researcher's
   answer; without it, both would answer the same question.
 - **Each run starts afresh**, from the agent's own initial state, so two agents, or one agent in a
   loop, never read each other's progress. The agent sees the outer state's `current`, `persistent`
@@ -547,6 +569,8 @@ print(state["answer"])  # the writer's
 - **It leaves its answer and nothing else**: the text under `"answer"`, also the step's value, and
   the `Response` behind it under `"response"`. Of two agents in one parallel wave, the state keeps
   the answer of the one declared last; read each from `result.results["research"].value`.
+  A run that fails leaves the answer before it: in a flow that goes on (`on_exhausted="continue"`),
+  look at `result.results["research"].error` before trusting `"answer"`.
 - **`name=`** names the step. Two agents of one strategy need one each: the default is the
   strategy's name, and a flow refuses two steps with the same one.
 

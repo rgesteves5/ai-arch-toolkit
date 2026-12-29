@@ -118,6 +118,20 @@ class TestState:
         s.merge(r1, r2, strategy="collect")
         assert s["a"] == [1, 2]
 
+    def test_merge_collect_keeps_what_was_there(self) -> None:
+        s = State(operational={"a": 0})
+        s.merge(Result(artifacts={"a": 1}), Result(artifacts={"a": 2}), strategy="collect")
+        assert s["a"] == [0, 1, 2]
+        s.merge(Result(artifacts={"a": 3}), strategy="collect")
+        assert s["a"] == [0, 1, 2, 3]
+
+    def test_merge_collect_does_not_touch_an_earlier_snapshot(self) -> None:
+        s = State(operational={"a": [0]})
+        before = s.snapshot()
+        s.merge(Result(artifacts={"a": 1}), Result(artifacts={"a": 2}), strategy="collect")
+        assert before["a"] == [0]
+        assert s["a"] == [0, 1, 2]
+
     def test_merge_raise_on_conflict(self) -> None:
         s = State(operational={"a": 0})
         r1 = Result(artifacts={"a": 1})

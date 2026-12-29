@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import sys
 from collections.abc import Mapping, Sequence
@@ -64,6 +65,15 @@ def build_parser() -> argparse.ArgumentParser:
             help="directory referenced files may live under (repeatable; "
             "defaults to the manifest's directory)",
         )
+        agent_parser.add_argument(
+            "--import",
+            dest="imports",
+            action="append",
+            default=[],
+            metavar="MODULE",
+            help="module to import first, such as the one that registers your own strategies "
+            "(repeatable; found from the current directory too)",
+        )
     return parser
 
 
@@ -107,7 +117,23 @@ def _run_prompt(args: argparse.Namespace) -> int:
     raise ValueError(f"unknown prompt command {args.prompt_command!r}")
 
 
+def _import_module(name: str) -> None:
+    """Import a module the user names, as ``python -m`` finds it.
+
+    Raises:
+        ValueError: It could not be imported, with the reason.
+    """
+    if "" not in sys.path and str(Path.cwd()) not in sys.path:
+        sys.path.insert(0, str(Path.cwd()))
+    try:
+        importlib.import_module(name)
+    except Exception as exc:
+        raise ValueError(f"could not import {name!r}: {type(exc).__name__}: {exc}") from exc
+
+
 def _run_agent(args: argparse.Namespace) -> int:
+    for module in args.imports:
+        _import_module(module)
     manifest = load_agent_manifest(
         args.path,
         profile=args.profile,

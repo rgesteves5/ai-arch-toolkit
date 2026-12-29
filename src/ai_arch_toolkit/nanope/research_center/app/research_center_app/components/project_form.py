@@ -63,12 +63,12 @@ def project_form_dialog() -> rx.Component:
                     rx.text("Gemini Model", size="2", weight="medium"),
                     rx.select(
                         [
-                            "gemini-3-flash",
+                            "gemini-3-flash-preview",
                             "gemini-2.5-flash",
                             "gemini-2.5-pro",
                         ],
                         name="gemini_model",
-                        default_value="gemini-3-flash",
+                        default_value="gemini-3-flash-preview",
                     ),
                     rx.hstack(
                         rx.dialog.close(rx.button("Cancel", variant="soft")),

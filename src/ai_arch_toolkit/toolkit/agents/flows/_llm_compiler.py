@@ -15,13 +15,26 @@ from ai_arch_toolkit.core._tools._group import ToolGroup
 from ai_arch_toolkit.toolkit.agents.flows._common import (
     FlowOptions,
     check_llm_kwargs,
+    first_word,
     substitute_tools,
+    task_text,
 )
 from ai_arch_toolkit.toolkit.agents.flows._keys import ANSWER, RESPONSE, TASK
 from ai_arch_toolkit.toolkit.agents.flows._react import run_react
 from ai_arch_toolkit.toolkit.flow._flow import Flow
 
-_DAG_RE = re.compile(r"\$(\d+)\.\s+(.+?)\s+\[deps:\s*(.*?)\]")
+# "$1. text [deps: $2]", with the dependencies on that line or the next; the number may be bold and
+# end in ")" or ":".
+_TASK_RE = re.compile(
+    r"\$(?P<id>\d+)(?:\*\*|__)?[.):](?:\*\*|__)?\s+(?P<text>.+?)\s*\[deps:\s*(?P<deps>.*?)\]",
+    re.IGNORECASE,
+)
+# A line "$1. text" that gives no dependencies, also after a bullet.
+_ALONE_RE = re.compile(
+    r"^(?!.*\[deps:)[^\S\n]*(?:[-*+]\s+)?(?:\*\*|__)?"
+    r"\$(?P<id>\d+)(?:\*\*|__)?[.):](?:\*\*|__)?[^\S\n]+(?P<text>\S.*)$",
+    re.MULTILINE | re.IGNORECASE,
+)
 _REF_RE = re.compile(r"\$(\d+)")
 
 
@@ -36,6 +49,53 @@ class _DAGTask:
     done: bool = False
     failed: bool = False
 
+    def give_up(self, reason: str) -> None:
+        self.failed = True
+        self.result = f"Error: not run: {reason}"
+
+
+def _parse_plan(text: str) -> list[_DAGTask]:
+    """The plan's tasks. A plan that names none is one task, whole; an empty one has none.
+
+    A line without dependencies is a task only when no other names its number: a note after the
+    plan (``$1: the price in dollars``) speaks of a task, and is none.
+    """
+    found = {
+        match.start("id"): _DAGTask(
+            id=int(match["id"]),
+            description=match["text"],
+            deps=tuple(int(ref) for ref in _REF_RE.findall(match["deps"])),
+        )
+        for match in _TASK_RE.finditer(text)
+    }
+    named = {t.id for t in found.values()}
+    for match in _ALONE_RE.finditer(text):
+        if (task_id := int(match["id"])) not in named:
+            named.add(task_id)
+            found[match.start("id")] = _DAGTask(
+                id=task_id, description=match["text"].strip(), deps=()
+            )
+    dag = [found[place] for place in sorted(found)]
+    if not dag and text.strip():
+        dag = [_DAGTask(id=1, description=text.strip(), deps=())]
+    known = {t.id for t in dag}
+    for t in dag:
+        missing = [f"${dep}" for dep in t.deps if dep not in known]
+        if missing:
+            t.give_up(f"the plan has no {', '.join(missing)}")
+    return dag
+
+
+def _failure(dag: list[_DAGTask]) -> str:
+    """Why a plan in which no task succeeded failed: its first task's reason."""
+    if not dag:
+        return "the planner returned an empty plan"
+    return f"every task of the plan failed: {dag[0].result.removeprefix('Error: ')}"
+
+
+def _results(dag: list[_DAGTask]) -> str:
+    return "\n".join(f"${t.id}. {t.description}: {t.result}" for t in dag)
+
 
 def _ready_tasks(dag: list[_DAGTask]) -> list[_DAGTask]:
     """Find tasks ready to execute (all deps done, not yet done itself)."""
@@ -46,8 +106,9 @@ def _ready_tasks(dag: list[_DAGTask]) -> list[_DAGTask]:
     for t in dag:
         if t.done or t.failed:
             continue
-        if any(d in failed_ids for d in t.deps):
-            t.failed = True
+        failed_deps = [f"${d}" for d in t.deps if d in failed_ids]
+        if failed_deps:
+            t.give_up(f"it depends on {', '.join(failed_deps)}, which failed")
             continue
         if all(d in done_ids for d in t.deps):
             ready.append(t)
@@ -86,8 +147,11 @@ def llm_compiler_flow(
 
     The plan-execute-join cycle with replanning is handled internally in a
     single step. The flow is sequential: compile → (result with answer).
-    ``llm_kwargs`` apply to every phase's LLM calls; ``planner_llm``/
-    ``exec_llm``/``exec_tools``/``joiner_llm`` override the default LLM and
+    A replan sends the planner the plan and what it gave. The joiner reads the error of a
+    subtask that failed, or never ran, in the place of its result; when none succeeded
+    there is nothing to join: the planner is asked again, and after the last plan
+    ``compile`` fails with the error. ``llm_kwargs`` apply to every phase's LLM calls;
+    ``planner_llm``/``exec_llm``/``exec_tools``/``joiner_llm`` override the default LLM and
     tools per phase. A ``{tools}`` token in ``planner_system`` is replaced with
     the executor's rendered tool catalog; a prompt without the token is never
     modified.
@@ -105,33 +169,13 @@ def llm_compiler_flow(
         """Plan DAG, execute in parallel, join — with optional replanning."""
         task: str = snap.require(TASK)
 
-        async def _complete(model: LLM, *args: Any, **kwargs: Any):
-            return await model.complete(*args, **kwargs)
+        request = task
+        error = ""
 
         for _replan in range(max_replans + 1):
-            # PLAN
-            response = await _complete(plan_llm, [user(task)], system=plan_system, **extra)
-
-            dag: list[_DAGTask] = []
-            valid_ids: set[int] = set()
-            for match in _DAG_RE.finditer(response.text):
-                task_id = int(match.group(1))
-                desc = match.group(2)
-                deps_str = match.group(3).strip()
-
-                if deps_str.lower() == "none" or not deps_str:
-                    deps: tuple[int, ...] = ()
-                else:
-                    dep_ids = [int(d) for d in _REF_RE.findall(deps_str)]
-                    deps = tuple(dep_ids)
-
-                valid_ids.add(task_id)
-                dag.append(_DAGTask(id=task_id, description=desc, deps=deps))
-
-            for t in dag:
-                for d in t.deps:
-                    if d not in valid_ids:
-                        t.failed = True
+            # PLAN, again with what the last one gave when it was not enough
+            response = await plan_llm.complete([user(request)], system=plan_system, **extra)
+            dag = _parse_plan(response.text)
 
             # EXECUTE
             while True:
@@ -163,25 +207,35 @@ def llm_compiler_flow(
                         llm_kwargs=extra or None,
                         **options,
                     )
-                    t.result = run.answer
+                    t.result = run.outcome
                     t.done = True
-                    t.failed = t.failed or run.failed
+                    t.failed = run.error is not None
 
-                await asyncio.gather(*[_run_one(t) for t in ready])
+                # Every subtask ends before the first exception goes on (the budget's denial): one
+                # left running would spend and act after the run is over.
+                for ended in await asyncio.gather(
+                    *[_run_one(t) for t in ready], return_exceptions=True
+                ):
+                    if isinstance(ended, BaseException):
+                        raise ended
+
+            for t in dag:
+                if not t.done and not t.failed:
+                    t.give_up("the tasks it depends on wait for each other")
+            previous = f"Previous plan:\n{response.text}\n\nResults:\n{_results(dag)}"
+            if all(t.failed for t in dag):  # nothing to join
+                error = _failure(dag)
+                request = f"{task}\n\nA previous plan failed. Make another.\n\n{previous}"
+                continue
 
             # JOIN
-            results_block = "\n".join(
-                f"${t.id}. {t.description}: {t.result}" for t in dag if t.done
-            )
-            join_response = await _complete(
-                join_llm,
-                [user(f"Task: {task}\n\nResults:\n{results_block}")],
+            join_response = await join_llm.complete(
+                [user(f"Task: {task}\n\nResults:\n{_results(dag)}")],
                 system=joiner_system,
                 **extra,
             )
 
-            first_line = join_response.text.strip().split("\n")[0]
-            if "REPLAN" not in first_line.upper() or _replan >= max_replans:
+            if first_word(join_response.text) != "REPLAN" or _replan >= max_replans:
                 return Result(
                     value=join_response.text,
                     artifacts={
@@ -190,8 +244,12 @@ def llm_compiler_flow(
                     },
                 )
 
-        # Should not reach here, but satisfy type checker
-        return Result(error="Max replans exhausted")
+            request = (
+                f"{task}\n\nA previous plan was not enough. Make another.\n\n{previous}\n\n"
+                f"What it lacked:\n{join_response.text}"
+            )
+
+        return Result(error=error)
 
     return Flow(
         Step(name="compile", fn=compile),
@@ -202,5 +260,4 @@ def llm_compiler_flow(
 
 def llm_compiler_initial_state(task: Content) -> dict[str, Any]:
     """Create the initial operational state for a llm_compiler_flow."""
-    task_str = task if isinstance(task, str) else str(task)
-    return {TASK: task_str}
+    return {TASK: task_text(task)}

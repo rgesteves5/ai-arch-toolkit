@@ -8,6 +8,8 @@ This is useful for building UIs that render different event types
 differently (e.g. collapsible thinking blocks, formatted tool calls).
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM
 
 llm = LLM("gpt-4.1-mini")
@@ -20,19 +22,18 @@ writing: set[int] = set()  # the tool calls whose pieces have started
 for event in stream:
     if event.kind == "text":
         print(event.text, end="", flush=True)
-    elif event.kind == "thinking":
+    elif event.thinking is not None:
         print(f"\n[thinking] {event.thinking.text[:80]}...")
-    elif event.kind == "tool_call_delta":
-        piece = event.tool_call_delta
+    elif (piece := event.tool_call_delta) is not None:
         if piece.index not in writing:
             writing.add(piece.index)
             print(f"\n[writing {piece.name}] ", end="")
         print(piece.input_json, end="", flush=True)
-    elif event.kind == "tool_call":
+    elif event.tool_call is not None:
         print(f"\n[tool_call] {event.tool_call.name}({event.tool_call.input})")
 
-print(
-    f"\n\n[Tokens — in: {stream.response.usage.input_tokens}, "
-    f"out: {stream.response.usage.output_tokens}]"
-)
-print(f"[Cost: ${stream.response.cost:.6f}]")
+if (response := stream.response) is not None:
+    usage = response.usage
+    print(f"\n\n[Tokens — in: {usage.input_tokens}, out: {usage.output_tokens}]")
+    if response.cost is not None:
+        print(f"[Cost: ${response.cost:.6f}]")

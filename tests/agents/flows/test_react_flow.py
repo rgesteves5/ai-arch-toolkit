@@ -427,3 +427,90 @@ class TestFailedCallsAreMarked:
         failed, found = await self._results_sent(True, ["missing", "Lisbon"])
 
         assert failed.get("is_error") is True and "is_error" not in found
+
+
+def _counting_tool() -> tuple[ToolGroup, list[str]]:
+    sent: list[str] = []
+
+    def send_email(to: str) -> str:
+        """Send an email."""
+        sent.append(to)
+        return "sent"
+
+    return ToolGroup(send_email), sent
+
+
+async def test_a_tool_asked_for_on_the_last_turn_does_not_run() -> None:
+    """The model was told it is the last turn: nobody would read the result (RC04)."""
+    tools, sent = _counting_tool()
+    llm = AsyncMock()
+    llm.complete = AsyncMock(
+        return_value=_make_response(
+            tool_calls=(ToolCall(id="1", name="send_email", input={"to": "ana"}),)
+        )
+    )
+    state = State(operational=react_initial_state("write to ana"))
+
+    await react_flow(llm, tools, max_iterations=2).run(state)
+
+    assert llm.complete.await_count == 2
+    assert sent == ["ana"]
+    assert state["response"].has_tool_calls  # the state still says what the model asked for
+
+
+async def test_without_the_final_hint_the_last_turns_tools_still_run() -> None:
+    tools, sent = _counting_tool()
+    llm = AsyncMock()
+    llm.complete = AsyncMock(
+        return_value=_make_response(
+            tool_calls=(ToolCall(id="1", name="send_email", input={"to": "ana"}),)
+        )
+    )
+    state = State(operational=react_initial_state("write to ana"))
+
+    await react_flow(llm, tools, max_iterations=1, final_answer_hint=False).run(state)
+
+    assert sent == ["ana"]
+    assert state["tool_results"][0].ok
+
+
+async def test_the_final_state_holds_the_whole_conversation() -> None:
+    tools, _ = _counting_tool()
+    llm = AsyncMock()
+    llm.complete = AsyncMock(
+        side_effect=[
+            _make_response(tool_calls=(ToolCall(id="1", name="send_email", input={"to": "ana"}),)),
+            _make_response(text="Done."),
+        ]
+    )
+    state = State(operational=react_initial_state("write to ana"))
+
+    await react_flow(llm, tools).run(state)
+
+    assert [message["role"] for message in state["messages"]] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    assert state["messages"][-1] == state["response"].to_message()
+
+
+async def test_an_answer_given_on_the_last_turn_keeps_the_question_it_answers() -> None:
+    llm = AsyncMock()
+    llm.complete = AsyncMock(return_value=_make_response(text="Done."))
+    state = State(operational=react_initial_state("hello"))
+
+    await react_flow(llm, ToolGroup(), max_iterations=1).run(state)
+
+    assert state["messages"] == [*llm.complete.await_args.args[0], state["response"].to_message()]
+
+
+async def test_an_error_with_no_message_still_has_a_name() -> None:
+    llm = AsyncMock()
+    llm.complete = AsyncMock(side_effect=ConnectionResetError())
+    state = State(operational=react_initial_state("hello"))
+
+    result = await react_flow(llm, ToolGroup()).run(state)
+
+    assert result.results["llm_call"].error == "ConnectionResetError"

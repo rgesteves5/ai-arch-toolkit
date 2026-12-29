@@ -7,6 +7,8 @@ order, and finally solves the task using the collected evidence.
 This avoids interleaving reasoning with observations — fewer LLM calls.
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM, State, ToolGroup
 from ai_arch_toolkit.toolkit.agents import rewoo_flow, rewoo_initial_state
 from ai_arch_toolkit.toolkit.tools import geocode, get_weather

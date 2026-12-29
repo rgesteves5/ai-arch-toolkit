@@ -246,15 +246,15 @@ def test_an_image_counts_as_a_part_and_not_by_its_bytes() -> None:
         messages=[user(["describe this", image(big)])], system=None, tools=None, model="m"
     )
     text_only = Request(messages=[user(["describe this"])], system=None, tools=None, model="m")
-    chars, parts = _request_size(with_image)
-    assert parts == 1
-    assert chars == _request_size(text_only)[0]
+    size = _request_size(with_image)
+    assert size.media == 1
+    assert size.chars == _request_size(text_only).chars
 
 
 def test_a_dict_media_part_still_counts() -> None:
     message = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}
     request = Request(messages=[message], system=None, tools=None, model="m")
-    assert _request_size(request)[1] == 1
+    assert _request_size(request).media == 1
 
 
 # ── the types ────────────────────────────────────────────────────────────────

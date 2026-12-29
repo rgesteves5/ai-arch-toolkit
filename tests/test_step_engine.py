@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any, cast
 
 import pytest
 
+from ai_arch_toolkit.core._exceptions import ProviderTimeout
 from ai_arch_toolkit.core._policy import Policy
 from ai_arch_toolkit.core._retry import RetryConfig
 from ai_arch_toolkit.core._state import StateSnapshot
@@ -135,7 +137,7 @@ class TestExecuteStep:
             return Result(error="always fails")
 
         policy = Policy(
-            retry=RetryConfig(max_retries=1, base_delay=0.01, max_delay=0.05),
+            retry=RetryConfig(max_retries=1, base_delay=0.0011, max_delay=0.05),
             on_exhausted="continue",
         )
         step = Step(name="cont", fn=fn, policy=policy)
@@ -153,7 +155,7 @@ class TestExecuteStep:
 
         fb = Step(name="backup", fn=backup)
         policy = Policy(
-            retry=RetryConfig(max_retries=1, base_delay=0.01, max_delay=0.05),
+            retry=RetryConfig(max_retries=1, base_delay=0.0011, max_delay=0.05),
             on_exhausted="fallback",
             fallback=fb,
         )
@@ -357,11 +359,11 @@ _PATHS = {
         ("low_confidence", "escalate"),
         1,
     ),
-    "escalation skips the cost check": (
+    "an escalated result over the cost limit": (
         (Result(value="low", confidence=0.1, cost=5.0),),
         Policy(confidence_threshold=0.5, on_low_confidence="escalate", max_cost=1.0),
-        ("low", None),
-        ("low_confidence", "escalate"),
+        (None, "Cost exceeded limit 1.0: cost 5.0"),
+        ("low_confidence", "escalate", "cost_exceeded"),
         1,
     ),
     "cost exceeded": (
@@ -406,3 +408,88 @@ async def test_a_step_without_fallback_uses_the_policys_and_its_own_wins() -> No
     result, _ = await execute_step(own, StateSnapshot(), policy=policy)
 
     assert result.value == "own"
+
+
+# ----------------------------------------------------------- a step that answers wrongly (RD12)
+
+
+async def _returns_none(_snap: StateSnapshot) -> None:
+    return None
+
+
+async def _returns_text(_snap: StateSnapshot) -> str:
+    return "hello"
+
+
+def _not_async(_snap: StateSnapshot) -> Result:
+    return Result(value=1)
+
+
+async def _raises_without_a_message(_snap: StateSnapshot) -> Result:
+    raise ValueError
+
+
+@pytest.mark.parametrize(
+    ("fn", "error"),
+    [
+        (_returns_none, "Step 's' returned None, not a Result"),
+        (_returns_text, "Step 's' returned str, not a Result"),
+        (_not_async, "Step 's' is not async: declare its function with 'async def'"),
+        (_raises_without_a_message, "ValueError"),
+    ],
+)
+@pytest.mark.parametrize("policy", [Policy(), Policy(timeout=5.0)])
+async def test_a_step_that_answers_wrongly_says_what_is_wrong(
+    fn: Any, error: str, policy: Policy
+) -> None:
+    result, trace = await execute_step(Step(name="s", fn=fn, policy=policy), StateSnapshot())
+
+    assert result.error == error
+    assert "timeout" not in trace.policy_decisions
+
+
+async def test_a_fallback_that_answers_wrongly_says_what_is_wrong() -> None:
+    async def broken(_snap: StateSnapshot) -> Result:
+        return Result(error="bad")
+
+    policy = Policy(on_exhausted="fallback", fallback=Step(name="fb", fn=cast(Any, _returns_none)))
+
+    result, _ = await execute_step(Step(name="s", fn=broken, policy=policy), StateSnapshot())
+
+    assert result.error == "Fallback failed: Step 'fb' returned None, not a Result"
+
+
+# --------------------------------------- a timeout inside the step is not the step's (RC17)
+
+
+@pytest.mark.parametrize("timeout", [None, 5.0])
+@pytest.mark.parametrize(
+    "raised",
+    [
+        ProviderTimeout("the provider took too long", delivery="indeterminate"),
+        TimeoutError("read"),
+    ],
+)
+async def test_a_timeout_raised_inside_a_step_is_an_error_like_any_other(
+    raised: Exception, timeout: float | None
+) -> None:
+    calls = 0
+
+    async def fn(_snap: StateSnapshot) -> Result:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise raised
+        return Result(value="ok")
+
+    policy = Policy(timeout=timeout, retry=RetryConfig(max_retries=1, base_delay=0.001))
+
+    result, trace = await execute_step(Step(name="s", fn=fn, policy=policy), StateSnapshot())
+
+    assert (result.value, trace.attempts, trace.policy_decisions) == ("ok", 2, ("retry",))
+
+
+@pytest.mark.parametrize("field", ["on_exhausted", "on_low_confidence", "on_timeout"])
+def test_a_policy_refuses_a_choice_it_does_not_have(field: str) -> None:
+    with pytest.raises(ValueError, match=f"{field} must be one of .*got 'contineu'"):
+        Policy(**cast(Any, {field: "contineu"}))

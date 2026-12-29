@@ -18,6 +18,7 @@ from ai_arch_toolkit.core._llm import LLM
 from ai_arch_toolkit.core._providers._anthropic import AnthropicProvider
 from ai_arch_toolkit.core._providers._base import LoopAwareClientCache
 from ai_arch_toolkit.core._providers._xai import XAIProvider
+from ai_arch_toolkit.core._state import State
 from tests.integration import fakegrpc
 from tests.provider_calls import complete
 
@@ -73,6 +74,77 @@ class TestLoopAwareClientCache:
 
         assert a is b
         assert provider.built == 1
+
+    async def test_two_live_loops_have_a_client_each(self) -> None:
+        """RC12: ``complete_sync`` inside a running loop used the first loop's connections."""
+        provider = _DummyProvider()
+
+        async def use() -> object:
+            return provider._client
+
+        here = provider._client
+        other = await asyncio.to_thread(asyncio.run, use())
+
+        assert other is not here
+        assert provider._client is here
+
+    async def test_a_call_after_close_builds_a_new_client(self) -> None:
+        """RC24: the closed client stayed, and every later call failed."""
+        provider = _DummyProvider()
+        provider._close_client = AsyncMock()  # type: ignore[method-assign]
+        closed = provider._client
+
+        await provider.close()
+
+        provider._close_client.assert_awaited_once_with(closed)
+        assert provider._client is not closed
+
+    async def test_close_reaches_the_client_of_another_live_loop(self) -> None:
+        provider = _DummyProvider()
+        closed_on: list[object] = []
+
+        async def note(client: object) -> None:
+            closed_on.append(asyncio.get_running_loop())
+
+        provider._close_client = note  # type: ignore[method-assign]
+        ready, done = threading.Event(), threading.Event()
+        loops: list[object] = []
+
+        async def other() -> None:
+            loops.append(asyncio.get_running_loop())
+            _ = provider._client
+            ready.set()
+            while not done.is_set():
+                await asyncio.sleep(0.005)
+
+        thread = threading.Thread(target=lambda: asyncio.run(other()))
+        thread.start()
+        await asyncio.to_thread(ready.wait, 2)
+        await provider.close()
+        for _ in range(200):
+            if closed_on:
+                break
+            await asyncio.sleep(0.005)
+        done.set()
+        await asyncio.to_thread(thread.join, 2)
+
+        assert closed_on == loops
+
+    def test_close_does_not_wait_for_a_loop_that_is_idle(self) -> None:
+        """An application's own loop, between two runs, may never run again."""
+        provider = _DummyProvider()
+        provider._close_client = AsyncMock()  # type: ignore[method-assign]
+        idle = asyncio.new_event_loop()
+
+        async def use() -> object:
+            return provider._client
+
+        try:
+            client = idle.run_until_complete(use())
+            asyncio.run(provider.close())
+            provider._close_client.assert_awaited_once_with(client)
+        finally:
+            idle.close()
 
     def test_injected_client_is_never_replaced(self) -> None:
         provider = _DummyProvider()
@@ -217,3 +289,14 @@ class TestSecondSyncCallRegression:
         assert second.text == "Hello!"
         # One build at construction, one rebuild after the first loop closed.
         assert mock_sdk.AsyncAnthropic.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "model", ["claude-opus-5-6", "gpt-5.6", "gemini-3.5-flash", "grok-4.6", "muse-spark-1.1"]
+)
+def test_an_unused_llm_can_be_copied(model: str) -> None:
+    llm = LLM(model, api_key="test-key")
+
+    forked = State(operational={"llm": llm}).fork()
+
+    assert repr(forked["llm"]) == repr(llm) and forked["llm"] is not llm

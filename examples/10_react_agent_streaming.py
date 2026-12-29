@@ -7,6 +7,8 @@ reasoning.
 Uses real toolkit tools: wiki_search, wiki_read, and math_eval.
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM, State, ToolGroup
 from ai_arch_toolkit.toolkit.agents import react_flow, react_initial_state
 from ai_arch_toolkit.toolkit.tools import math_eval, wiki_read, wiki_search
@@ -31,7 +33,7 @@ for event in flow.iter_sync(state):
     elif event.type == "step_end":
         if event.result and event.result.is_ok:
             print(f"  Completed: {event.step_name}")
-    elif event.type == "flow_end":
+    elif event.type == "flow_end" and event.trace is not None:
         print(f"\n[flow complete — cost: ${event.trace.total_cost:.4f}]")
 
 print(f"\nAnswer: {state['response'].text}")

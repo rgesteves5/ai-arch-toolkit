@@ -55,25 +55,36 @@ class ReasoningSpec:
 
         ``policy`` may be a ``Policy`` or a mapping of its fields (``retry`` a mapping of
         ``RetryConfig`` fields); ``output_schema`` a class, an ``OutputSchema``, or a mapping with
-        a ``schema``. Nothing is dropped silently: an unknown key, or a value that cannot be used,
-        raises ``ValueError`` naming it.
+        a ``schema``. A ``None`` (JSON's ``null``) is a field that is not set. Nothing is dropped
+        silently: an unknown key, or a value that cannot be used, raises ``ValueError`` naming it.
         """
         unknown = sorted(set(data) - _SPEC_KEYS)
         if unknown:
             raise ValueError(
                 f"unknown ReasoningSpec key(s) {unknown}; expected any of {sorted(_SPEC_KEYS)}"
             )
+        given = {key: value for key, value in data.items() if value is not None}
         return cls(
-            strategy=str(data.get("strategy", "react")),
-            system=str(data.get("system", "")),
-            max_iterations=int(data.get("max_iterations", 10)),
-            knobs=dict(data.get("knobs") or {}),
-            policy=_coerce_policy(data.get("policy")),
-            timeout=data.get("timeout"),
-            trace_capture=data.get("trace_capture", "keys"),
-            llm_kwargs=dict(data.get("llm_kwargs") or {}),
-            output_schema=_coerce_output_schema(data.get("output_schema")),
+            strategy=str(given.get("strategy", "react")),
+            system=str(given.get("system", "")),
+            max_iterations=_coerce_iterations(given.get("max_iterations", 10)),
+            knobs=_coerce_mapping("knobs", given.get("knobs", {})),
+            policy=_coerce_policy(given.get("policy")),
+            timeout=_coerce_timeout(given.get("timeout")),
+            trace_capture=given.get("trace_capture", "keys"),
+            llm_kwargs=_coerce_mapping("llm_kwargs", given.get("llm_kwargs", {})),
+            output_schema=_coerce_output_schema(given.get("output_schema")),
         )
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # The read-only mappings cannot be pickled or deep-copied: a copy is built from plain ones.
+        values = {f.name: getattr(self, f.name) for f in fields(self)}
+        values["knobs"], values["llm_kwargs"] = dict(self.knobs), dict(self.llm_kwargs)
+        return _rebuild, (values,)
+
+
+def _rebuild(values: dict[str, Any]) -> ReasoningSpec:
+    return ReasoningSpec(**values)
 
 
 _SPEC_KEYS = frozenset(
@@ -91,6 +102,31 @@ _SPEC_KEYS = frozenset(
 )
 # ``fallback`` is a Step: it has no mapping form, so it is set on a ``Policy`` in code.
 _POLICY_KEYS = frozenset(f.name for f in fields(Policy)) - {"fallback"}
+
+
+def _coerce_iterations(value: Any) -> int:
+    try:
+        iterations = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"max_iterations must be a whole number, got {value!r}") from exc
+    if iterations < 1:
+        raise ValueError(f"max_iterations must be at least 1, got {iterations}")
+    return iterations
+
+
+def _coerce_timeout(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"timeout must be a number of seconds, got {value!r}") from exc
+
+
+def _coerce_mapping(name: str, value: Any) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{name} must be a mapping, got {type(value).__name__}")
+    return dict(value)
 
 
 def _coerce_policy(value: Any) -> Policy | None:
@@ -126,6 +162,10 @@ def _coerce_output_schema(value: Any) -> OutputSchema | type | None:
     schema = value.get("schema")
     if not isinstance(schema, Mapping):
         raise ValueError("output_schema mapping needs a 'schema' mapping")
+    # ``model_class`` is in ``dataclasses.asdict()`` of one, and means nothing outside the process.
+    unknown = sorted(set(value) - {"name", "schema", "strict", "model_class"})
+    if unknown:
+        raise ValueError(f"unknown output_schema key(s) {unknown}")
     return OutputSchema(
         name=str(value.get("name", "output")),
         schema=dict(schema),

@@ -14,8 +14,8 @@ facades, internal helpers, frozen data contracts, and explicit factories.
 - Run `uv run ruff format src tests examples` after edits. Run
   `uv run ruff check src tests examples` before handing off a code change.
 - `src/ai_arch_toolkit/nanope` is excluded from the strict repo-wide Ruff and
-  Pyright checks because it contains work-in-progress app code with its own
-  idioms.
+  Pyright checks because its demo projects, a Reflex app among them, have
+  idioms of their own.
 - Do not hand-format imports or wrapping. Let Ruff choose the final layout.
 
 The result should look compact and regular: sorted imports, one clear blank-line

@@ -122,18 +122,20 @@ class ResourceSource:
 
     def resolve(self, variables: Mapping[str, Any]) -> SourceResolution:
         selector = self.selector
-        if self.template_selector and isinstance(selector, str) and "$" in selector:
+        if self.selects_by_variable and isinstance(selector, str):
             selector = StringTemplateEngine().render(selector, variables)
         if selector is None and self.serialize_as is None and self.resource.text is not None:
             content = self.resource.text
         else:
             value = select_resource(self.resource, selector)
             content = serialize_resource_value(value, as_format=self.serialize_as or "text")
-        provenance = {
-            **self.describe(),
-            "selector": selector if isinstance(selector, str) else _selector_name(selector),
-        }
-        return SourceResolution(content=content, provenance=provenance)
+        # The selector as written: the values it takes are not for a record of the prompt.
+        return SourceResolution(content=content, provenance=self.describe())
+
+    @property
+    def selects_by_variable(self) -> bool:
+        """Whether a variable says which part of the resource is read."""
+        return self.template_selector and isinstance(self.selector, str) and "$" in self.selector
 
     def describe(self) -> Mapping[str, Any]:
         return {

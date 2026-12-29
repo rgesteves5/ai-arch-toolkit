@@ -10,8 +10,10 @@ Demonstrates the full fallback chain and attempt tracking features:
    across all flow steps.
 4. **Custom fallback_on** — control which error types trigger fallback.
 
-Requires: OPENAI_API_KEY (and optionally ANTHROPIC_API_KEY / XAI_API_KEY).
+Requires: OPENAI_API_KEY.
 """
+
+from __future__ import annotations
 
 from ai_arch_toolkit import LLM, Attempt, State, ToolGroup
 from ai_arch_toolkit.core import APIError, RetryConfig
@@ -127,9 +129,9 @@ for chunk in stream:
     print(chunk, end="", flush=True)
 print()
 
-resp = stream.response
-print(f"\nStream finalized — {len(resp.attempts)} attempt(s):")
-print_attempts(resp.attempts)
+if (resp := stream.response) is not None:
+    print(f"\nStream finalized — {len(resp.attempts)} attempt(s):")
+    print_attempts(resp.attempts)
 
 # =====================================================================
 # 6. Flow with attempt tracking — trace

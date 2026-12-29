@@ -6,10 +6,20 @@ from typing import Any
 
 import pytest
 
-from ai_arch_toolkit.core import LLM, Response, State, StateSnapshot, Step, Usage, user
+from ai_arch_toolkit.core import (
+    LLM,
+    Response,
+    State,
+    StateSnapshot,
+    Step,
+    Usage,
+    cache,
+    image,
+    user,
+)
 from ai_arch_toolkit.core._step import Result
 from ai_arch_toolkit.toolkit.agents import Agent, ReasoningSpec
-from ai_arch_toolkit.toolkit.flow import Flow, FlowStep
+from ai_arch_toolkit.toolkit.flow import Flow, FlowStep, Scope
 from tests.fake_provider import FakeProvider, fake_llm
 
 USAGE = Usage(input_tokens=10, output_tokens=5)
@@ -207,3 +217,70 @@ async def test_a_named_step_is_metered_and_traced_like_any_other() -> None:
     react = result.trace.steps[0].children
     assert [child.name for child in react] == ["react"]
     assert react[0].children  # its own steps
+
+
+async def test_a_task_beside_an_old_conversation_is_asked_after_it() -> None:
+    agent, calls = _agent("react", "done")
+    old = [user("old question"), {"role": "assistant", "content": "old answer"}]
+
+    await Flow(agent.as_step()).run(State(operational={"task": "DO THIS", "messages": old}))
+
+    assert calls.requests[0].messages == [*old, user("DO THIS")]
+
+
+async def test_a_task_the_conversation_already_asks_is_not_asked_twice() -> None:
+    agent, calls = _agent("react", "done")
+    asked = [user("old question"), {"role": "assistant", "content": "old"}, user("DO THIS")]
+
+    await Flow(agent.as_step()).run(State(operational={"task": "DO THIS", "messages": asked}))
+
+    assert calls.requests[0].messages == asked
+
+
+async def test_a_task_already_answered_is_asked_again() -> None:
+    agent, calls = _agent("react", "done")
+    answered = [user("DO THIS"), {"role": "assistant", "content": "done before"}]
+
+    await Flow(agent.as_step()).run(State(operational={"task": "DO THIS", "messages": answered}))
+
+    assert calls.requests[0].messages == [*answered, user("DO THIS")]
+
+
+@pytest.mark.parametrize("strategy", [s for s in STRATEGIES if s not in ("react", "completion")])
+async def test_a_strategy_that_reads_text_refuses_an_image_before_any_call(strategy: str) -> None:
+    agent, calls = _agent(strategy, EVERY_PHASE)
+
+    with pytest.raises(ValueError, match="ImagePart"):
+        await agent.run(["what is this", image(b"\x89PNG\r\n\x1a\n")])
+
+    assert calls.calls == 0
+
+
+async def test_a_task_of_text_parts_reaches_the_model_as_text() -> None:
+    agent, calls = _agent("plan_execute", "1. Do it")
+
+    await agent.run(["Write about tides", cache("Notes: the moon")])
+
+    assert calls.requests[0].messages == [user("Write about tides\nNotes: the moon")]
+
+
+async def test_a_second_agent_asks_the_question_of_an_answered_conversation() -> None:
+    agent, calls = _agent("react", "done")
+    answered = [user("Why tides?"), {"role": "assistant", "content": "a draft"}]
+
+    await Flow(agent.as_step()).run(State(operational={"messages": answered}))
+
+    assert calls.requests[0].messages == [*answered, user("Why tides?")]
+
+
+async def test_a_task_the_flows_own_scope_computes_reaches_the_agent() -> None:
+    async def shout(snap: StateSnapshot) -> Result:
+        return Result(value=f"{snap.require('messages')[-1]['content']}!")
+
+    scope = Scope(enrich={"task": lambda snap: snap.get("question")})
+    agent = Agent.from_flow(Flow(Step(name="shout", fn=shout), name="shouter", scope=scope))
+
+    result = await Flow(agent.as_step()).run(State(operational={"question": "Why"}))
+
+    assert result.trace.steps[0].error is None
+    assert result.results["shouter"].value == "Why!"

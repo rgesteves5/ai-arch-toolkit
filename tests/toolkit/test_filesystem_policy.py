@@ -478,17 +478,18 @@ class TestPathScopeGate:
         assert "'target' must be a path" in result.error.message
         assert approver.asked == []
 
-    def test_a_filesystem_tool_without_a_map_is_blocked(self, layout):
+    def test_csv_read_is_held_to_the_read_roots(self, layout):
         (layout.root / "data.csv").write_text("a\n1\n")
+        (layout.outside / "data.csv").write_text("a\n1\n")
         approver = _Approver()
+        group = _group(layout.policy, approver, csv_read)
 
-        result = _group(layout.policy, approver, csv_read).execute(
-            _call("csv_read", path=str(layout.root / "data.csv"))
-        )
+        inside = group.execute(_call("csv_read", path=str(layout.root / "data.csv")))
+        outside = group.execute(_call("csv_read", path=str(layout.outside / "data.csv")))
 
-        assert result.error is not None and result.error.type == "permission_denied"
-        assert "PathScopeGate(paths={'csv_read': {'path': 'read'}})" in result.error.message
-        assert approver.asked == []
+        assert inside.ok
+        assert outside.error is not None and outside.error.type == "permission_denied"
+        assert len(approver.asked) == 1
 
     def test_the_block_of_an_unmapped_tool_names_its_own_arguments(self, layout):
         @tool(capability="filesystem")

@@ -9,7 +9,13 @@ import pytest
 
 from ai_arch_toolkit.toolkit.knowledge import KnowledgeEntry, KnowledgeRegistry
 from ai_arch_toolkit.toolkit.prompts import Prompt, PromptSection
-from ai_arch_toolkit.toolkit.resources import Resource, ResourceResolver, load_resource
+from ai_arch_toolkit.toolkit.resources import (
+    Resource,
+    ResourcePolicy,
+    ResourcePolicyError,
+    ResourceResolver,
+    load_resource,
+)
 
 
 def test_literal_entry_exposes_fingerprint_media_type_and_data() -> None:
@@ -140,3 +146,23 @@ def test_registry_load_uses_custom_serializer_registered_on_resolver(tmp_path: P
     )
 
     assert entry.content == "prefix:['short']"
+
+
+def test_a_link_out_of_the_directory_is_named_as_it_is_there(tmp_path: Path) -> None:
+    outside, inside = tmp_path / "shared.md", tmp_path / "knowledge"
+    outside.write_text("SHARED")
+    inside.mkdir()
+    (inside / "own.md").write_text("OWN")
+    try:
+        (inside / "style.md").symlink_to(outside)
+        (inside / "again.md").symlink_to(inside / "own.md")
+    except OSError:
+        pytest.skip("symlinks are not available")
+
+    for recursive in (False, True):
+        registry = KnowledgeRegistry.from_directory(inside, recursive=recursive)
+        contents = {key: registry.require(key).content for key in ("own", "style", "again")}
+        assert contents == {"own": "OWN", "style": "SHARED", "again": "OWN"}
+
+    with pytest.raises(ResourcePolicyError):
+        KnowledgeRegistry.from_directory(inside, policy=ResourcePolicy(allowed_roots=(inside,)))

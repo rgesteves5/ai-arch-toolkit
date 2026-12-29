@@ -20,22 +20,22 @@ For the conceptual guide (`@tool`, `ToolGroup`, server tools), see [Tools](tools
 **Date & time** — `_datetime.py`
 
 - `datetime_now` — Current date/time in a given timezone
-- `timezone_convert` — Convert time between timezones
+- `timezone_convert` — Convert time between timezones; a time the clocks jumped over is refused, and one they showed twice gives both answers
 - `date_add` — Add days/hours/minutes to a date or datetime; each shift is bounded by the calendar's span (years 1–9999)
 - `date_diff` — Difference between two dates/datetimes in a chosen unit
 - `date_format` — Reformat a date/datetime using strftime syntax
 
 **Math** — `_math.py`
 
-- `math_eval` — Safely evaluate math expressions (functions, constants, operators); up to 1000 characters, and a result too large to print is refused before it is computed
-- `unit_convert` — Convert between units (length, mass, volume, speed, area, time, temp) with the exact unit definitions; the answer is rounded to 6 significant digits and says so, never in scientific notation
+- `math_eval` — Safely evaluate math expressions (functions, constants, operators; angles in radians, with `radians()` and `degrees()`); up to 1000 characters, and a result too large to print is refused before it is computed
+- `unit_convert` — Convert between units (length, mass, volume, speed, area, time, temp) with the exact unit definitions; the answer is rounded to 6 significant digits and says so, never in scientific notation. `nm` is nanometers (nautical miles are `nmi`, or `NM`), `Mg` a megagram, and a temperature below absolute zero is refused
 
 **Text processing** — `_text.py`
 
 - `regex_search` — Find regex matches with positions and groups, a page of up to 1000 with the total and the next `offset`; text up to 20 000 characters, pattern up to 500, and back-references or groups that repeat while holding a quantifier or an alternation are refused; the match runs in a child Python process given 5 s, so a pattern that backtracks (`a*a*b`) is refused when they run out and never freezes the program
 - `text_stats` — Count words, characters, lines, sentences, paragraphs
 - `base64_encode` — Encode text to base64
-- `base64_decode` — Decode base64 to text
+- `base64_decode` — Decode base64 to text, in the standard alphabet or the URL one; anything else in it is refused
 
 **Data** — `_json.py`
 
@@ -349,7 +349,7 @@ The file tools to give an agent come from `filesystem_tools(policy)`: the three 
 - `append_file` — Add UTF-8 text at the end of a regular file that exists and has no other hard link; not atomic. From `filesystem_tools` only
 - `make_directory` — Make a folder (`parents` for the missing ones on the way); one that exists already is a success that says so. From `filesystem_tools` only
 - `move_path` — Move or rename a file or a folder within one volume: it never copies, so another volume is refused. Without `overwrite` an existing destination stays as it is; with it, a file or an empty folder there is replaced. A root, or a folder that holds one, never moves; a file the agent cannot read never moves to a folder it reads; two hard links of one file are refused. From `filesystem_tools` only
-- `csv_read` — Read a CSV file as a table: the header, then a page of rows (1–10 000, at most 100 000 characters, columns padded to 40) from an `offset`, with the file's row count (counted up to 50 million characters past the page, then "at least") and the next offset
+- `csv_read` — Read a CSV file as a table: the header, then a page of rows (1–10 000, at most 100 000 characters, columns padded to 40) from an `offset`, with the file's row count (counted up to 50 million characters past the page, then "at least") and the next offset. From `filesystem_tools`, bound to the policy's read roots
 
 **Shell** — `dangerous`
 
@@ -357,7 +357,7 @@ The file tools to give an agent come from `filesystem_tools(policy)`: the three 
 
 **Python** — `dangerous`
 
-- `python_repl` — Execute Python-like code in the restricted toolkit evaluator; an output over 20 000 characters shows its start, its size and how to print less, and a long print never pushes out the last value or the error
+- `python_repl` — Execute Python-like code in the restricted toolkit evaluator, with `re` and `math` there without an import; a number, a list or a text that would grow past its bound is refused before it is made; an output over 20 000 characters shows its start, its size and how to print less, and a long print never pushes out the last value or the error
 
 **Web** — `dangerous`
 

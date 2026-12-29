@@ -71,20 +71,9 @@ _API = Api(
 # A search reaches the first 30,000 results (the user manual, "Paging").
 _DEPTH = 30_000
 _VALID_CATEGORIES = re.compile(r"^[A-Za-z0-9.-]+$")
-_ADVANCED_QUERY_TOKENS = (
-    "all:",
-    "ti:",
-    "au:",
-    "abs:",
-    "co:",
-    "jr:",
-    "cat:",
-    "rn:",
-    "id:",
-    "submittedDate:",
-    "AND",
-    "OR",
-    "ANDNOT",
+# A field prefix, or an operator between two terms: "ANDROID malware" holds neither.
+_ADVANCED_QUERY = re.compile(
+    r"\b(?:all|ti|au|abs|co|jr|cat|rn|id|submittedDate):|\S\s+(?:AND|OR|ANDNOT)\s+\S"
 )
 _ATOM = "{http://www.w3.org/2005/Atom}"
 _ARXIV = "{http://arxiv.org/schemas/atom}"
@@ -294,7 +283,7 @@ def _parse_date(value: str) -> date | None:
 
 
 def _looks_advanced_query(query: str) -> bool:
-    return any(token in query for token in _ADVANCED_QUERY_TOKENS)
+    return _ADVANCED_QUERY.search(query) is not None
 
 
 def _escape_arxiv_phrase(query: str) -> str:

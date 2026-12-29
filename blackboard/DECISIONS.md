@@ -62,6 +62,12 @@ Só acrescentar. Uma decisão revista ganha uma nova entrada que diz qual substi
 - **Decisão:** antes dos gates, validar e coagir contra o schema (strings numéricas e booleanas para o
   tipo declarado; `enum` verificado; arrays e objectos intactos); os gates vêem os valores coagidos.
   Depois de um `GateModify`, validar outra vez.
+- **Precisão (2026-12-23, RC31 e RD28):** "arrays e objectos intactos" quer dizer que os gates e quem
+  aprova vêem o JSON que o modelo mandou. Um array ou objecto de outro tipo JSON (um número onde se
+  pede uma lista) passa a ser recusado, e um que chega como texto JSON (`"[1, 2]"`) é lido. Logo
+  antes de a tool correr, os argumentos são convertidos para os tipos anotados (`date`, `Enum`,
+  dataclass, Pydantic); a conversão é experimentada antes dos gates, para ninguém aprovar uma
+  chamada que depois falha.
 
 ## D8 · Operação de metering de um stream: reservada na criação, iniciada na primeira tentativa
 

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol, cast, runtime_checkable
 
 from ai_arch_toolkit.core._content import Content, user
+from ai_arch_toolkit.core._exceptions import error_text
 from ai_arch_toolkit.core._llm import LLM
 from ai_arch_toolkit.core._metering._admission import AdmissionDenied
 from ai_arch_toolkit.core._state import StateSnapshot
@@ -160,7 +161,10 @@ def get_strategy(name: str) -> StrategyBuilder:
         return _REGISTRY[name]
     except KeyError:
         known = ", ".join(strategy_names())
-        raise ValueError(f"unknown strategy {name!r}; registered: {known}") from None
+        raise ValueError(
+            f"unknown strategy {name!r}; registered: {known}. Your own needs the module that "
+            "registers it imported first (--import MODULE on the command line)"
+        ) from None
 
 
 def strategy_names() -> tuple[str, ...]:
@@ -274,7 +278,7 @@ def _build_completion(ctx: BuildContext) -> Flow:
         except AdmissionDenied:
             raise  # budget denial is terminal — the flow executor converts it to budget_exceeded
         except Exception as exc:
-            return Result(error=str(exc))
+            return Result(error=error_text(exc))
         return Result(
             value=response,
             artifacts={RESPONSE: response, ANSWER: response.text},
@@ -543,7 +547,7 @@ register_strategy(
         reflexion_initial_state,
         allowed_knobs=frozenset({"max_retries", "reflector_system", "threshold"}),
         knob_validators={
-            "max_retries": _is_nonnegative_int,
+            "max_retries": _is_positive_int,
             "reflector_system": _is_nonempty_str,
             "threshold": _is_probability,
         },

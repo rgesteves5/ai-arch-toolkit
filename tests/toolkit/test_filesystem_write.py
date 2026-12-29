@@ -41,7 +41,7 @@ from tests.toolkit.test_tool_invariants import _plans
 type Tool = Callable[..., Any]
 
 _WRITES = ("write_file", "append_file", "make_directory", "move_path")
-_READS = ("read_file", "list_directory", "search_files")
+_READS = ("read_file", "list_directory", "search_files", "csv_read")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1336,3 +1336,20 @@ class TestBoundReads:
                 continue
             assert isinstance(answer, ToolResult) and answer.ok, label
         assert layout.outside_now() == {"secret.txt"}
+
+
+class TestBoundCsvRead:
+    def test_it_reads_inside_the_roots_and_nothing_outside(self, layout):
+        (layout.root / "data.csv").write_text("name,age\nAna,3\n")
+        (layout.outside / "secret.csv").write_text("a\n1\n")
+        (layout.root / "way-out.csv").symlink_to(layout.outside / "secret.csv")
+
+        answer = _text(layout["csv_read"](path="data.csv"))
+
+        assert answer.startswith(f"{layout.root / 'data.csv'} (1 rows):\nname | age\n")
+        for path in ("way-out.csv", "../outside/secret.csv"):
+            failure = _failure(lambda path=path: layout["csv_read"](path=path))
+            assert failure.error.type == "permission_denied"
+
+    def test_a_folder_is_a_validation_error(self, layout):
+        assert _failure(lambda: layout["csv_read"](path="sub")).error.type == "validation_error"

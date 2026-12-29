@@ -35,21 +35,38 @@ class _HTMLTextExtractor(html.parser.HTMLParser):
     """Strip HTML tags and extract visible text."""
 
     _SKIP_TAGS = frozenset({"script", "style", "noscript", "svg", "head"})
+    # What a browser starts on a line of its own, and what follows it on another.
+    _BLOCK_TAGS = frozenset(
+        {"address", "article", "aside", "blockquote", "body", "br", "caption", "dd", "details"}
+        | {"dialog", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form"}
+        | {"h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "legend", "li", "main", "menu"}
+        | {"nav", "ol", "option", "p", "pre", "section", "summary", "table", "tbody", "tfoot"}
+        | {"thead", "title", "tr", "ul"}
+    )
 
     def __init__(self) -> None:
         super().__init__()
         self._buf = StringIO()
         self._skip_depth = 0
+        self._row_started = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "body":  # HTML lets a page leave </head> out
+            self._skip_depth = 0
         if tag in self._SKIP_TAGS:
             self._skip_depth += 1
-        if tag in ("br", "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr"):
+        elif tag in self._BLOCK_TAGS:
             self._buf.write("\n")
+            self._row_started = False
+        elif tag in ("td", "th"):
+            self._buf.write(" | " if self._row_started else "\n")
+            self._row_started = True
 
     def handle_endtag(self, tag: str) -> None:
         if tag in self._SKIP_TAGS and self._skip_depth > 0:
             self._skip_depth -= 1
+        elif tag in self._BLOCK_TAGS:
+            self._buf.write("\n")
 
     def handle_data(self, data: str) -> None:
         if self._skip_depth == 0:
@@ -141,6 +158,7 @@ def scrape_text(
     html_text = _read_text(page)
     extractor = _HTMLTextExtractor()
     extractor.feed(html_text)
+    extractor.close()  # or the text after the last tag may stay unread
     text = extractor.get_text()
     note = (
         f"(only the first {_SCRAPE_MAX_BYTES} bytes of {url}'s HTML were read: its text stops "

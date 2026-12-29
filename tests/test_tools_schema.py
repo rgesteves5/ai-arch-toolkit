@@ -261,6 +261,47 @@ class TestParseParamDescriptions:
         result = _parse_param_descriptions(fn)
         assert result["query"] == "The search query to use. Can span multiple lines."
 
+    @pytest.mark.parametrize(
+        "after",
+        [
+            "Example:\n    search('x')",
+            "Examples::\n\n    limit: 3",
+            "Note:\n    limit: not a parameter's text",
+            "Some prose at the margin: with a colon.",
+            "Usage tips:\n    limit: 3",
+            "Returns: A list.\n    limit: 3",
+        ],
+    )
+    def test_what_follows_the_arguments_describes_none_of_them(self, after: str) -> None:
+        def fn(query: str, limit: int = 5): ...
+
+        fn.__doc__ = f"Search.\n\nArgs:\n    query: The words.\n    limit: How many.\n\n{after}"
+
+        assert _parse_param_descriptions(fn) == {"query": "The words.", "limit": "How many."}
+
+    def test_a_section_name_inside_a_description_ends_nothing(self) -> None:
+        def fn(query: str, limit: int = 5): ...
+
+        text = "query: The words.\n        Example:\n            tides\n    limit: How many."
+        fn.__doc__ = f"Search.\n\nArgs:\n    {text}\n"
+
+        assert _parse_param_descriptions(fn)["limit"] == "How many."
+
+    def test_a_line_wrapped_to_the_margin_ends_nothing(self) -> None:
+        def fn(query: str, limit: int = 5): ...
+
+        text = "query: Some text that is\n\nwrapped at the margin\n    limit: How many."
+        fn.__doc__ = f"Search.\n\nArgs:\n    {text}\n"
+
+        assert _parse_param_descriptions(fn)["limit"] == "How many."
+
+    def test_a_parameter_may_be_named_as_a_section(self) -> None:
+        def fn(notes: str, example: str): ...
+
+        fn.__doc__ = "Save.\n\nArgs:\n    notes: The notes.\n    example: One.\n"
+
+        assert _parse_param_descriptions(fn) == {"notes": "The notes.", "example": "One."}
+
     def test_no_docstring(self):
         def fn(x: int):
             pass

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import collections
+import collections.abc as abc
 import dataclasses
 import enum
 import functools
 import inspect
 import logging
 import math
+import re
 import types
 import typing
 from collections.abc import Callable, Mapping
@@ -24,6 +27,22 @@ _PYTHON_TYPE_TO_JSON: dict[type, str] = {
     bool: "boolean",
 }
 _NUMERIC_TYPES = ("integer", "number")
+
+# The containers a parameter may be annotated with, and what each JSON list is given as.
+ARRAYS: dict[type, Callable[[list[Any]], Any]] = {
+    list: list,
+    tuple: tuple,
+    set: set,
+    frozenset: frozenset,
+    collections.deque: collections.deque,
+    abc.Sequence: list,
+    abc.MutableSequence: list,
+    abc.Collection: list,
+    abc.Iterable: list,
+    abc.Set: frozenset,
+    abc.MutableSet: set,
+}
+OBJECTS = (dict, abc.Mapping, abc.MutableMapping)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -106,40 +125,20 @@ def _hint_to_json_schema(hint: Any) -> tuple[dict[str, object], bool]:
             return variants[0], is_optional
         return {"anyOf": variants}, is_optional
 
-    # Handle Literal["a", "b"] or Literal[1, 2]
+    # Handle Literal["a", "b"], Literal[1, 2] and Literal["a", None]
     if origin is typing.Literal:
-        return _enum_schema(list(typing.get_args(hint))), False
+        allowed = [value for value in typing.get_args(hint) if value is not None]
+        return _enum_schema(allowed), None in typing.get_args(hint)
 
     # Handle enum.Enum subclasses
     if isinstance(hint, type) and issubclass(hint, enum.Enum):
-        return _enum_schema([m.value for m in hint]), False
+        return _enum_schema(enum_values(hint)), False
 
-    # Handle list / list[T]
-    if origin is list:
-        args = typing.get_args(hint)
-        if args:
-            inner_schema, _ = _hint_to_json_schema(args[0])
-            return {"type": "array", "items": inner_schema}, False
-        return {"type": "array"}, False
-    if hint is list:
-        return {"type": "array"}, False
-
-    # Handle tuple[str, int] (fixed) and tuple[str, ...] (variable)
-    if origin is tuple:
-        args = typing.get_args(hint)
-        if args:
-            if len(args) == 2 and args[1] is Ellipsis:
-                inner_schema, _ = _hint_to_json_schema(args[0])
-                return {"type": "array", "items": inner_schema}, False
-            prefix_items = [_hint_to_json_schema(a)[0] for a in args]
-            return {
-                "type": "array",
-                "prefixItems": prefix_items,
-            }, False
-        return {"type": "array"}, False
-
-    # Handle dict / dict[K, V]
-    if origin is dict or hint is dict:
+    # Handle list, set, tuple, Sequence... and dict, Mapping...
+    kind = origin or hint
+    if isinstance(kind, type) and kind in ARRAYS:
+        return _array_schema(kind, typing.get_args(hint)), False
+    if isinstance(kind, type) and kind in OBJECTS:
         return {"type": "object"}, False
 
     # Handle dataclasses
@@ -164,17 +163,42 @@ def _hint_to_json_schema(hint: Any) -> tuple[dict[str, object], bool]:
     return {"type": "string"}, False
 
 
+def _array_schema(kind: type, args: tuple[Any, ...]) -> dict[str, object]:
+    """``list[T]`` and its kin by their items; a fixed ``tuple[str, int]`` by each one's."""
+    if not args:
+        return {"type": "array"}
+    if kind is tuple and args[-1] is not Ellipsis:
+        return {"type": "array", "prefixItems": [_hint_to_json_schema(arg)[0] for arg in args]}
+    return {"type": "array", "items": _hint_to_json_schema(args[0])[0]}
+
+
+def enum_values(kind: type[enum.Enum]) -> list[Any]:
+    """What the schema offers for each member of an ``Enum``: its value, or its name when the
+    values are nothing JSON has (a tuple, an object)."""
+    values = [member.value for member in kind]
+    if all(isinstance(value, str | int | float) for value in values):
+        return values
+    return [member.name for member in kind]
+
+
+def _choices(kind: str, values: list[Any]) -> dict[str, object]:
+    if kind == "boolean" and len(set(values)) == 2:
+        return {"type": "boolean"}
+    return {"type": kind, "enum": values}
+
+
 def _enum_schema(values: list[Any]) -> dict[str, object]:
-    """Schema for a fixed set of values, typed by what they are (``bool`` is not an integer)."""
+    """Schema for a fixed set of values, typed by what they are (``bool`` is not an integer).
+    Values of several types make one ``anyOf`` branch for each."""
     if not values:
         return {"type": "string"}
-    if all(isinstance(v, bool) for v in values):
-        if set(values) == {True, False}:
-            return {"type": "boolean"}
-        return {"type": "boolean", "enum": values}
-    if all(isinstance(v, int) and not isinstance(v, bool) for v in values):
-        return {"type": "integer", "enum": values}
-    return {"type": "string", "enum": values}
+    kinds: dict[str, list[Any]] = {}
+    for value in values:
+        kinds.setdefault(_PYTHON_TYPE_TO_JSON.get(type(value), "string"), []).append(value)
+    if kinds.keys() == {"integer", "number"}:
+        kinds = {"number": values}
+    schemas = [_choices(kind, some) for kind, some in kinds.items()]
+    return schemas[0] if len(schemas) == 1 else {"anyOf": schemas}
 
 
 _LOCAL_DEFINITION = "#/$defs/"
@@ -329,6 +353,23 @@ def _is_typeddict(hint: Any) -> bool:
     return isinstance(hint, type) and hasattr(hint, "__required_keys__")
 
 
+def required_keys(hint: Any) -> frozenset[str]:
+    """The keys a TypedDict requires. ``__required_keys__`` misses a ``NotRequired`` written as
+    text, as every annotation is under ``from __future__ import annotations``."""
+    required = set(hint.__required_keys__)
+    try:
+        marked = get_type_hints(hint, include_extras=True)
+    except (NameError, AttributeError, TypeError):
+        return frozenset(required)
+    for name, member in marked.items():
+        origin = typing.get_origin(member)
+        if origin is typing.NotRequired:
+            required.discard(name)
+        elif origin is typing.Required:
+            required.add(name)
+    return frozenset(required)
+
+
 def _typeddict_to_schema(hint: Any) -> dict[str, object]:
     """Convert a TypedDict to JSON Schema."""
     try:
@@ -340,7 +381,7 @@ def _typeddict_to_schema(hint: Any) -> dict[str, object]:
     for name, h in hints.items():
         schema, _ = _hint_to_json_schema(h)
         properties[name] = schema
-    required = list(hint.__required_keys__)
+    required = [name for name in hints if name in required_keys(hint)]
     return {
         "type": "object",
         "properties": properties,
@@ -359,6 +400,8 @@ def _dataclass_to_schema(hint: Any) -> dict[str, object]:
     properties: dict[str, object] = {}
     required: list[str] = []
     for f in fields:
+        if not f.init:
+            continue  # the class fills it in
         h = hints.get(f.name)
         if h is not None:
             schema, is_optional = _hint_to_json_schema(h)
@@ -399,23 +442,10 @@ def _parse_param_descriptions(fn: Callable[..., Any]) -> dict[str, str]:
             args_indent = None
             continue
 
-        # Detect end of Args section (another section header)
-        if in_args and stripped and stripped.endswith(":") and not stripped.startswith(" "):
-            section_name = stripped[:-1].strip()
-            if section_name in (
-                "Returns",
-                "Raises",
-                "Yields",
-                "Examples",
-                "Notes",
-                "References",
-                "Attributes",
-                "See Also",
-            ):
-                if current_param:
-                    result[current_param] = " ".join(current_desc).strip()
-                in_args = False
-                continue
+        if in_args and _ends_args(line, args_indent):
+            if current_param:
+                result[current_param] = " ".join(current_desc).strip()
+            in_args, current_param, current_desc = False, None, []
 
         if not in_args:
             continue
@@ -427,10 +457,10 @@ def _parse_param_descriptions(fn: Callable[..., Any]) -> dict[str, str]:
         if args_indent is None:
             args_indent = indent
 
-        if indent == args_indent:
+        if indent <= args_indent:
             if current_param:
                 result[current_param] = " ".join(current_desc).strip()
-            if ":" in stripped:
+            if ":" in stripped and indent == args_indent:
                 param_part, _, desc_part = stripped.partition(":")
                 param_name = param_part.split("(")[0].strip()
                 current_param = param_name
@@ -438,13 +468,34 @@ def _parse_param_descriptions(fn: Callable[..., Any]) -> dict[str, str]:
             else:
                 current_param = None
                 current_desc = []
-        elif indent > (args_indent or 0) and current_param:
+        elif current_param:
             current_desc.append(stripped)
 
     if in_args and current_param:
         result[current_param] = " ".join(current_desc).strip()
 
     return result
+
+
+_SECTIONS = re.compile(
+    r"(Returns?|Raises|Yields?|Examples?|Notes?|References|Attributes|See Also|Warnings?|Warns"
+    r"|Usage|Todo|Side Effects)::?"
+)
+
+
+def _ends_args(line: str, args_indent: int | None) -> bool:
+    """Whether ``line`` is past the ``Args:`` section: the header of another, level with the
+    arguments or further left (further right, ``Example:`` belongs to an argument's description).
+    Prose further left ends nothing: it may be a description wrapped to the margin."""
+    stripped = line.strip()
+    if not stripped:
+        return False
+    indent = len(line) - len(line.lstrip())
+    if args_indent is not None and indent < args_indent:
+        return stripped.endswith(":") or _SECTIONS.match(stripped) is not None
+    if args_indent is not None and indent > args_indent:
+        return False
+    return _SECTIONS.fullmatch(stripped) is not None
 
 
 def _get_summary(fn: Callable[..., Any]) -> str:
@@ -468,9 +519,14 @@ def _described_function(fn: Callable[..., Any]) -> Callable[..., Any]:
     """The function whose name, type hints and docstring describe ``fn``.
 
     A ``functools.partial`` has none of its own; its signature (from ``inspect.signature``)
-    already drops the arguments it binds.
+    already drops the arguments it binds. A ``@tool`` wrapper is described by the function it
+    wraps: from Python 3.14 on, ``functools.wraps`` leaves out annotations set by hand.
     """
-    return fn.func if isinstance(fn, functools.partial) else fn
+    if isinstance(fn, functools.partial):
+        return _described_function(fn.func)
+    definition = getattr(fn, "__tool_definition__", None)
+    wrapped = getattr(fn, "__wrapped__", None)
+    return wrapped if definition is not None and definition.fn is fn and wrapped else fn
 
 
 def callable_name(fn: Callable[..., Any]) -> str:

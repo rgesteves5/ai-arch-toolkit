@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from textwrap import dedent
 
@@ -150,3 +151,46 @@ def test_agent_validate_unbindable_phase_model(
     )
     assert main(["agent", "validate", str(path)]) == 1
     assert "does not accept an LLM binding" in capsys.readouterr().err
+
+
+def test_a_module_that_registers_a_strategy_is_imported_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "my_strategies.py").write_text(
+        dedent(
+            """
+            from ai_arch_toolkit.toolkit.agents import FlowStrategy, register_strategy
+
+            register_strategy(
+                "cli_imported_test",
+                FlowStrategy(lambda ctx: None, dict, allowed_knobs=frozenset({"depth"})),
+            )
+            """
+        )
+    )
+    path = _write(
+        tmp_path / "a.agent.yaml",
+        """
+        version: 1
+        strategy:
+          name: cli_imported_test
+          knobs:
+            depth: 2
+        """,
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "path", [entry for entry in sys.path if entry])
+
+    assert main(["agent", "validate", str(path)]) == 1
+    assert "unknown strategy 'cli_imported_test'" in capsys.readouterr().err
+    assert main(["agent", "validate", str(path), "--import", "my_strategies"]) == 0
+    assert "cli_imported_test" in capsys.readouterr().out
+
+
+def test_a_module_that_does_not_import_is_an_error_not_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = str(_valid_manifest(tmp_path))
+
+    assert main(["agent", "validate", path, "--import", "no_such_module"]) == 2
+    assert "could not import 'no_such_module': ModuleNotFoundError" in capsys.readouterr().err

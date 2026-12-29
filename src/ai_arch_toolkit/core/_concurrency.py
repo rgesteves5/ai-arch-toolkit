@@ -16,15 +16,68 @@ which bounds the *width* of one flow's fan-out (see ``toolkit/flow``).
 from __future__ import annotations
 
 import asyncio
+import threading
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import TracebackType
 
+
+class _Slots:
+    """A semaphore for every event loop at once, first come first served.
+
+    ``asyncio.Semaphore`` belongs to the first loop that waits on it, and one scope sees several:
+    each ``*_sync`` call runs in a loop of its own, in a thread of its own inside a running loop.
+    """
+
+    __slots__ = ("_free", "_lock", "_waiting")
+
+    def __init__(self, count: int) -> None:
+        self._free = count
+        self._lock = threading.Lock()
+        self._waiting: deque[tuple[asyncio.AbstractEventLoop, asyncio.Future[None]]] = deque()
+
+    async def acquire(self) -> None:
+        with self._lock:
+            if self._free > 0:
+                self._free -= 1
+                return
+            loop = asyncio.get_running_loop()
+            waiter = (loop, loop.create_future())
+            self._waiting.append(waiter)
+        try:
+            await waiter[1]
+        except asyncio.CancelledError:
+            with self._lock:
+                handed = waiter not in self._waiting
+                if not handed:
+                    self._waiting.remove(waiter)
+            if handed:  # the slot came as the wait was cancelled: the next one takes it
+                self.release()
+            raise
+
+    def release(self) -> None:
+        with self._lock:
+            while self._waiting:
+                loop, future = self._waiting.popleft()
+                try:
+                    loop.call_soon_threadsafe(_grant, future)
+                except RuntimeError:  # its loop closed while it waited
+                    continue
+                return
+            self._free += 1
+
+
+def _grant(future: asyncio.Future[None]) -> None:
+    if not future.done():
+        future.set_result(None)
+
+
 # The ambient inference limiter. ``None`` means "no cap" (the default). A single
-# Semaphore instance is shared across every task spawned under the scope, because
-# asyncio copies the context (same ContextVar value) into each child task.
-_inference_sem: ContextVar[asyncio.Semaphore | None] = ContextVar("inference_sem", default=None)
+# instance is shared across every task spawned under the scope, because asyncio
+# copies the context (same ContextVar value) into each child task.
+_inference_sem: ContextVar[_Slots | None] = ContextVar("inference_sem", default=None)
 
 
 @contextmanager
@@ -44,7 +97,7 @@ def inference_limit(max_concurrent: int) -> Iterator[None]:
     """
     if max_concurrent < 1:
         raise ValueError(f"max_concurrent must be >= 1, got {max_concurrent}")
-    token = _inference_sem.set(asyncio.Semaphore(max_concurrent))
+    token = _inference_sem.set(_Slots(max_concurrent))
     try:
         yield
     finally:
@@ -61,7 +114,7 @@ class inference_slot:
     __slots__ = ("_sem",)
 
     def __init__(self) -> None:
-        self._sem: asyncio.Semaphore | None = None
+        self._sem: _Slots | None = None
 
     async def __aenter__(self) -> None:
         # Read once at acquire time and hold the same instance for release, so a

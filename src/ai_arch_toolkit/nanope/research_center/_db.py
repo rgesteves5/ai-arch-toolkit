@@ -39,7 +39,7 @@ def _init_db(conn: sqlite3.Connection) -> None:
             budget TEXT DEFAULT '1.00',
             max_cycles TEXT DEFAULT '3',
             grok_model TEXT DEFAULT 'grok-4-1-fast-reasoning',
-            gemini_model TEXT DEFAULT 'gemini-3-flash',
+            gemini_model TEXT DEFAULT 'gemini-3-flash-preview',
             created_at TEXT NOT NULL,
             status TEXT DEFAULT 'new',
             wiki_node_count TEXT DEFAULT '0'

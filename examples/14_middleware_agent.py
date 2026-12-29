@@ -4,6 +4,8 @@ Shows how LLM middleware fires on every call inside a react_flow loop.
 A CostLogger middleware tracks token usage across all LLM invocations.
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM, Request, Response, State, ToolGroup
 from ai_arch_toolkit.toolkit.agents import react_flow, react_initial_state
 from ai_arch_toolkit.toolkit.tools import geocode, get_weather

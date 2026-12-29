@@ -152,6 +152,25 @@ def _after(separator: str | SeparatorPolicy, section: PromptSection) -> str:
     return "" if isinstance(separator, str) else separator.after.get(section.name, "")
 
 
+def _between(
+    separator: str | SeparatorPolicy,
+    previous: PromptSection,
+    current: PromptSection,
+    *,
+    titled: bool,
+) -> str:
+    """What goes between two sections. Nothing, where the previous one wrote nothing itself (it
+    only holds subsections, and has no title nor text of the policy's), unless a policy names the
+    two."""
+    policy = None if isinstance(separator, str) else separator
+    pair = (previous.name, current.name)
+    named = policy is not None and (policy.resolver is not None or pair in policy.between)
+    wrote = previous.content or _before(separator, previous) or _after(separator, previous)
+    if not titled and not named and not wrote and previous.sections:
+        return ""
+    return separator if isinstance(separator, str) else separator.separator(previous, current)
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TextLayout:
     """Join literal section content with configurable separators.
@@ -174,11 +193,7 @@ class TextLayout:
         def emit(section: PromptSection, depth: int) -> list[SectionSpan]:
             nonlocal cursor, previous
             if previous is not None:
-                separator = (
-                    self.separator
-                    if isinstance(self.separator, str)
-                    else self.separator.separator(previous, section)
-                )
+                separator = _between(self.separator, previous, section, titled=False)
                 parts.append(separator)
                 cursor += len(separator)
             before = _before(self.separator, section)
@@ -243,11 +258,8 @@ class MarkdownLayout:
         def emit(section: PromptSection, depth: int) -> list[SectionSpan]:
             nonlocal cursor, previous
             if previous is not None:
-                separator = (
-                    self.separator
-                    if isinstance(self.separator, str)
-                    else self.separator.separator(previous, section)
-                )
+                titled = self.include_headings
+                separator = _between(self.separator, previous, section, titled=titled)
                 parts.append(separator)
                 cursor += len(separator)
             before = _before(self.separator, section)
@@ -265,6 +277,11 @@ class MarkdownLayout:
                         "exceeds 6; reduce heading_level or nesting depth"
                     )
                 prefix = f"{'#' * level} {title}\n\n"
+            if not section.content and section.sections and not _after(self.separator, section):
+                first = _ordered_sections(section.sections)[0]
+                follows = _between(self.separator, section, first, titled=self.include_headings)
+                if follows.startswith("\n"):  # it leaves the blank line under the title itself
+                    prefix = prefix.rstrip("\n")
             block = prefix + section.content
             start = cursor
             content_start = start + len(prefix)

@@ -22,8 +22,10 @@ import logging
 import re
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from itertools import pairwise
 
 from ai_arch_toolkit.core._exceptions import Delivery
@@ -187,6 +189,16 @@ def _snapshot(c: _Counters, elapsed_s: float) -> MeterSnapshot:
     )
 
 
+def _run_all(queued: deque[Callable[[], None]]) -> None:
+    """Run what finalizers queued. The caller holds no store's lock."""
+    while queued:
+        try:
+            run = queued.popleft()
+        except IndexError:  # another thread took the last one
+            return
+        run()
+
+
 class SharedMeter:
     """A ceiling several runs spend from at once (G-28, D57).
 
@@ -222,6 +234,7 @@ class SharedMeter:
         self._fail_on_unknown = fail_on_unknown
         self._started_at = time.monotonic()
         self._counters = _Counters(c_cost=spent or Money.zero())
+        self._dropped: deque[Callable[[], None]] = deque()  # see MeterStore.drop
 
     @property
     def limits(self) -> ResourceLimits | None:
@@ -234,6 +247,7 @@ class SharedMeter:
 
     def snapshot(self) -> MeterSnapshot:
         """An atomic read: the seed plus what every bound run spent, holds included."""
+        _run_all(self._dropped)
         with self._lock:
             return _snapshot(self._counters, time.monotonic() - self._started_at)
 
@@ -301,6 +315,7 @@ def _payload_key(usage: Usage, cost: Cost) -> tuple[object, ...]:
         usage.output_tokens,
         usage.cache_read_tokens,
         usage.cache_write_tokens,
+        usage.cache_write_1h_tokens,
         usage.image_input_tokens,
         usage.image_output_tokens,
         usage.image_count,
@@ -332,6 +347,11 @@ class MeterStore:
         self._sinks = tuple(sinks)
         self._redactor = redactor or Redactor()
         self._sink_error_policy = sink_error_policy
+        # Operations let go by a finalizer, to abort before the next read or admission. Runs of
+        # one shared ceiling share them: a hold nobody uses must not refuse another run's call.
+        self._dropped: deque[Callable[[], None]] = (
+            shared._dropped if shared is not None else deque()
+        )
         self._seq = 0
         self._next_op = 0
         self._next_span = 0
@@ -389,14 +409,22 @@ class MeterStore:
                 return ancestor
         return _RUN_SPAN  # the root never closes; the loop always returns before this
 
+    # ------------------------------------------------------------------ dropped operations
+    def drop(self, op_id: str) -> None:
+        """Abort an operation that never started, from a finalizer. A finalizer runs in the middle
+        of whatever its thread does, a lock of a store held included, so this only queues it."""
+        self._dropped.append(partial(self.abort, op_id))
+
     # ------------------------------------------------------------------ reads
     def snapshot(self) -> MeterSnapshot:
         """An atomic immutable read of the whole-run meter (the root span's aggregate)."""
+        _run_all(self._dropped)
         with self._lock:
             return self._snapshot_of(self._spans[_RUN_SPAN])
 
     def for_span(self, span_id: str) -> MeterSnapshot:
         """The aggregate for one span's subtree (it + every descendant operation)."""
+        _run_all(self._dropped)
         with self._lock:
             span = self._spans.get(span_id)
             if span is None:
@@ -410,6 +438,7 @@ class MeterStore:
         opened is still in flight (e.g. a stream opened but never drained): the committed span cost
         misses that op, so the cap must treat the span's spend as indeterminate rather than as $0.
         """
+        _run_all(self._dropped)
         with self._lock:
             return self._has_live_op_under(span_id)
 
@@ -479,6 +508,7 @@ class MeterStore:
         controller, ``admit`` runs on a snapshot *outside* the lock; its :class:`ResourceLimits`
         are then re-checked against the live run-level state under the lock (TOCTOU close).
         """
+        _run_all(self._dropped)
         if controller is None:
             reservation = Reservation()
             limits: ResourceLimits | None = None

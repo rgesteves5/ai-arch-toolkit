@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date, time
 
 import pytest
 
@@ -262,3 +263,52 @@ def test_custom_serializer_object_registry_and_return_validation() -> None:
 def test_binary_cannot_be_serialized_as_text() -> None:
     with pytest.raises(ResourceSerializationError, match="binary"):
         serialize_resource_value(b"bytes", as_format="text")
+
+
+def _markdown(text: str) -> Resource:
+    return Resource.from_text(text, media_type="text/markdown")
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~", "````"])
+def test_a_comment_in_a_block_of_code_is_no_heading(fence: str) -> None:
+    code = f"Run:\n\n{fence}bash\n# create venv\n# Install\nuv venv\n{fence}\n\nThen go."
+    text = f"# Guide\n\n## Install\n\n{code}\n\n## Use\n\nUse it.\n"
+
+    assert MarkdownHeading(heading="Install").select(_markdown(text)).strip() == code
+    assert MarkdownHeading(heading="Use").select(_markdown(text)).strip() == "Use it."
+
+
+def test_only_the_same_fence_closes_a_block() -> None:
+    text = "## A\n````\n```\n## not one\n```\n~~~\n## nor this\n````\nend\n## B\nb\n"
+
+    assert MarkdownHeading(heading="A").select(_markdown(text)).endswith("````\nend")
+    assert MarkdownHeading(heading="B").select(_markdown(text)) == "b"
+
+
+@pytest.mark.parametrize("item", ["- ", "1. ", "* 2) "])
+def test_a_block_opened_in_a_list_item_ends_there(item: str) -> None:
+    pad = " " * len(item)
+    text = f"## A\n{item}```bash\n{pad}make\n# not one\n{pad}```\n## B\nb\n"
+
+    assert MarkdownHeading(heading="B").select(_markdown(text)) == "b"
+    assert "# not one" in MarkdownHeading(heading="A").select(_markdown(text))
+
+
+def test_code_within_a_line_opens_no_block() -> None:
+    text = "## A\n```x``` is code\n## B\nb\n"
+
+    assert MarkdownHeading(heading="A").select(_markdown(text)) == "```x``` is code"
+
+
+def test_a_date_of_a_toml_file_is_written_as_text() -> None:
+    value = {"on": date(2026, 12, 23), "days": [date(2026, 12, 24)], "deep": {"at": time(9, 30)}}
+
+    for name in ("text", "markdown", "json"):
+        written = serialize_resource_value(value, as_format=name)
+        assert all(text in written for text in ("2026-12-23", "2026-12-24", "09:30:00")), name
+
+
+@pytest.mark.parametrize("name", ["text", "markdown", "json"])
+def test_what_no_format_holds_is_a_typed_error(name: str) -> None:
+    with pytest.raises(ResourceSerializationError):
+        serialize_resource_value({"x": {"y": object()}}, as_format=name)

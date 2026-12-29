@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections import deque
 from typing import Any, Literal, Unpack
 
@@ -11,11 +10,16 @@ from ai_arch_toolkit.core._llm import LLM
 from ai_arch_toolkit.core._state import StateSnapshot
 from ai_arch_toolkit.core._step import Result, Step
 from ai_arch_toolkit.core._tools._group import ToolGroup
-from ai_arch_toolkit.toolkit.agents.flows._common import FlowOptions, check_llm_kwargs, parse_score
+from ai_arch_toolkit.toolkit.agents.flows._common import (
+    FlowOptions,
+    check_llm_kwargs,
+    numbered_items,
+    parse_score,
+    parse_steps,
+    task_text,
+)
 from ai_arch_toolkit.toolkit.agents.flows._keys import ANSWER, RESPONSE, TASK
 from ai_arch_toolkit.toolkit.flow._flow import Flow, FlowStep
-
-_NUMBERED_RE = re.compile(r"^\d+\.\s+(.+)", re.MULTILINE)
 
 type _Node = tuple[str, int, float]  # (reasoning so far, depth, score)
 
@@ -127,7 +131,10 @@ def tot_flow(
             system=system or None,
             **extra,
         )
-        candidates = _NUMBERED_RE.findall(gen_response.text)[:n_candidates]
+        # A reply with no list is a dead end, except the first: there is no other state to go to,
+        # so it is one thought, whole.
+        read = numbered_items if depth else parse_steps
+        candidates = read(gen_response.text)[:n_candidates]
 
         # EVALUATE candidates
         scored: list[tuple[float, str]] = []
@@ -190,7 +197,7 @@ def tot_flow(
 
 def tot_initial_state(task: Content) -> dict[str, Any]:
     """Create the initial operational state for a tot_flow."""
-    task_str = task if isinstance(task, str) else str(task)
+    task_str = task_text(task)
     return {
         TASK: task_str,
         "frontier": deque([(task_str, 0, 0.0)]),

@@ -24,6 +24,7 @@ from ai_arch_toolkit.core._response import ToolCall, Usage
 from ai_arch_toolkit.core._sync import _run_sync
 from ai_arch_toolkit.core._tools._approval import ApprovalHandler
 from ai_arch_toolkit.core._tools._billing import Billed, billing
+from ai_arch_toolkit.core._tools._convert import typed_arguments
 from ai_arch_toolkit.core._tools._definition import (
     ToolDefinition,
     ToolRuntimePolicy,
@@ -70,18 +71,32 @@ def _entry_name(entry: object) -> str | None:
     return definition.schema.name if definition is not None else callable_name(entry)
 
 
-def _resolve_fn(tool_call: ToolCall, tools: list[Callable[..., Any]]) -> Callable[..., Any]:
-    """Find the callable a tool call names; a tool dict names no callable.
+def _is_group(entry: object) -> bool:
+    """Whether an entry is a ``ToolGroup``, which this module comes before and cannot import."""
+    return hasattr(type(entry), "runtime_definitions")
+
+
+def _named(entry: Any) -> list[tuple[str | None, object, tuple[str | None, Any]]]:
+    """An entry by its name, or a group once by the name of each tool it holds."""
+    if _is_group(entry):
+        held = entry.runtime_definitions
+        return [(d.schema.name, d.fn, (d.schema.name, entry)) for d in held]
+    name = _entry_name(entry)
+    return [(name, entry, (name, entry))]
+
+
+def _resolve_fn(tool_call: ToolCall, tools: Sequence[Any]) -> Any:
+    """Find the callable a tool call names, or the ``ToolGroup`` that holds it; a tool dict names
+    no callable.
 
     Raises:
         ValueError: Two different tools in ``tools`` share a name (D62); the same tool met
             again counts once.
         KeyError: No callable has the call's name.
     """
-    named = one_per_name((_entry_name(entry), entry, entry) for entry in tools)
-    for entry in named:
-        if callable(entry) and _entry_name(entry) == tool_call.name:
-            return entry
+    for name, held in one_per_name(named for entry in tools for named in _named(entry)):
+        if name == tool_call.name and (callable(held) or _is_group(held)):
+            return held
     msg = f"Unknown tool: {tool_call.name!r}"
     raise KeyError(msg)
 
@@ -98,10 +113,6 @@ def _definition_for(fn: Callable[..., Any]) -> ToolDefinition:
     if definition is None:
         return ToolDefinition(fn=fn, schema=tool_schema(fn), policy=ToolRuntimePolicy())
     return definition if definition.fn is fn else replace(definition, fn=fn)
-
-
-def _resolve_definition(tool_call: ToolCall, tools: list[Callable[..., Any]]) -> ToolDefinition:
-    return _definition_for(_resolve_fn(tool_call, tools))
 
 
 # --- Invocation ---------------------------------------------------------------
@@ -201,6 +212,14 @@ def _stricter[N: (int, float)](ceiling: N | None, own: N | None) -> N | None:
 _TRUNCATION_NOTE = "\n[chars 0-{kept} of {chars} | cut at the output limit; ask for less]"
 
 
+def _cut_note(kept: int, chars: int) -> str:
+    return _TRUNCATION_NOTE.format(kept=kept, chars=chars)
+
+
+def _cut_metadata(result: ToolResult, kept: int, chars: int) -> dict[str, Any]:
+    return {**result.metadata, "truncated": {"chars": chars, "kept": kept}}
+
+
 def _bounded(result: ToolResult, max_output_chars: int | None) -> ToolResult:
     """``result`` with the text the model reads cut to ``max_output_chars``, and the cut noted.
 
@@ -211,14 +230,17 @@ def _bounded(result: ToolResult, max_output_chars: int | None) -> ToolResult:
     text = result.to_model_text()
     if max_output_chars is None or len(text) <= max_output_chars:
         return result
-    kept = line_cut(text, 0, max_output_chars)
-    note = _TRUNCATION_NOTE.format(kept=kept, chars=len(text))
-    metadata = {**result.metadata, "truncated": {"chars": len(text), "kept": kept}}
     if result.error is None:
-        return replace(result, value=text[:kept] + note, metadata=metadata)
+        kept = line_cut(text, 0, max_output_chars)
+        value = text[:kept] + _cut_note(kept, len(text))
+        return replace(result, value=value, metadata=_cut_metadata(result, kept, len(text)))
+    if not result.error.safe_to_show:
+        return result  # the model reads a fixed sentence
     message = result.error.message
-    message = message[: line_cut(message, 0, max_output_chars)] + note
-    return replace(result, error=replace(result.error, message=message), metadata=metadata)
+    prefix = len(text) - len(message)
+    cut = line_cut(message, 0, max(max_output_chars - prefix, 0))
+    error = replace(result.error, message=message[:cut] + _cut_note(prefix + cut, len(text)))
+    return replace(result, error=error, metadata=_cut_metadata(result, prefix + cut, len(text)))
 
 
 def _timed_out(tool_call: ToolCall, timeout_s: float | None) -> ToolResult:
@@ -233,10 +255,14 @@ def _timed_out(tool_call: ToolCall, timeout_s: float | None) -> ToolResult:
 def _validated(definition: ToolDefinition, tool_call: ToolCall, arguments: Any) -> ToolCall:
     """The call with its arguments validated and coerced against the tool's schema.
 
+    They stay JSON, for the gates and the audit, but must also make what the tool's annotations
+    say and bind to its signature, so a gate never asks a person about a call that cannot run.
+
     Raises:
-        ArgumentError: The arguments don't fit the schema.
+        ArgumentError: The arguments don't fit the schema, the annotations or the signature.
     """
     coerced = validate_arguments(definition.fn, definition.schema.input_schema, arguments)
+    bind_arguments(definition.fn, typed_arguments(definition.fn, coerced))
     return replace(tool_call, input=coerced)
 
 
@@ -364,18 +390,14 @@ def _meter_tool_open(tool_call: ToolCall) -> tuple[MeterOperation | None, Cost |
     if scope.pricer is None:
         return op, None
     # A custom pricer prices the whole call. One that RAISES or returns an estimate (settle
-    # rejects estimates) must not flip a successful tool into an error OR leak this started op —
-    # fall back to free and keep going.
-    cost = _ZERO_COST
-    if scope.pricer is not None:
-        try:
-            priced = scope.pricer.price(request, _NO_USAGE)
-        except Exception:
-            logger.exception("pricer %r raised pricing a tool; recording it free", scope.pricer)
-            priced = _ZERO_COST
-        if priced.kind != "estimated":
-            cost = priced
-    return op, cost
+    # rejects estimates) must not flip a successful tool into an error OR leak this started op:
+    # it may know models only, so the tool is charged as with no custom pricer.
+    try:
+        cost = scope.pricer.price(request, _NO_USAGE)
+    except Exception:
+        logger.exception("pricer %r raised pricing a tool; using the table", scope.pricer)
+        return op, None
+    return op, None if cost.kind == "estimated" else cost
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,7 +435,8 @@ def _bind(
     definition: ToolDefinition, current: ToolCall, audit: dict[str, Any], redactor: Redactor
 ) -> _Admitted | ToolResult:
     try:
-        positional, keywords = bind_arguments(definition.fn, current.input)
+        typed = typed_arguments(definition.fn, current.input)
+        positional, keywords = bind_arguments(definition.fn, typed)
     except ArgumentError as error:
         return _validation_failure(current, error, audit, redactor)
     return _Admitted(current, audit, positional, keywords)
@@ -461,16 +484,6 @@ async def _admit(
     return _bind(definition, current, audit, redactor)
 
 
-def _spent(run_state: RunState, max_calls: int | None) -> int | None:
-    """Count one call against ``max_calls``; the limit itself when it was already reached."""
-    if max_calls is None:
-        return None
-    if run_state.executed >= max_calls:
-        return max_calls
-    run_state.executed += 1
-    return None
-
-
 def _billed_cost(billed: Billed) -> Cost:
     """What the call's services billed, at the table's price per unit (D56)."""
     total = Money.zero()
@@ -480,6 +493,27 @@ def _billed_cost(billed: Billed) -> Cost:
             return Cost.unknown(f"no price for the paid tool {name!r}")
         total = total + Money.from_usd(price.per_unit) * units
     return Cost.known(total)
+
+
+def _failure_cost(
+    name: str, priced: Cost | None, exc: BaseException, billed: Billed
+) -> Cost | None:
+    """What a tool that did not end cost: the units billed so far. One stopped before its service
+    answered may still be billed the unit its call held, which nobody will report: that much is
+    uncertain."""
+    if billed:
+        return _billed_cost(billed)
+    if not isinstance(exc, _TimedOut | asyncio.CancelledError):
+        return None
+    if priced is None:
+        price = pricing.get_tool(name)
+        priced = Cost.known(Money.from_usd(price.per_unit)) if price is not None else _ZERO_COST
+    if priced == _ZERO_COST:
+        return None
+    return Cost.unknown(
+        "the tool was stopped before its service answered",
+        at_most=priced.amount if priced.kind == "known" else priced.at_most,
+    )
 
 
 def _finished(
@@ -498,6 +532,7 @@ def _finished(
 
 def _failed(
     op: MeterOperation | None,
+    cost: Cost | None,
     exc: BaseException,
     admitted: _Admitted,
     limits: _Limits,
@@ -510,12 +545,14 @@ def _failed(
     A budget denial is terminal and a cancellation is not the tool's: both propagate.
     """
     if op is not None:
-        op.fail("unbilled", cost=_billed_cost(billed) if billed else None)
+        op.fail("unbilled", cost=_failure_cost(admitted.tool_call.name, cost, exc, billed))
     if isinstance(exc, _TimedOut):
-        return _timed_out(admitted.tool_call, limits.timeout_s)
-    if isinstance(exc, AdmissionDenied) or not isinstance(exc, Exception):
+        result = _timed_out(admitted.tool_call, limits.timeout_s)
+    elif isinstance(exc, AdmissionDenied) or not isinstance(exc, Exception):
         raise exc
-    return _result_from_exception(admitted.tool_call.name, exc, redactor)
+    else:
+        result = _result_from_exception(admitted.tool_call.name, exc, redactor)
+    return _with_audit(result, admitted.audit, redactor)
 
 
 def _run_tool_sync(
@@ -532,8 +569,8 @@ def _run_tool_sync(
     admitted = _admit_sync(definition, tool_call, gates, redactor)
     if isinstance(admitted, ToolResult):
         return _bounded(admitted, limits.max_output_chars)
-    if (limit := _spent(run_state, max_calls)) is not None:
-        return _max_calls_block(admitted.tool_call, limit, admitted.audit, redactor)
+    if max_calls is not None and not run_state.take(max_calls):
+        return _max_calls_block(admitted.tool_call, max_calls, admitted.audit, redactor)
     op, cost = _meter_tool_open(admitted.tool_call)  # AdmissionDenied here is terminal
     fn, args = definition.fn, (admitted.positional, admitted.keywords)
     with billing() as billed:
@@ -542,7 +579,7 @@ def _run_tool_sync(
             value = _run_sync(_invoke(fn, *args, limits.timeout_s))
             result = _finished(op, cost, admitted, value, redactor, billed)
         except BaseException as exc:
-            result = _failed(op, exc, admitted, limits, redactor, billed)
+            result = _failed(op, cost, exc, admitted, limits, redactor, billed)
     return _bounded(result, limits.max_output_chars)
 
 
@@ -560,12 +597,8 @@ async def _arun_tool(
     admitted = await _admit(definition, tool_call, gates, redactor)
     if isinstance(admitted, ToolResult):
         return _bounded(admitted, limits.max_output_chars)
-    limit = None
-    if max_calls is not None:
-        async with run_state.lock:
-            limit = _spent(run_state, max_calls)
-    if limit is not None:
-        return _max_calls_block(admitted.tool_call, limit, admitted.audit, redactor)
+    if max_calls is not None and not run_state.take(max_calls):
+        return _max_calls_block(admitted.tool_call, max_calls, admitted.audit, redactor)
     op, cost = _meter_tool_open(admitted.tool_call)  # AdmissionDenied here is terminal
     fn, args = definition.fn, (admitted.positional, admitted.keywords)
     with billing() as billed:
@@ -573,7 +606,7 @@ async def _arun_tool(
             value = await _invoke(fn, *args, limits.timeout_s)
             result = _finished(op, cost, admitted, value, redactor, billed)
         except BaseException as exc:
-            result = _failed(op, exc, admitted, limits, redactor, billed)
+            result = _failed(op, cost, exc, admitted, limits, redactor, billed)
     return _bounded(result, limits.max_output_chars)
 
 
@@ -582,25 +615,31 @@ async def _arun_tool(
 
 def execute_tool(
     tool_call: ToolCall,
-    tools: list[Callable[..., Any]],
+    tools: Sequence[Any],
     *,
     approval_handler: ApprovalHandler | None = None,
 ) -> ToolResult:
     """Execute a tool call synchronously, returning a structured ``ToolResult``.
 
+    ``tools`` is a list as ``llm.complete(tools=...)`` takes it. A call to a tool of a
+    ``ToolGroup`` in it runs through the group: its gates, its handler and its ``max_calls``,
+    not ``approval_handler``.
+
     Raises:
         ValueError: Two different tools in ``tools`` share a name; nothing runs.
     """
     try:
-        definition = _resolve_definition(tool_call, tools)
+        found = _resolve_fn(tool_call, tools)
     except KeyError:
         return ToolResult.failure(
             "unknown_tool",
             f"Unknown tool: {tool_call.name!r}",
             details={"tool_name": tool_call.name},
         )
+    if _is_group(found):
+        return found.execute(tool_call)
     return _run_tool_sync(
-        definition,
+        _definition_for(found),
         tool_call,
         gates=(ApprovalGate(approval_handler),),
         run_state=RunState(),
@@ -611,25 +650,31 @@ def execute_tool(
 
 async def async_execute_tool(
     tool_call: ToolCall,
-    tools: list[Callable[..., Any]],
+    tools: Sequence[Any],
     *,
     approval_handler: ApprovalHandler | None = None,
 ) -> ToolResult:
     """Execute a tool call asynchronously, returning a structured ``ToolResult``.
 
+    ``tools`` is a list as ``llm.complete(tools=...)`` takes it. A call to a tool of a
+    ``ToolGroup`` in it runs through the group: its gates, its handler and its ``max_calls``,
+    not ``approval_handler``.
+
     Raises:
         ValueError: Two different tools in ``tools`` share a name; nothing runs.
     """
     try:
-        definition = _resolve_definition(tool_call, tools)
+        found = _resolve_fn(tool_call, tools)
     except KeyError:
         return ToolResult.failure(
             "unknown_tool",
             f"Unknown tool: {tool_call.name!r}",
             details={"tool_name": tool_call.name},
         )
+    if _is_group(found):
+        return await found.async_execute(tool_call)
     return await _arun_tool(
-        definition,
+        _definition_for(found),
         tool_call,
         gates=(ApprovalGate(approval_handler),),
         run_state=RunState(),

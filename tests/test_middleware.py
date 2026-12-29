@@ -7,10 +7,12 @@ from unittest.mock import patch
 
 import pytest
 
+from ai_arch_toolkit.core._exceptions import RequestError
 from ai_arch_toolkit.core._llm import LLM
+from ai_arch_toolkit.core._metering._scope import MeterScope
 from ai_arch_toolkit.core._middleware import Request, _run_aafter, _run_abefore
 from ai_arch_toolkit.core._response import Response
-from tests.fake_provider import FakeProvider
+from tests.fake_provider import FakeProvider, fake_llm
 
 # ---------------------------------------------------------------------------
 # Request dataclass
@@ -158,3 +160,116 @@ class TestLLMMiddlewareIntegration:
         llm = LLM("gpt-4o", api_key="test", middleware=[_UpperTextMW()])
         result = await llm.complete("Hi")
         assert result.text == "HELLO"
+
+
+class _Rebuilds:
+    """A hook that builds a new ``Request`` field by field, knowing none of the newer ones."""
+
+    def before(self, request: Request) -> Request:
+        return Request(
+            messages=request.messages,
+            system="added",
+            tools=request.tools,
+            model=request.model,
+            kwargs=request.kwargs,
+        )
+
+    def after(self, request: Request, response: Response) -> Response:
+        return response
+
+
+class _Notes:
+    """A hook that keeps something between ``before`` and ``after``."""
+
+    def __init__(self) -> None:
+        self.read: list[object] = []
+
+    def before(self, request: Request) -> Request:
+        request.state["note"] = 7
+        return request
+
+    def after(self, request: Request, response: Response) -> Response:
+        self.read.append(request.state.get("note"))
+        return response
+
+
+class TestWhatAHookLeavesOut:
+    async def test_an_image_generation_stays_one(self):
+        """RC15: without its options the call went out as a chat."""
+        provider = FakeProvider(images=True, model="gpt-image-2")
+        llm = LLM("gpt-image-2", api_key="k", middleware=[_Rebuilds()])
+        llm._provider = provider
+
+        await llm.generate_image("a cat")
+
+        assert provider.last.image is not None
+        assert provider.last.system == "added"
+
+    async def test_the_state_reaches_after(self):
+        notes = _Notes()
+        llm, provider = fake_llm()
+        llm._middleware = [notes, _Rebuilds()]
+
+        await llm.complete("hi")
+
+        assert notes.read == [7]
+        assert "note" not in provider.last.kwargs
+
+
+class TestPreparedAfterTheHooks:
+    """RC27: a request only the middleware makes valid."""
+
+    class _NeedsSystem(FakeProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.prepared = 0
+
+        def prepare(self, request: Request) -> Request:
+            self.prepared += 1
+            if request.system is None:
+                raise RequestError("needs a system prompt")
+            return request
+
+    async def test_complete(self):
+        provider = self._NeedsSystem()
+        llm, _ = fake_llm()
+        llm._provider, llm._middleware = provider, [_Rebuilds()]
+
+        assert (await llm.complete("hi")).text == "ok"
+        assert provider.prepared == 1
+
+    async def test_stream(self):
+        llm, _ = fake_llm()
+        llm._provider, llm._middleware = self._NeedsSystem(), [_Rebuilds()]
+
+        async with MeterScope() as scope:
+            assert [text async for text in llm.stream("hi")] == ["ok"]
+        assert scope.snapshot().llm_calls == 1
+
+    async def test_without_hooks_a_stream_is_refused_at_once(self):
+        llm, _ = fake_llm()
+        llm._provider = self._NeedsSystem()
+
+        with pytest.raises(RequestError, match="needs a system"):
+            llm.stream("hi")
+
+
+async def test_whatever_an_adapter_raises_before_sending_is_a_request_error():
+    """RC23: a raw exception escaped the handlers of ``RequestError`` and the fallbacks."""
+
+    class Breaks(FakeProvider):
+        def prepare(self, request: Request) -> Request:
+            raise KeyError("input_schema")
+
+    llm, _ = fake_llm()
+    llm._provider = Breaks()
+    with pytest.raises(RequestError, match="input_schema"):
+        await llm.complete("hi")
+
+
+async def test_a_broken_character_does_not_reach_the_adapter():
+    """RD27: one in a tool result failed every later request of the conversation."""
+    llm, provider = fake_llm()
+    await llm.complete("half \ud83d", system="\ud83d")
+    assert provider.last.messages[0]["content"] == "half \ufffd"
+    assert provider.last.system == "\ufffd"

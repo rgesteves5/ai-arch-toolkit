@@ -55,7 +55,7 @@ system_prompt = Prompt(
 # Memory
 store = GraphStore(NetworkXBackend())
 mem = memory_tools(store)               # ToolGroup with remember/recall/explore_memory/forget_memory
-memory_mw = MemoryMiddleware(           # auto-inject relevant memories on every call
+memory_mw = MemoryMiddleware(           # auto-inject relevant memories for each question
     find=SimilarityView(store, node_type="fact").find,
     record=TemporalView(store, node_type="interaction").append,
     k=5,

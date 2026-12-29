@@ -93,7 +93,7 @@ These facts come from each adapter's own tables, through a pure classmethod,
 `BaseProvider.model_facts(model)`. The adapters never read the catalog: what limits a call is
 the adapter, with the catalog or without it, and the catalog only tells it and whose limit it
 is. Fixing an adapter's table fixes the catalog; overriding the catalog changes nothing on the
-wire. Without the adapter's SDK extra (`pip install ai-arch-toolkit[xai]`, …), or with an
+wire. Without the adapter's SDK extra (`xai`, …), or with an
 installed SDK that fails to import, its facts are `None`, and the published modalities are not
 narrowed.
 

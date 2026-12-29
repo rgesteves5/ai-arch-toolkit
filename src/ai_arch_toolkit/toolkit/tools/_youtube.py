@@ -8,13 +8,16 @@ whole on every call; the window's footer names the call that reads on.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Annotated, Any
 
 from ai_arch_toolkit.core import Range, ToolResult, tool
+from ai_arch_toolkit.core._extras import install_command
 from ai_arch_toolkit.core._tools._result import ToolFailure
 from ai_arch_toolkit.toolkit.tools._window import Window, page_window, text_window
 
@@ -24,6 +27,7 @@ _DEFAULT_MAX_CHARS = 12_000
 _MAX_SEARCH_RESULTS = 20
 # The languages list is short but for its translation targets (about a hundred on YouTube).
 _LANGUAGES_CHARS = 4000
+_TIMEOUT_S = 30.0  # of each request the library makes, some three a transcript
 # What reading a page of an unexpected shape raises in the library: a missing key (its
 # ``caption["name"]["runs"]``), malformed XML (``ElementTree.ParseError``, a ``SyntaxError``), a
 # null where an object was. The door's ``_SHAPE_ERRORS``, for a source the door does not reach.
@@ -38,7 +42,7 @@ _SHAPE_ERRORS = (
 )
 _OPTIONAL_DEP_ERROR = (
     "youtube-transcript-api is not installed. Install the optional extra with "
-    "`uv sync --extra youtube` or `pip install 'ai-arch-toolkit[youtube]'`."
+    f"`uv sync --extra youtube` in a checkout, or `{install_command('youtube')}`."
 )
 
 
@@ -261,16 +265,28 @@ def _languages_text(infos: list[_TranscriptInfo]) -> str:
     return "\n".join(lines)
 
 
-def _load_youtube_transcript_api() -> tuple[Any | None, type[Exception]]:
+def _load_youtube_transcript_api() -> tuple[Callable[[], Any] | None, type[Exception]]:
     try:
         from youtube_transcript_api import YouTubeTranscriptApi
         from youtube_transcript_api._errors import YouTubeTranscriptApiException
     except ImportError:
         return None, Exception
-    return YouTubeTranscriptApi, YouTubeTranscriptApiException
+    api = functools.partial(YouTubeTranscriptApi, http_client=_session())
+    return api, YouTubeTranscriptApiException
 
 
-def _api() -> tuple[Any, type[Exception]]:
+def _session() -> Any:
+    """A ``requests`` session whose requests give up: the library sets no timeout of its own."""
+    import requests
+
+    class Session(requests.Session):
+        def send(self, request: requests.PreparedRequest, **options: Any) -> requests.Response:
+            return super().send(request, **{**options, "timeout": _TIMEOUT_S})
+
+    return Session()
+
+
+def _api() -> tuple[Callable[[], Any], type[Exception]]:
     """The API class and its base error; without the optional extra, raises ``ToolFailure``."""
     api_cls, error_cls = _load_youtube_transcript_api()
     if api_cls is None:

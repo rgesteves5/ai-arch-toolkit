@@ -13,9 +13,15 @@ from ai_arch_toolkit.toolkit.resources._errors import (
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ResourcePolicy:
-    """Restrictions applied before a resource is read or decoded."""
+    """Restrictions applied before a resource is read or decoded.
+
+    ``allowed_roots`` bounds the files on disk, and ``allowed_packages`` the installed packages
+    whose files a ``package://`` reference may read: ``None`` for any, an empty set for none. A
+    package's own name covers those inside it.
+    """
 
     allowed_roots: tuple[Path, ...] = ()
+    allowed_packages: frozenset[str] | None = None
     max_bytes: int = 5 * 1024 * 1024
     allow_remote: bool = False
     allow_symlinks: bool = True
@@ -37,6 +43,13 @@ class ResourcePolicy:
             raise TypeError("ResourcePolicy.allow_symlinks must be a boolean")
         if not isinstance(self.allow_absolute_paths, bool):
             raise TypeError("ResourcePolicy.allow_absolute_paths must be a boolean")
+        if self.allowed_packages is not None:
+            if isinstance(self.allowed_packages, str):
+                raise TypeError("ResourcePolicy.allowed_packages must be a set of names, not text")
+            packages = frozenset(self.allowed_packages)
+            if not all(isinstance(package, str) and package for package in packages):
+                raise ValueError("ResourcePolicy.allowed_packages must contain non-empty strings")
+            object.__setattr__(self, "allowed_packages", packages)
         media_types = frozenset(self.allowed_media_types)
         if not all(isinstance(media_type, str) and media_type for media_type in media_types):
             raise ValueError("ResourcePolicy.allowed_media_types must contain non-empty strings")
@@ -58,6 +71,18 @@ class ResourcePolicy:
                 f"resource path {resolved} is outside allowed roots: {roots}"
             )
         return resolved
+
+    def check_package(self, package: str) -> None:
+        """Reject a package outside an optional allowlist."""
+        if self.allowed_packages is None or any(
+            package == allowed or package.startswith(f"{allowed}.")
+            for allowed in self.allowed_packages
+        ):
+            return
+        choices = ", ".join(sorted(self.allowed_packages)) or "(none)"
+        raise ResourcePolicyError(
+            f"resources of the package {package!r} are not allowed; allowed: {choices}"
+        )
 
     def check_size(self, size: int, *, uri: str) -> None:
         """Reject resources larger than the configured limit."""

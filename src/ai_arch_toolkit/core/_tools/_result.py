@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
+
+from ai_arch_toolkit.core._parts import json_text
 
 type ToolFailureType = Literal[
     "not_found", "validation_error", "upstream", "rate_limited", "permission_denied"
@@ -133,10 +134,12 @@ class ToolResult:
 
 
 def _format_value(value: Any) -> str:
-    """Convert a successful tool value to provider-facing text."""
-    if isinstance(value, str):
-        return value
-    return json.dumps(value)
+    """Convert a successful tool value to provider-facing text; never raises, since the tool has
+    already run and an error here would say it had not."""
+    try:
+        return json_text(value)
+    except Exception:  # a cycle, keys that are not text, an object whose own dump fails
+        return repr(value)
 
 
 def line_cut(text: str, start: int, end: int) -> int:

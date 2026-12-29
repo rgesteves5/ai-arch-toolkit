@@ -21,6 +21,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 
+from ai_arch_toolkit.core._metering._admission import RunPriced
 from ai_arch_toolkit.core._metering._store import MeterStore, SharedMeter
 from ai_arch_toolkit.core._metering._worst_case import worst_case
 
@@ -101,6 +102,8 @@ class MeterScope:
         )
         self.shared = cfg.shared
         self._controller = cfg.controller
+        if cfg.pricer is not None and isinstance(cfg.controller, RunPriced):
+            self._controller = cfg.controller.priced_by(cfg.pricer)
         self.allow_unmetered_batch = cfg.allow_unmetered_batch
         self._scope_token: object | None = None
         self._span_token: object | None = None

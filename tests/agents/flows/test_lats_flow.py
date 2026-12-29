@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
 
+from ai_arch_toolkit.core._policy import Policy
 from ai_arch_toolkit.core._response import Response, Usage
+from ai_arch_toolkit.core._retry import RetryConfig
 from ai_arch_toolkit.core._state import State
 from ai_arch_toolkit.core._tools._group import ToolGroup
 from ai_arch_toolkit.toolkit.agents.flows._lats import lats_flow, lats_initial_state
@@ -274,3 +277,61 @@ class TestLATSTree:
 
         assert state.get("best_answer") == "attempt-2"
         assert state.get("answer") == "final: attempt-2"
+
+
+async def test_with_every_score_at_zero_the_solver_still_gets_an_attempt() -> None:
+    llm = AsyncMock()
+    llm.complete = AsyncMock(return_value=_make_response(text="an attempt"))
+    flow = lats_flow(llm, ToolGroup(), max_rollouts=1, evaluator_fn=lambda _t, _a: 0.0)
+
+    await flow.run(State(operational=lats_initial_state("task")))
+
+    assert "Best answer: an attempt" in str(llm.complete.await_args.args[0])
+
+
+async def test_no_reflection_is_paid_for_on_the_last_rollout() -> None:
+    llm = AsyncMock()
+    llm.complete = AsyncMock(return_value=_make_response(text="an attempt"))
+    flow = lats_flow(llm, ToolGroup(), max_rollouts=1, evaluator_fn=lambda _t, _a: 0.1)
+
+    await flow.run(State(operational=lats_initial_state("task")))
+
+    assert llm.complete.await_count == 2  # the attempt and the solver
+
+
+async def test_a_retried_rollout_counts_once_in_the_tree() -> None:
+    """The step leaves the state's tree alone until it succeeds (RC06)."""
+    reflections = 0
+
+    async def complete(messages: Any, **kwargs: Any) -> Response:
+        nonlocal reflections
+        if "Provide feedback" in str(messages):
+            reflections += 1
+            if reflections == 1:
+                raise RuntimeError("down")
+        return _make_response(text="an attempt")
+
+    llm = AsyncMock()
+    llm.complete = AsyncMock(side_effect=complete)
+    flow = lats_flow(
+        llm,
+        ToolGroup(),
+        max_rollouts=2,
+        evaluator_fn=lambda _t, _a: 0.1,
+        policy=Policy(retry=RetryConfig(max_retries=1, base_delay=0.001)),
+    )
+    state = State(operational=lats_initial_state("task"))
+    first_root = state["mcts_root"]
+
+    await flow.run(state)
+
+    assert (state["mcts_root"].visits, len(state["mcts_root"].children)) == (2, 2)
+    assert (first_root.visits, first_root.children) == (0, [])
+
+
+def test_an_async_evaluator_is_refused() -> None:
+    async def judge(task: str, answer: str) -> float:
+        return 0.9
+
+    with pytest.raises(ValueError, match="evaluator_fn must be a plain function"):
+        lats_flow(AsyncMock(), ToolGroup(), evaluator_fn=cast(Any, judge))

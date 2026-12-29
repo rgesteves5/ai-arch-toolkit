@@ -6,6 +6,8 @@ is reused across requests, reducing latency and cost for repeated context.
 Requires an Anthropic model (claude-*).
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM
 from ai_arch_toolkit.core import cache, user
 

@@ -186,7 +186,7 @@ class TestLatsRouting:
         spec = ReasoningSpec(
             strategy="lats",
             knobs={
-                "max_rollouts": 1,
+                "max_rollouts": 2,  # no reflection follows the last one
                 "evaluator_system": "SCORE IT",
                 "reflector_system": "REFLECT IT",
             },
@@ -202,9 +202,9 @@ class TestLatsRouting:
 
         assert result.text == "final answer"
         assert not _calls(default)
-        assert len(_calls(rollout)) == 1
+        assert len(_calls(rollout)) == 2
         assert _calls(evaluator)[0].system == "SCORE IT"
-        assert _calls(reflector)[0].system == "REFLECT IT"
+        assert [call.system for call in _calls(reflector)] == ["REFLECT IT"]
         assert len(_calls(solver)) == 1
 
 

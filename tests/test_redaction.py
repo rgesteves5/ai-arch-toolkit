@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from ai_arch_toolkit.core._redaction import RedactionPolicy, Redactor, redact_text
+import time
+from typing import Any
+
+import pytest
+
+from ai_arch_toolkit.core._redaction import RedactionPolicy, Redactor, redact, redact_text
 
 
 def test_redact_text_masks_common_secret_shapes() -> None:
@@ -65,3 +70,122 @@ def test_provider_keys_are_masked_by_their_prefix() -> None:
 def test_words_that_only_look_like_key_prefixes_stay() -> None:
     text = "taxai-like words, gsk_short, AIzaTooShort and a maxai-1234567890abcdefghij word"
     assert redact_text(text) == text
+
+
+GITHUB = "ghp_" + "a1B2" * 9
+JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.abc-def_g"
+
+
+@pytest.mark.parametrize(
+    ("text", "redacted"),
+    [
+        (f"clone with {GITHUB}.", "clone with [REDACTED]."),
+        ("github_pat_" + "a1B2_" * 8, "[REDACTED]"),
+        ("key AKIAIOSFODNN7EXAMPLE used", "key [REDACTED] used"),
+        ("xoxb-123456789012-abcdef", "[REDACTED]"),
+        (f"jwt {JWT}", "jwt [REDACTED]"),
+        ("Authorization: Basic dXNlcjpwYXNz", "Authorization: Basic [REDACTED]"),
+        ('{"Authorization": "Bearer abc"}', '{"Authorization": "Bearer [REDACTED]"}'),
+        ("bearer abc123def456", "bearer [REDACTED]"),
+        ("https://ana:s3nha@host/a?b=1", "https://[REDACTED]@host/a?b=1"),
+        ("mongodb+srv://u:p@h/db", "[REDACTED]"),
+        ("rediss://u:p@h", "[REDACTED]"),
+        ("postgresql+asyncpg://u:p@h/db", "[REDACTED]"),
+        ("export OPENAI_API_KEY=abc def", "export OPENAI_API_KEY=[REDACTED]"),
+        ("access_token: abc", "access_token: [REDACTED]"),
+        ("accessToken=abc", "accessToken=[REDACTED]"),
+        ("passwd=abc", "passwd=[REDACTED]"),
+        ('{"password": "hun ter2", "a": 1}', '{"password": "[REDACTED]", "a": 1}'),
+        (r"{\"password\": \"hun ter2\"}", r"{\"password\": \"[REDACTED]\"}"),
+        ("Set-Cookie: id=1; Path=/", "Set-Cookie: [REDACTED]"),
+        ("-----BEGIN RSA PRIVATE KEY-----\nabc", "[REDACTED]"),  # cut short
+        (r"net use /user:x password=P@ss\w0rd!", "net use /user:x password=[REDACTED]"),
+        (r"password: ab\cd1234 now", "password: [REDACTED] now"),
+        ("SECRET_PIN=123456", "SECRET_PIN=[REDACTED]"),
+        ("export TOKEN_2=998877", "export TOKEN_2=[REDACTED]"),
+        ("prod-sk-ant-" + "a1" * 8, "prod-[REDACTED]"),
+        ("Authorization: a1b2c3d4", "Authorization: [REDACTED]"),
+        ("authtoken=abc", "authtoken=[REDACTED]"),
+    ],
+)
+def test_a_secret_is_masked_and_what_names_it_stays(text: str, redacted: str) -> None:
+    assert redact_text(text) == redacted
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "input_tokens: 12, max_tokens = 100",
+        "max_token: 100",
+        "MAX_TOKENS=4096",
+        "the bearer of good news",
+        "Basic information about this",
+        "https://example.com:8080/a@b",
+        "write to ana@example.com",
+        "task-1234567890123 and risk-assessment-of-things",
+        "the token bucket: empty",
+        "Authorization: required for this endpoint",
+        "TOKEN_LIMIT=100",
+        "TOKENS_PER_MINUTE=100",
+    ],
+)
+def test_what_is_no_secret_stays(text: str) -> None:
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    ("payload", "redacted"),
+    [
+        ({"input_tokens": 3, "tokens": {"input": 2}}, {"input_tokens": 3, "tokens": {"input": 2}}),
+        ({"token_limit": 5}, {"token_limit": 5}),
+        ({"token": 12345}, {"token": "[REDACTED]"}),
+        ({"authtoken": "a", "token1": "a"}, {"authtoken": "[R]", "token1": "[R]"}),
+        ({"tokens": {"github": "a"}}, {"tokens": "[R]"}),
+        ({"auth_tokens": [{"value": "a"}]}, {"auth_tokens": "[R]"}),
+        (
+            {"tokens_used": [1, 2], "token_count": None},
+            {"tokens_used": [1, 2], "token_count": None},
+        ),
+        ({"tokenizer": "cl100k_base"}, {"tokenizer": "cl100k_base"}),
+        ({"token_pin": 123456}, {"token_pin": "[R]"}),
+        ({"credential_type": "x", "cookie_consent": True},) * 2,
+        ({"accessToken": "a", "tokens": ["a"]}, dict.fromkeys(("accessToken", "tokens"), "[R]")),
+        (
+            {"passwd": 1, "pwd": "a", "credential": "a", "Cookie": "a", "cwd": "/a"},
+            {**dict.fromkeys(("passwd", "pwd", "credential", "Cookie"), "[R]"), "cwd": "/a"},
+        ),
+    ],
+)
+def test_a_key_says_what_its_value_is(payload: Any, redacted: Any) -> None:
+    """A count of tokens was masked in every trace, and ``accessToken`` was not."""
+    shown = {k: "[REDACTED]" if v == "[R]" else v for k, v in redacted.items()}
+    assert redact(payload) == shown
+
+
+@pytest.mark.parametrize(
+    "piece",
+    [
+        "TOKEN",
+        "TOKENS_",
+        "TOKENS_PER_",
+        "A_TOKEN_",
+        "a-",
+        "a-sk-",
+        "token",
+        "password=\\",
+        "password='",
+        "eyJ-",
+        "http://a:",
+        "password=",
+        "bearer ",
+        "password" + " " * 50,
+        "-----BEGIN PRIVATE KEY-----",
+        "authorization: ",
+        "\n",
+    ],
+)
+def test_a_long_text_is_read_in_a_moment(piece: str) -> None:
+    """The time grew with the square of a run of ``TOKEN``: 16,000 characters took 0.4 s."""
+    started = time.perf_counter()
+    redact_text(piece * (100_000 // len(piece)))
+    assert time.perf_counter() - started < 2

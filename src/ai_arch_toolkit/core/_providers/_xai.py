@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Required, TypedDict, cast, get_args
 
-from ai_arch_toolkit.core._content import CachePart, DocumentPart, ImagePart
+from ai_arch_toolkit.core._content import DocumentPart, ImagePart
 from ai_arch_toolkit.core._exceptions import (
     APIError,
     ProviderError,
@@ -25,6 +25,17 @@ from ai_arch_toolkit.core._exceptions import (
 from ai_arch_toolkit.core._images import ImageRequest
 from ai_arch_toolkit.core._middleware import Request
 from ai_arch_toolkit.core._model_id import family, lookup
+from ai_arch_toolkit.core._parts import (
+    assistant_text,
+    content_parts,
+    data_url,
+    image_media_type,
+    json_text,
+    media_type,
+    part_text,
+    result_text,
+    web_url,
+)
 from ai_arch_toolkit.core._providers._base import (
     DRAWS_ONLY,
     EVERY_TOOL_CHOICE,
@@ -35,8 +46,6 @@ from ai_arch_toolkit.core._providers._base import (
     LoopAwareClientCache,
     Options,
     Prepared,
-    image_bytes,
-    image_media_type,
     image_prompt,
     mark_dispatched,
     merge_system_prompts,
@@ -200,11 +209,12 @@ _IMAGE_TYPES = frozenset({"image/jpeg", "image/jpg", "image/png"})
 def _user_content(content: Any) -> list[str | chat_pb2.Content]:
     """A user turn's text and images, in order, consecutive texts joined by a line; this adapter
     sends no documents to xAI."""
-    if not isinstance(content, list):
-        return [content]
+    given = content_parts(content)
+    if isinstance(given, str):
+        return [given]
     parts: list[str | chat_pb2.Content] = []
     texts: list[str] = []
-    for part in content:
+    for part in given:
         if isinstance(part, ImagePart):
             if texts:
                 parts.append("\n".join(texts))
@@ -214,10 +224,8 @@ def _user_content(content: Any) -> list[str | chat_pb2.Content]:
             warnings.warn(
                 "this adapter sends no documents to xAI; document part dropped", stacklevel=4
             )
-        elif isinstance(part, CachePart):
-            texts.append(part.content)
         else:
-            texts.append(part if isinstance(part, str) else str(part))
+            texts.append(part_text(part))
     if texts or not parts:
         parts.append("\n".join(texts))
     return parts
@@ -226,23 +234,20 @@ def _user_content(content: Any) -> list[str | chat_pb2.Content]:
 def _chat_image_url(part: ImagePart) -> str:
     """An image of a user turn; the bytes of one given inline must be a type Grok reads (a web
     URL's are fetched by xAI, and not checked here)."""
-    url = _image_url(part)
-    if not url.startswith(("https://", "http://")):
-        media_type = image_media_type(image_bytes(part), part.media_type)
-        if media_type not in _IMAGE_TYPES:
-            raise RequestError(f"xAI reads JPEG and PNG images, not {media_type}")
-    return url
+    if web_url(part) is None and (kind := media_type(part)) not in _IMAGE_TYPES:
+        raise RequestError(f"xAI reads JPEG and PNG images, not {kind}")
+    return _image_url(part)
 
 
 def _assistant(msg: dict[str, Any]) -> chat_pb2.Message:
     """An assistant turn with all its tool calls."""
-    text = msg.get("content") or ""
+    text = assistant_text(msg.get("content"))
     calls = [
         chat_pb2.ToolCall(
             id=call.get("id", ""),
             type=chat_pb2.TOOL_CALL_TYPE_CLIENT_SIDE_TOOL,
             function=chat_pb2.FunctionCall(
-                name=call.get("name", ""), arguments=json.dumps(call.get("input", {}))
+                name=call.get("name", ""), arguments=json_text(call.get("input", {}))
             ),
         )
         for call in msg.get("tool_calls") or []
@@ -265,14 +270,19 @@ def _messages_to_sdk(messages: list[dict[str, Any]]) -> tuple[list[chat_pb2.Mess
     for msg in messages:
         role = msg.get("role", "user")
         if msg.get("tool_use_id"):
-            content = str(msg.get("content", ""))
+            content = result_text(msg.get("content", ""), "xAI")
             sdk_messages.append(xai_chat.tool_result(content, tool_call_id=msg["tool_use_id"]))
         elif role == "system":
             system.append(system_content_text(msg.get("content", "")))
         elif role == "assistant":
             sdk_messages.append(_assistant(msg))
-        else:
+        elif role == "user":
             sdk_messages.append(xai_chat.user(*_user_content(msg.get("content", ""))))
+        elif role == "developer":
+            text = system_content_text(msg.get("content", ""))
+            sdk_messages.append(xai_chat.developer(text))
+        else:
+            raise RequestError(f"xAI has no {role!r} role")
     return sdk_messages, "\n\n".join(system) if system else None
 
 
@@ -348,12 +358,7 @@ type _Final = xai_chat.Response | _Images
 
 def _image_url(part: ImagePart) -> str:
     """An input image as the SDK takes it: a URL, or base64 in a data URL."""
-    source = part.source
-    if isinstance(source, bytes):
-        source = base64.b64encode(source).decode("ascii")
-    if source.startswith(("https://", "http://", "data:")):
-        return source
-    return f"data:{part.media_type};base64,{source}"
+    return web_url(part) or data_url(part)
 
 
 def _sample(model: str, request: Request) -> _ImageCall:
@@ -460,7 +465,7 @@ def _parse_sdk_response(
         parsed=parse_structured(text, output_schema) if output_schema and text else None,
         provider_cost=_provider_cost(response),
         stop_reason=response.finish_reason,
-        model=model,
+        model=response.proto.model or model,
         raw=response,
         response_id=response.id,
     )
@@ -561,8 +566,12 @@ class XAIProvider(LoopAwareClientCache, BaseProvider[_Call, _Final]):
     def prepare(self, request: Request) -> Prepared[Chat]:
         if family(self._model, _IMAGE_FAMILIES):
             raise RequestError(f"{self._model} is an image model: call generate_image()")
-        options = parse_options(request.kwargs, _FORWARDED, "xAI")
         profile = self._profile()
+        # A reasoning model refuses ``stop``. Under its other name it was written for another
+        # provider's model (this one is its fallback): it is ignored with a warning.
+        only_theirs = profile.reasons and "stop" not in request.kwargs
+        forwarded = _FORWARDED - {"stop"} if only_theirs else _FORWARDED
+        options = parse_options(request.kwargs, forwarded, "xAI")
         messages, message_system = _messages_to_sdk(request.messages)
         system = merge_system_prompts(request.system, message_system)
         params: _Create = {

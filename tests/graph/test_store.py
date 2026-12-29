@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import stat
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -490,3 +494,108 @@ def _run_sync(coro):
     from ai_arch_toolkit.core._sync import _run_sync as rs
 
     return rs(coro)
+
+
+class TestSharedBackend:
+    """The backend alone says what a graph holds, whoever wrote it."""
+
+    async def test_a_second_graph_sees_the_types_the_first_wrote(self, backend: NetworkXBackend):
+        first, second = Graph(backend), Graph(backend)
+        await first.add(Node(id="a", type="person", content=1))
+        await second.add(Node(id="b", type="person", content=2))
+
+        for graph in (first, second):
+            assert {node.id for node in await graph.list(type="person")} == {"a", "b"}
+            assert await graph.count(type="person") == 2
+
+    async def test_a_node_added_to_a_subgraph_joins_those_it_had(self, graph: Graph):
+        for name in ("a", "b"):
+            await graph.add(Node(id=name, type="person", content=name))
+        sub = await graph.get_subgraph(["a", "b"])
+        await sub.add(Node(id="c", type="person", content="c"))
+
+        assert [node.id for node in await sub.list(type="person")] == ["a", "b", "c"]
+        assert await sub.count(type="person") == 3
+
+    async def test_a_limit_keeps_the_first_ones_written(self, graph: Graph):
+        names = [f"n{i}" for i in range(50)]
+        await graph.add_many([Node(id=name, type="t", content=None) for name in names])
+
+        assert [node.id for node in await graph.list(type="t", limit=5)] == names[:5]
+
+
+@dataclass
+class _Payload:
+    name: str
+    value: int
+
+
+class TestDeepCopy:
+    async def test_a_copy_shares_no_content_nor_metadata(self, graph: Graph):
+        await graph.add(Node(id="a", content={"tags": ["x"]}, metadata={"seen": [1]}))
+        await graph.add(Node(id="b", content={}))
+        await graph.connect("a", "b", "KNOWS", metadata={"since": [2020]})
+
+        copy = await graph.copy()
+        node = await copy.get("a")
+        assert node is not None
+        node.content["tags"].append("y")
+        node.metadata["seen"].append(2)
+        (edge,) = await copy.edges("a")
+        edge.metadata["since"].append(2021)
+
+        kept = await graph.get("a")
+        assert kept is not None
+        assert kept.content == {"tags": ["x"]} and kept.metadata == {"seen": [1]}
+        assert (await graph.edges("a"))[0].metadata == {"since": [2020]}
+
+    async def test_a_copy_keeps_the_type_of_its_content(self, graph: Graph):
+        await graph.add(Node(id="a", content=_Payload(name="x", value=1)))
+
+        node = await (await graph.copy()).get("a")
+
+        assert node is not None and node.content == _Payload(name="x", value=1)
+
+
+class TestSavedFile:
+    """What saving does to the file, and to a value JSON has no form for."""
+
+    async def test_a_link_stays_a_link(self, graph: Graph, tmp_path: Path):
+        real, link = tmp_path / "data" / "graph.json", tmp_path / "graph.json"
+        real.parent.mkdir()
+        real.write_text("{}")
+        link.symlink_to(real)
+        await graph.add(Node(id="a", content=1))
+        await graph.save(link)
+
+        assert link.is_symlink()
+        assert json.loads(real.read_text())["nodes"][0]["id"] == "a"
+
+    async def test_a_replaced_file_keeps_its_permissions(self, graph: Graph, tmp_path: Path):
+        path = tmp_path / "graph.json"
+        path.write_text("{}")
+        path.chmod(0o664)
+        await graph.save(path)
+
+        assert stat.S_IMODE(path.stat().st_mode) == 0o664
+
+    async def test_a_date_is_saved_as_its_text(self, graph: Graph, tmp_path: Path):
+        when = datetime(2026, 12, 23, 10, 30, tzinfo=UTC)
+        await graph.add(Node(id="a", content={"on": when.date(), "at": when}))
+        await graph.save(tmp_path / "graph.json")
+
+        node = await (await Graph.load(tmp_path / "graph.json", NetworkXBackend())).get("a")
+        assert node is not None
+        assert node.content == {"on": "2026-12-23", "at": "2026-12-23T10:30:00+00:00"}
+
+    async def test_what_json_cannot_hold_leaves_the_file_as_it_was(
+        self, graph: Graph, tmp_path: Path
+    ):
+        path = tmp_path / "graph.json"
+        path.write_text("before")
+        await graph.add(Node(id="a", content={"raw": b"bytes"}))
+
+        with pytest.raises(ValueError, match="cannot save a bytes"):
+            await graph.save(path)
+        assert path.read_text() == "before"
+        assert [entry.name for entry in tmp_path.iterdir()] == ["graph.json"]

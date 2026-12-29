@@ -87,7 +87,7 @@ are the recommended entry point, `Agent` (see [Toolkit — Agents](#toolkit-agen
 | `Step`, `StepFn`, `Result` | Named async functions with structured output |
 | `Policy` | Retry, timeout, confidence thresholds, cost limits |
 | `Trace`, `StepTrace`, `PolicyDecision`, `TraceCapture`, `DependencyOutcome` | Execution records; `TraceCapture` sets what each step's record keeps. A `StepTrace` carries what the meter measured in the step (`metered`) and, for a step its dependencies skipped, which ones and how each ended (`blocked_by`) |
-| `execute_step()` | Single-step execution with policy enforcement |
+| `execute_step()`, `execute_step_sync()` | Single-step execution with policy enforcement |
 
 ### Core — Metering
 
@@ -111,7 +111,7 @@ The neutral meter under every budget. See [Cumulative budgets](safety.md#cumulat
 | `FlowResult` | Total cost, duration, usage, full Trace, and the run's `meter` report |
 | `FlowEvent` | Streaming events: `flow_start`, `flow_end`, `step_start`, `step_end` (with the step's `step_trace`), `step_skipped`, `retry`, `timeout`, `fallback`, `policy_decision`, and `llm_event` (an LLM call's stream event, in an iterated run) |
 | `Scope` | Controls what keys a Step can see (include/exclude/transform/enrich) |
-| `execute_flow()`, `iter_flow()` | Execution and streaming entry points |
+| `execute_flow()`, `execute_flow_sync()`, `iter_flow()` | Execution and streaming entry points |
 | `FlowExecution`, `SyncFlowExecution` | What `Flow.iter()` / `iter_sync()` return: iterate the events, then read `.result`; close them (`async with` / `with`) to stop a run early |
 
 ### Toolkit — Agents

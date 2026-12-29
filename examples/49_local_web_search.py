@@ -11,6 +11,8 @@ BRAVE_SEARCH_API_KEY or TAVILY_API_KEY. Without either, the script says what is 
 stops, without spending anything.
 """
 
+from __future__ import annotations
+
 import os
 import urllib.error
 import urllib.request

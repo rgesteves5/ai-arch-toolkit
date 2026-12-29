@@ -33,7 +33,7 @@ mod = LLMModerator(classifier, ["Violence", "Harassment", "PII"], fail_behavior=
 result = await mod.moderate("some text")
 ```
 
-`LLMModerator(llm, categories, *, fail_behavior="closed")`. With `fail_behavior="closed"` (default) a classification failure flags the content (fail safe); `"open"` lets it through. A budget denial (`AdmissionDenied`) is raised, not treated as a failure. Don't attach `ModerationMiddleware` to the classifier `LLM` itself — that would recurse.
+`LLMModerator(llm, categories, *, fail_behavior="closed")`. With `fail_behavior="closed"` (default) a classification failure flags the content (fail safe); `"open"` lets it through. The classifier's JSON is read inside a code fence too, and with its booleans as text (`"false"`). A budget denial (`AdmissionDenied`) is raised, not treated as a failure. Don't attach `ModerationMiddleware` to the classifier `LLM` itself — that would recurse.
 
 Both return a **`ModerationResult`**: `flagged`, `categories`, `scores`, `explanation`, `raw`.
 
@@ -57,9 +57,13 @@ llm = LLM("claude-sonnet-5", middleware=[mw])
 response = llm.complete_sync("User prompt here")  # raises ModerationError if flagged
 ```
 
-`ModerationMiddleware(*, input=None, output=None, on_flagged="raise")` — supply at least one of `input` / `output`. When flagged, `"raise"` throws `ModerationError` (carrying `categories` and `explanation`); `"warn"` only logs.
+`ModerationMiddleware(*, input=None, output=None, on_flagged="raise", tool_results=False)` — supply at least one of `input` / `output`. When flagged, `"raise"` throws `ModerationError` (carrying `categories` and `explanation`); `"warn"` only logs.
 
-Input moderation screens the text of the latest `user` message: string content, or dict parts that carry a `text` key. A list of core `Content` parts (plain strings, `cache()`, images, documents) yields no text, and the call goes ahead unscreened. Output moderation screens `response.text`.
+Input moderation screens the text of the latest `user` message, in any form: a string, dict parts with a `text` key, core `Content` parts (plain strings, `cache()`) and text documents. An image or a PDF has no text to screen. In a tool loop the same question goes to the model once per round, and is screened once.
+
+`tool_results=True` also screens what the tools return, before the model reads it. It is off by default: each result is one more call to the moderator, and the pages a tool fetches often mention what they do not promote.
+
+Output moderation screens `response.text`.
 
 > Input moderation runs before the provider is called, for `complete()` and streams alike. Output moderation on a stream runs once it has been fully consumed — the text has already reached the consumer by then — so screen input, or buffer the stream yourself, when output must be blocked before display.
 

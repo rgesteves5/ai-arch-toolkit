@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -24,7 +25,7 @@ from ai_arch_toolkit.toolkit.prompts import (
     StringTemplateEngine,
 )
 from ai_arch_toolkit.toolkit.prompts._variables import resolve_variables
-from ai_arch_toolkit.toolkit.resources import Resource
+from ai_arch_toolkit.toolkit.resources import Resource, ResourceRef
 
 
 def test_literal_sections_never_substitute_variables() -> None:
@@ -422,3 +423,54 @@ def test_jinja_missing_dependency_error_is_actionable() -> None:
         pytest.raises(ImportError, match=r"\[templates\]"),
     ):
         JinjaTemplateEngine().render("{{ value }}", {"value": "x"})
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{{ 'x' * 10**9 }}",
+        "{{ 10**9 * [1] }}",
+        "{{ 9**(9**9) }}",
+        "{{ (2**60000) * (2**60000) * (2**60000) }}",
+        "{{ '%1000000000d' % 1 }}",
+        "{{ '%*d' % (1000000000, 1) }}",
+        "{{ '%.1000000000f'|format(1.5) }}",
+        "{{ 'x'|center(1000000000) }}",
+        "{% for i in range(99999) %}{{ 'x' * 9999 }}{% endfor %}",
+    ],
+)
+def test_a_jinja_template_cannot_take_the_memory_of_the_process(template: str) -> None:
+    pytest.importorskip("jinja2")
+    started = time.monotonic()
+
+    with pytest.raises(PromptTemplateError, match=r"longer than|format width"):
+        JinjaTemplateEngine().render(template, {})
+    assert time.monotonic() - started < 5
+
+
+def test_jinja_arithmetic_and_formats_still_work() -> None:
+    pytest.importorskip("jinja2")
+    template = (
+        "{{ 3 * 4 }} {{ 2 ** 10 }} {{ 7 % 4 }} {{ '-' * 5 }} {{ [0] * 2 }} {{ 2 ** -1 }} "
+        "{{ 'of 20000000: %05.1f%%' % 7.25 }} {{ '%s-%s'|format(1, 'b') }} {{ 'x'|center(5) }}|"
+    )
+
+    text = JinjaTemplateEngine().render(template, {})
+
+    assert text == "12 1024 3 ----- [0, 0] 0.5 of 20000000: 007.2% 1-b   x  |"
+
+
+def test_a_selector_is_recorded_as_written() -> None:
+    resource = Resource(
+        ref=ResourceRef(uri="memory://people"),
+        raw=b"{}",
+        media_type="application/json",
+        data={"people": {"ana@example.com": "Ana"}},
+    )
+    source = ResourceSource(resource=resource, selector="/people/${email}", template_selector=True)
+
+    resolution = source.resolve({"email": "ana@example.com"})
+
+    assert resolution.content == "Ana"
+    assert "ana@example.com" not in str(resolution.provenance)
+    assert resolution.provenance["selector"] == "/people/${email}"

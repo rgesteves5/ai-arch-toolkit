@@ -101,3 +101,28 @@ class TestLLMModerator:
         result = await mod.moderate("text")
 
         assert result.flagged is True
+
+    @pytest.mark.parametrize(
+        ("answer", "flagged", "categories"),
+        [
+            ('{"flagged": "false"}', False, []),
+            ('{"flagged": "True", "categories": "Violence"}', True, ["Violence"]),
+            ('```json\n{"flagged": false, "categories": null}\n```', False, []),
+            ('{"flagged": 0}', False, []),
+            ('{"flagged": 1, "categories": ["Violence"]}', True, ["Violence"]),
+        ],
+    )
+    async def test_an_answer_a_weaker_model_writes(
+        self, mock_llm, answer: str, flagged: bool, categories: list[str]
+    ) -> None:
+        """RD33: ``"false"`` flagged the text, and ``"Violence"`` was split into its letters."""
+        mock_llm.complete.return_value = _make_response(answer)
+        result = await LLMModerator(mock_llm, CATEGORIES).moderate("x")
+        assert (result.flagged, result.categories) == (flagged, categories)
+
+    @pytest.mark.parametrize("answer", ['{"flagged": "maybe"}', '{"flagged": null}', "[]", "5"])
+    async def test_no_verdict_is_a_failure(self, mock_llm, answer: str) -> None:
+        mock_llm.complete.return_value = _make_response(answer)
+        assert (await LLMModerator(mock_llm, CATEGORIES).moderate("x")).flagged
+        lenient = LLMModerator(mock_llm, CATEGORIES, fail_behavior="open")
+        assert not (await lenient.moderate("x")).flagged

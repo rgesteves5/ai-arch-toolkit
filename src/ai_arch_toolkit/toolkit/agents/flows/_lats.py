@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Unpack
 
 from ai_arch_toolkit.core._content import Content, user
@@ -12,7 +12,14 @@ from ai_arch_toolkit.core._llm import LLM
 from ai_arch_toolkit.core._state import StateSnapshot
 from ai_arch_toolkit.core._step import Result, Step
 from ai_arch_toolkit.core._tools._group import ToolGroup
-from ai_arch_toolkit.toolkit.agents.flows._common import FlowOptions, check_llm_kwargs, parse_score
+from ai_arch_toolkit.toolkit.agents.flows._common import (
+    FlowOptions,
+    check_evaluator,
+    check_llm_kwargs,
+    parse_score,
+    score_with,
+    task_text,
+)
 from ai_arch_toolkit.toolkit.agents.flows._keys import ANSWER, RESPONSE, TASK
 from ai_arch_toolkit.toolkit.agents.flows._react import run_react
 from ai_arch_toolkit.toolkit.flow._flow import Flow, FlowStep
@@ -49,6 +56,18 @@ def _select_uct(node: _MCTSNode, exploration_weight: float, width: int) -> _MCTS
     return node
 
 
+def _copy_tree(root: _MCTSNode) -> _MCTSNode:
+    """A copy of the tree: a rollout grows its own, so a retried one counts once (RC06)."""
+    copied = replace(root, children=[])
+    pending = [(root, copied)]
+    while pending:
+        node, twin = pending.pop()
+        for child in node.children:
+            twin.children.append(replace(child, parent=twin, children=[]))
+        pending.extend(zip(node.children, twin.children, strict=True))
+    return copied
+
+
 def _backprop(node: _MCTSNode, score: float) -> None:
     """Backpropagate score up the tree."""
     current: _MCTSNode | None = node
@@ -56,6 +75,71 @@ def _backprop(node: _MCTSNode, score: float) -> None:
         current.visits += 1
         current.value += score
         current = current.parent
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Calls:
+    """What the search asks for besides its attempts: a score, a reflection, the final answer."""
+
+    evaluator_fn: Callable[[str, str], float] | None
+    evaluator: LLM
+    evaluator_system: str
+    solver: LLM
+    solver_system: str | None
+    reflector: LLM
+    reflector_system: str
+    extra: dict[str, Any]
+
+    def __post_init__(self) -> None:
+        if self.evaluator_fn is not None:
+            check_evaluator(self.evaluator_fn, "evaluator_fn")
+
+    async def score(self, task: str, answer: str) -> float:
+        if self.evaluator_fn is not None:
+            return score_with(self.evaluator_fn, "evaluator_fn", task, answer)
+        response = await self.evaluator.complete(
+            [user(f"Task: {task}\n\nAnswer: {answer}\n\nScore (0.0-1.0):")],
+            system=self.evaluator_system,
+            **self.extra,
+        )
+        return parse_score(response.text)
+
+    async def reflect(self, task: str, answer: str, score: float) -> str:
+        response = await self.reflector.complete(
+            [user(f"Task: {task}\n\nAnswer: {answer}\n\nScore: {score:.2f}\n\nProvide feedback.")],
+            system=self.reflector_system,
+            **self.extra,
+        )
+        return response.text
+
+    async def solve_or_fail(
+        self, task: str, best: tuple[str | None, float], artifacts: dict[str, Any], error: str
+    ) -> Result:
+        """The search's last step when its last attempt failed: from the best one, if any."""
+        answer, score = best
+        if answer is None:
+            return Result(error=error)
+        return await self.solve(task, answer, artifacts, score)
+
+    async def solve(
+        self, task: str, answer: str, artifacts: dict[str, Any], confidence: float
+    ) -> Result:
+        """The search's last step: the solver's answer from the best attempt."""
+        response = await self.solver.complete(
+            [user(f"Task: {task}\n\nBest answer: {answer}\n\nProvide the final answer.")],
+            system=self.solver_system,
+            **self.extra,
+        )
+        return Result(
+            value=response.text,
+            artifacts={
+                **artifacts,
+                ANSWER: response.text,
+                RESPONSE: response,
+                "search_done": True,
+            },
+            confidence=confidence,
+        )
 
 
 def lats_flow(
@@ -92,7 +176,8 @@ def lats_flow(
     sibling attempts before the search goes below it (Zhou et al. 2024, Language Agent Tree
     Search). A low-scoring attempt gets a reflection, passed to the attempts expanded from it. The
     search stops at a score of 0.9 or after ``max_rollouts`` attempts; the solver then answers
-    from the best attempt.
+    from the best attempt. A rollout whose ReAct loop fails counts as an attempt and adds nothing
+    to the tree; when every one failed, the last ends in its error and nothing is solved.
 
     Each attempt re-runs its tools from scratch: the flow has no environment reset, so tool side
     effects repeat on every rollout. Use it only with read-only, idempotent or sandboxed tools.
@@ -106,7 +191,8 @@ def lats_flow(
         max_rollouts: Maximum rollouts, one ReAct attempt each.
         exploration_weight: UCT exploration constant.
         max_react_iterations: Max iterations per inner ReAct.
-        evaluator_fn: Optional external evaluator(task, answer) → score.
+        evaluator_fn: Optional external evaluator(task, answer) → score; a plain function, not
+            async.
         evaluator_system: System prompt for LLM-based evaluation.
         reflect_system: System prompt for reflection on low scores.
         llm_kwargs: Additional kwargs passed to every phase's LLM call, but not
@@ -120,19 +206,26 @@ def lats_flow(
     """
     inner_llm = rollout_llm or llm
     inner_tools = rollout_tools if rollout_tools is not None else tools
-    evaluator_llm = eval_llm or llm
-    solve_llm = solver_llm or llm
-    reflect_llm = reflector_llm or llm
     extra = check_llm_kwargs(llm_kwargs)
+    calls = _Calls(
+        evaluator_fn=evaluator_fn,
+        evaluator=eval_llm or llm,
+        evaluator_system=evaluator_system,
+        solver=solver_llm or llm,
+        solver_system=system or None,
+        reflector=reflector_llm or llm,
+        reflector_system=reflect_system,
+        extra=extra,
+    )
 
     async def mcts_rollout(snap: StateSnapshot) -> Result:
         """One MCTS rollout: select a node, expand it by one ReAct attempt, evaluate, backprop."""
         task: str = snap.require(TASK)
-        root: _MCTSNode = snap.require("mcts_root")
+        root = _copy_tree(snap.require("mcts_root"))
         rollout_num: int = snap.get("rollout_num", 0)
-
-        async def _complete(model: LLM, *args: Any, **kwargs: Any):
-            return await model.complete(*args, **kwargs)
+        is_last = rollout_num + 1 >= max_rollouts
+        best_answer: str | None = snap.get("best_answer")
+        best_score: float = snap.get("best_score", 0.0)
 
         # SELECT via UCT: the most promising node that still takes children
         node = _select_uct(root, exploration_weight, n_candidates)
@@ -152,18 +245,15 @@ def lats_flow(
             **options,
         )
         answer = run.answer
+        if run.error is not None:  # nothing to score, nor to grow from
+            artifacts = {"rollout_num": rollout_num + 1, "search_done": False}
+            if is_last:
+                best = (best_answer, best_score)
+                return await calls.solve_or_fail(task, best, artifacts, run.error)
+            return Result(value=run.outcome, artifacts=artifacts)
 
         # EVALUATE
-        if evaluator_fn is not None:
-            score = evaluator_fn(task, answer)
-        else:
-            eval_response = await _complete(
-                evaluator_llm,
-                [user(f"Task: {task}\n\nAnswer: {answer}\n\nScore (0.0-1.0):")],
-                system=evaluator_system,
-                **extra,
-            )
-            score = parse_score(eval_response.text)
+        score = await calls.score(task, answer)
 
         # Create child node
         child = _MCTSNode(
@@ -177,13 +267,11 @@ def lats_flow(
         _backprop(child, score)
 
         # Track best answer across rollouts
-        best_answer: str = snap.get("best_answer", "")
-        best_score: float = snap.get("best_score", 0.0)
-        if score > best_score:
+        if best_answer is None or score > best_score:
             best_answer = answer
             best_score = score
 
-        artifacts: dict[str, Any] = {
+        artifacts = {
             "mcts_root": root,
             "rollout_num": rollout_num + 1,
             "last_answer": answer,
@@ -192,54 +280,15 @@ def lats_flow(
             "best_score": best_score,
         }
 
-        # HIGH SCORE — solve
+        # HIGH SCORE, or the last rollout — solve from the best answer
         if score >= 0.9:
-            sol_response = await _complete(
-                solve_llm,
-                [user(f"Task: {task}\n\nBest answer: {answer}\n\nProvide the final answer.")],
-                system=system or None,
-                **extra,
-            )
-            artifacts[ANSWER] = sol_response.text
-            artifacts[RESPONSE] = sol_response
-            artifacts["search_done"] = True
-            return Result(
-                value=sol_response.text,
-                artifacts=artifacts,
-                confidence=score,
-            )
+            return await calls.solve(task, answer, artifacts, score)
+        if is_last:
+            return await calls.solve(task, best_answer, artifacts, best_score)
 
-        # LOW SCORE — reflect
+        # LOW SCORE — reflect, for the attempts expanded from this one
         if score < 0.5:
-            ref_response = await _complete(
-                reflect_llm,
-                [
-                    user(
-                        f"Task: {task}\n\nAnswer: {answer}\n\n"
-                        f"Score: {score:.2f}\n\nProvide feedback."
-                    )
-                ],
-                system=reflect_system,
-                **extra,
-            )
-            child.reflection = ref_response.text
-
-        # Check if this is the last rollout — if so, solve with best answer
-        if rollout_num + 1 >= max_rollouts:
-            sol_response = await _complete(
-                solve_llm,
-                [user(f"Task: {task}\n\nBest answer: {best_answer}\n\nProvide the final answer.")],
-                system=system or None,
-                **extra,
-            )
-            artifacts[ANSWER] = sol_response.text
-            artifacts[RESPONSE] = sol_response
-            artifacts["search_done"] = True
-            return Result(
-                value=sol_response.text,
-                artifacts=artifacts,
-                confidence=best_score,
-            )
+            child.reflection = await calls.reflect(task, answer, score)
 
         artifacts["search_done"] = False
         return Result(
@@ -261,7 +310,7 @@ def lats_flow(
 
 def lats_initial_state(task: Content) -> dict[str, Any]:
     """Create the initial operational state for a lats_flow."""
-    task_str = task if isinstance(task, str) else str(task)
+    task_str = task_text(task)
     return {
         TASK: task_str,
         "mcts_root": _MCTSNode(state=task_str),

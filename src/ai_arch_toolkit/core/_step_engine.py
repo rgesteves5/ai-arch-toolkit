@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import random
 import time
 from collections.abc import Callable
+from typing import Any
 
+from ai_arch_toolkit.core._exceptions import error_text
 from ai_arch_toolkit.core._metering._admission import AdmissionDenied, MeterSnapshot
 from ai_arch_toolkit.core._metering._scope import current_meter, open_span
 from ai_arch_toolkit.core._policy import Policy
 from ai_arch_toolkit.core._state import StateSnapshot
 from ai_arch_toolkit.core._step import Result, Step
+from ai_arch_toolkit.core._sync import _run_sync
 from ai_arch_toolkit.core._trace import (
     PolicyDecision,
     StepTrace,
@@ -99,6 +103,28 @@ async def execute_step(
     return result, trace
 
 
+def execute_step_sync(
+    step: Step,
+    snapshot: StateSnapshot,
+    *,
+    policy: Policy | None = None,
+    on_decision: Callable[[PolicyDecision], None] | None = None,
+    capture: TraceCapture = "keys",
+    on_metered: Callable[[MeterSnapshot], None] | None = None,
+) -> tuple[Result, StepTrace]:
+    """Sync wrapper around :func:`execute_step`."""
+    return _run_sync(
+        execute_step(
+            step,
+            snapshot,
+            policy=policy,
+            on_decision=on_decision,
+            capture=capture,
+            on_metered=on_metered,
+        )
+    )
+
+
 async def _run_attempts(
     step: Step,
     snapshot: StateSnapshot,
@@ -130,12 +156,12 @@ async def _run_attempts(
                 continue
             if policy.on_low_confidence == "escalate":
                 record("escalate")
-                return result, attempt
+                return _within_cost(result, policy, span_id, t0, record), attempt
             fallback = await _fallback(
                 step, policy, snapshot, t0, record, policy.on_low_confidence
             )
             if fallback is not None:
-                return fallback, attempt
+                return _within_cost(fallback, policy, span_id, t0, record), attempt
         return _within_cost(result, policy, span_id, t0, record), attempt
     return Result(error="No result produced", duration=time.monotonic() - t0), max_attempts
 
@@ -143,17 +169,33 @@ async def _run_attempts(
 async def _attempt(
     step: Step, snapshot: StateSnapshot, policy: Policy, t0: float
 ) -> Result | None:
-    """One call of the step: its result, an error result if it raised, ``None`` if it timed out."""
+    """One call of the step: its result, an error result if it raised, ``None`` if it timed out.
+
+    Only the policy's own deadline is a step timeout. A ``TimeoutError`` that comes from inside
+    the step (a provider's, a socket's) is an error like any other, so it is retried.
+    """
+    deadline = asyncio.timeout(policy.timeout)
     try:
-        if policy.timeout is None:
-            return await step.fn(snapshot)
-        return await asyncio.wait_for(step.fn(snapshot), timeout=policy.timeout)
-    except TimeoutError:
-        return None
+        async with deadline:
+            return await _call(step, snapshot)
     except AdmissionDenied:
         raise  # budget/admission denial is terminal — never retried, never an error Result
     except Exception as exc:
-        return Result(error=str(exc), duration=time.monotonic() - t0)
+        if isinstance(exc, TimeoutError) and deadline.expired():
+            return None
+        return Result(error=error_text(exc), duration=time.monotonic() - t0)
+
+
+async def _call(step: Step, snapshot: StateSnapshot) -> Result:
+    """Run the step's function, and refuse by name one that is not a step's."""
+    running: Any = step.fn(snapshot)
+    if not inspect.isawaitable(running):
+        raise TypeError(f"Step {step.name!r} is not async: declare its function with 'async def'")
+    result: Any = await running
+    if not isinstance(result, Result):
+        returned = "None" if result is None else type(result).__name__
+        raise TypeError(f"Step {step.name!r} returned {returned}, not a Result")
+    return result
 
 
 async def _retry(attempt: int, policy: Policy, record: Callable[[PolicyDecision], None]) -> None:
@@ -249,12 +291,10 @@ def _span_spend(span_id: str | None) -> tuple[float, bool]:
 
 async def _run_fallback(step: Step, snapshot: StateSnapshot, t0: float) -> Result:
     """Execute a fallback step, respecting its own policy timeout."""
+    deadline = asyncio.timeout(step.policy.timeout if step.policy else None)
     try:
-        timeout = step.policy.timeout if step.policy else None
-        if timeout is not None:
-            result = await asyncio.wait_for(step.fn(snapshot), timeout=timeout)
-        else:
-            result = await step.fn(snapshot)
+        async with deadline:
+            result = await _call(step, snapshot)
         return Result(
             value=result.value,
             artifacts=result.artifacts,
@@ -264,12 +304,12 @@ async def _run_fallback(step: Step, snapshot: StateSnapshot, t0: float) -> Resul
             error=result.error,
             duration=time.monotonic() - t0,
         )
-    except TimeoutError:
-        return Result(error="Fallback timed out", duration=time.monotonic() - t0)
     except AdmissionDenied:
         raise  # terminal, even inside a fallback
     except Exception as exc:
-        return Result(error=f"Fallback failed: {exc}", duration=time.monotonic() - t0)
+        timed_out = isinstance(exc, TimeoutError) and deadline.expired()
+        error = "Fallback timed out" if timed_out else f"Fallback failed: {error_text(exc)}"
+        return Result(error=error, duration=time.monotonic() - t0)
 
 
 def _compute_backoff(attempt: int, policy: Policy) -> float:
