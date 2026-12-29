@@ -17,10 +17,12 @@ from ai_arch_toolkit.core._tools._result import ToolFailure
 
 # Big-integer arithmetic runs in C holding the GIL: no timeout can stop it, not even the
 # executor's. So each operation that can grow a number estimates its result first, and refuses
-# one too large to print (str() of an int already refuses more than 4300 digits, ~14 300 bits).
+# one too large to print (str() of an int refuses more than 4300 digits, 14 284 bits).
 _MAX_EXPRESSION_CHARS = 1000
-_MAX_RESULT_BITS = 15_000
+_MAX_RESULT_BITS = 14_284
 _MAX_ROUND_DIGITS = 1000
+# Every whole number up to here is a float of its own; past it, the digits are not the value's.
+_EXACT_FLOAT = 2**53
 
 
 def _refuse_over(bits: float) -> None:
@@ -95,6 +97,8 @@ _FUNCTIONS: dict[str, Any] = {
     "min": min,
     "max": max,
     "pow": _power,
+    "radians": math.radians,
+    "degrees": math.degrees,
 }
 
 
@@ -118,6 +122,25 @@ def _safe_eval(node: ast.AST) -> float:
     raise ValueError(f"unsupported expression {ast.unparse(node)[:80]!r}")
 
 
+def _written(result: Any) -> str:
+    """The value as text: a whole number without its ``.0``, while a float holds it exactly.
+
+    Raises:
+        ArithmeticError: It is not a real number.
+    """
+    if isinstance(result, complex):
+        raise ArithmeticError("it is a complex number, and math_eval gives real ones")
+    if isinstance(result, float) and math.isnan(result):
+        raise ArithmeticError("it is undefined (inf - inf, or the like)")
+    if isinstance(result, float) and result.is_integer() and abs(result) <= _EXACT_FLOAT:
+        return str(int(result))
+    try:
+        return str(result)
+    except ValueError:  # a sum past the limit each operation keeps
+        _refuse_over(math.inf)
+        raise
+
+
 @tool(capability="compute")
 def math_eval(expression: str) -> str:
     """Safely evaluate a mathematical expression.
@@ -125,7 +148,9 @@ def math_eval(expression: str) -> str:
     Supports: +, -, *, /, //, %, ** (power), parentheses.
     Constants: pi, e, tau, inf.
     Functions: sqrt, abs, round, sin, cos, tan, asin, acos, atan,
-               log, log2, log10, exp, ceil, floor, factorial, gcd, min, max, pow.
+               log, log2, log10, exp, ceil, floor, factorial, gcd, min, max, pow,
+               radians, degrees.
+    Angles are in radians: the sine of 30 degrees is "sin(radians(30))".
     An expression longer than 1000 characters, or one whose result would be too large to print,
     is refused before it is computed.
 
@@ -146,11 +171,7 @@ def math_eval(expression: str) -> str:
     expression = expression.replace("^", "**")
     try:
         tree = ast.parse(expression, mode="eval")
-        result = _safe_eval(tree)
-        # Format nicely — integers stay clean
-        if isinstance(result, float) and result == int(result) and not math.isinf(result):
-            return str(int(result))
-        return str(result)
+        return _written(_safe_eval(tree))
     except (ArithmeticError, RecursionError, MemoryError) as e:  # a valid expression, no value
         reason = str(e) or type(e).__name__
         raise ToolFailure("validation_error", f"the expression has no value: {reason}") from e
@@ -204,7 +225,16 @@ _LENGTH: dict[str, float] = {
     "in": 0.0254,
     "inch": 0.0254,
     "inches": 0.0254,
-    "nm": 1852.0,
+    "um": 1e-6,
+    "µm": 1e-6,
+    "micrometer": 1e-6,
+    "micrometers": 1e-6,
+    "micron": 1e-6,
+    "microns": 1e-6,
+    "nm": 1e-9,
+    "nanometer": 1e-9,
+    "nanometers": 1e-9,
+    "nmi": 1852.0,
     "nautical_mile": 1852.0,
     "nautical_miles": 1852.0,
 }
@@ -226,6 +256,7 @@ _MASS: dict[str, float] = {
     "oz": _POUND / 16,
     "ounce": _POUND / 16,
     "ounces": _POUND / 16,
+    "megagram": 1_000_000.0,
     "ton": 1_000_000.0,
     "tonne": 1_000_000.0,
     "tonnes": 1_000_000.0,
@@ -239,6 +270,7 @@ _VOLUME: dict[str, float] = {
     "liters": 1.0,
     "litre": 1.0,
     "litres": 1.0,
+    "megaliter": 1_000_000.0,
     "ml": 0.001,
     "milliliter": 0.001,
     "milliliters": 0.001,
@@ -316,11 +348,21 @@ _TIME: dict[str, float] = {
     "weeks": 604800.0,
 }
 
+# Symbols that say something else in lower case, read as written.
+_SYMBOLS = {"Mg": "megagram", "NM": "nautical_mile"}
+
 _CATEGORIES: list[dict[str, float]] = [_LENGTH, _MASS, _VOLUME, _SPEED, _AREA, _TIME]
 
 
+_ABSOLUTE_ZERO = -273.15
+
+
 def _convert_temperature(value: float, from_u: str, to_u: str) -> float | None:
-    """Temperature needs special handling — not a simple ratio."""
+    """Temperature needs special handling — not a simple ratio.
+
+    Raises:
+        ToolFailure: validation_error for one below absolute zero, which nothing has.
+    """
     temp_aliases = {
         "c": "c",
         "celsius": "c",
@@ -342,6 +384,12 @@ def _convert_temperature(value: float, from_u: str, to_u: str) -> float | None:
         c = (value - 32) * 5 / 9
     else:
         c = value - 273.15
+    if c < _ABSOLUTE_ZERO - 1e-9:  # -459.67 °F converts to it but for a rounding
+        raise ToolFailure(
+            "validation_error",
+            f"{_plain(value)} {from_u} is below absolute zero (-273.15 °C, -459.67 °F, 0 K); "
+            "check the value and its unit",
+        )
     # Convert from Celsius to target
     if t == "c":
         return c
@@ -364,7 +412,8 @@ def unit_convert(value: float, from_unit: str, to_unit: str) -> str:
 
     Args:
         value: The numeric value to convert.
-        from_unit: Source unit, e.g. "km", "lbs", "celsius", "gallons".
+        from_unit: Source unit, e.g. "km", "lbs", "celsius", "gallons". "nm" is nanometers;
+            nautical miles are "nmi".
         to_unit: Target unit, e.g. "miles", "kg", "fahrenheit", "liters".
 
     Raises:
@@ -379,7 +428,7 @@ def unit_convert(value: float, from_unit: str, to_unit: str) -> str:
         ) from e
     if not finite:
         raise ToolFailure("validation_error", f"value {value!r} is not a finite number; give one")
-    result = _converted(value, from_unit.lower().strip(), to_unit.lower().strip())
+    result = _converted(value, _unit(from_unit), _unit(to_unit))
     if result is None:
         raise ToolFailure(
             "validation_error",
@@ -396,6 +445,11 @@ def unit_convert(value: float, from_unit: str, to_unit: str) -> str:
         f"{_plain(value)} {from_unit} = {_plain(result, _DIGITS)} {to_unit} "
         f"(rounded to {_DIGITS} significant digits)"
     )
+
+
+def _unit(name: str) -> str:
+    name = name.strip()
+    return _SYMBOLS.get(name, name.lower())
 
 
 def _converted(value: float, from_u: str, to_u: str) -> float | None:

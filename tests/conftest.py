@@ -7,7 +7,6 @@ from collections.abc import Callable, Iterator
 from datetime import date
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -16,51 +15,6 @@ from ai_arch_toolkit.core._middleware import Request
 from ai_arch_toolkit.core._providers._base import Prepared
 from ai_arch_toolkit.toolkit.tools import _http
 from tests.wire_contract import ADAPTERS, WireLog
-
-
-class MockResponse:
-    """Mimics ``requests.Response`` for testing post_json / stream_sse / stream_ndjson."""
-
-    def __init__(
-        self,
-        json_data: dict[str, Any] | None = None,
-        status_code: int = 200,
-        text: str = "",
-        lines: list[str] | None = None,
-        headers: dict[str, str] | None = None,
-    ) -> None:
-        self.status_code = status_code
-        self._json_data = json_data
-        self.text = text or ""
-        self.ok = 200 <= status_code < 300
-        self._lines = lines or []
-        self.headers: dict[str, str] = headers or {}
-
-    def json(self) -> dict[str, Any]:
-        if self._json_data is None:
-            raise ValueError("No JSON")
-        return self._json_data
-
-    def raise_for_status(self) -> None:
-        if not self.ok:
-            raise Exception(f"HTTP {self.status_code}")
-
-    def iter_lines(self, **_kwargs: object) -> list[str]:
-        return self._lines
-
-    def __enter__(self) -> MockResponse:
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        pass
-
-
-@pytest.fixture
-def mock_post(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    """Monkeypatch ``requests.post`` and return the mock."""
-    mock = MagicMock()
-    monkeypatch.setattr("requests.post", mock)
-    return mock
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -115,8 +69,8 @@ def wire_log(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) ->
 # --- Toolkit tool tests run offline ---------------------------------------------------------
 #
 # They simulate the network at the tools' one seam, ``_http._open`` (see ``tests/toolkit/
-# http_fakes.py``); a test that forgets to meets a blocked socket, and the tool returns its error
-# string instead of making a real call. These fixtures live here and not in a
+# http_fakes.py``); a test that forgets to meets a blocked socket, and the tool raises its
+# failure instead of making a real call. These fixtures live here and not in a
 # ``tests/toolkit/conftest.py``: pytest 9.1 drops a directory conftest's fixtures when a command
 # line interleaves that directory's files with other directories' (measured in R03).
 

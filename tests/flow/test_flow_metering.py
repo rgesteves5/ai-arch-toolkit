@@ -373,9 +373,10 @@ async def test_policy_max_cost_fails_closed_on_undrained_stream():
     # A per-step max_cost must fail CLOSED on that indeterminate spend (the span has a live op),
     # not wave the step through under a generous cap.
     llm = make_llm()
+    kept = []
 
     async def call(snap: StateSnapshot) -> Result:
-        llm.stream("hi")  # reserved at creation, never iterated or closed -> stays pending
+        kept.append(llm.stream("hi"))  # reserved at creation, may be read later -> stays pending
         return Result(value="leaked")
 
     step = Step(

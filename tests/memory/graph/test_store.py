@@ -269,3 +269,69 @@ class TestProperties:
 
     async def test_has_algorithms(self):
         assert GraphStore(NetworkXBackend()).has_algorithms
+
+
+class TestTypedVectorSearch:
+    """The index knows no types: a rare type is still found among many of another."""
+
+    async def _store(self) -> GraphStore:
+        async def embed(text: str) -> list[float]:
+            return [1.0, len(text) / 1_000]
+
+        store = GraphStore(NetworkXBackend(), embed=embed)
+        for i in range(40):
+            await store.add(make_node(id=f"fact{i}", type="fact", content={"text": "cat"}))
+        for i in range(3):
+            await store.add(make_node(id=f"rule{i}", type="rule", content={"text": "x" * 500}))
+        return store
+
+    async def test_a_rare_type_is_found_behind_a_common_one(self):
+        store = await self._store()
+
+        found = await store.search("cat", type="rule", k=2)
+
+        assert [result.node.type for result in found] == ["rule", "rule"]
+        assert len(await store.search("cat", type="rule", k=10)) == 3
+        assert await store.search("cat", type="absent", k=3) == []
+
+    async def test_no_node_comes_twice(self):
+        store = await self._store()
+
+        ids = [result.node.id for result in await store.search("cat", k=43)]
+
+        assert len(ids) == len(set(ids)) == 43
+
+
+class TestAnotherEmbeddingModel:
+    async def test_memories_of_another_model_are_left_out_and_said(self, caplog):
+        async def embed(text: str) -> list[float]:
+            return [1.0, 0.0, 0.0]
+
+        old = make_node(id="old", content={"text": "cat"}, embedding=[1.0, 0.0])
+        store = GraphStore(NetworkXBackend(), embed=embed)
+        await store.add(old)
+        await store.add(make_node(id="new", content={"text": "cat"}))
+
+        for _ in range(2):
+            assert [result.node.id for result in await store.search("cat")] == ["new"]
+        assert caplog.text.count("1 of 2 memories have an embedding of another length") == 1
+
+        await store.update("old", content={"text": "a cat"})
+        assert len(await store.search("cat")) == 2
+
+
+class TestSyncWrappers:
+    def test_a_store_is_used_without_a_loop(self, tmp_path):
+        store = GraphStore(NetworkXBackend())
+        node = store.add_sync(make_node(id="a", type="fact", content={"text": "cat"}))
+        store.add_many_sync([make_node(id="b", type="fact", content={"text": "dog"})])
+        store.connect_sync("a", "b", "NEXT")
+
+        assert store.get_sync(node.id) is not None
+        assert [result.node.id for result in store.search_sync("cat")] == ["a"]
+        assert [found.id for found in store.neighbors_sync("a")] == ["b"]
+        store.save_sync(tmp_path / "memory.json")
+        loaded = GraphStore.load_sync(tmp_path / "memory.json", NetworkXBackend())
+        assert loaded.count_sync() == 2 and loaded.to_dict_sync() == store.to_dict_sync()
+        assert GraphStore.from_dict_sync(store.to_dict_sync(), NetworkXBackend()).count_sync() == 2
+        assert store.clear_sync(type="fact") == 2

@@ -38,7 +38,7 @@ keyword arguments override them. `timeout=` is the SDK client's request timeout,
 (the sync wrappers run each call on a new event loop and rebuild the client for it). The client
 is built on the first call, inside its event loop, so an `LLM` can be built anywhere: in a worker
 thread, or before any loop runs.
-`await llm.close()` closes the client, and those of the fallbacks built from model names;
+`await llm.close()` (or `llm.close_sync()`) closes the client, and those of the fallbacks built from model names;
 `async with LLM(...) as llm:` (or `with` in sync code) closes it on exit.
 
 ---
@@ -122,6 +122,7 @@ response.tool_calls     # tuple of ToolCall(id, name, input); every id is non-em
 response.thinking       # tuple of ThinkingBlock (extended thinking)
 response.images         # tuple of GeneratedImage(data, media_type, revised_prompt): drawn images
 response.parsed         # structured output (if output_schema used)
+response.parse_error    # why the answer does not fit the output_schema; "" when it does
 response.usage          # Usage(input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, image_*)
 response.cost           # exact provider cost when reported, otherwise estimated USD
 response.provider_cost  # exact provider-reported USD, or None
@@ -202,7 +203,7 @@ llm = LLM(
 # response.attempts records what happened at each step
 ```
 
-A string fallback routes by its own model name (a recognizable model fails over to its own provider; a bare tag inherits the parent's connection). `Response.attempts` includes every physical attempt, including failed intermediate fallback models and their retries. A candidate reachable through more than one chain is tried once. Async middleware surrounds the whole chain. `AdmissionDenied` is terminal even with `fallback_on=(Exception,)`.
+A string fallback routes by its own model name (a recognizable model fails over to its own provider; a bare tag inherits the parent's connection) and keeps the parent's `timeout`. A fallback whose model does not take the request (an effort it has no name for) is passed over for the next one, with a note on the error that is raised if none answers; one a meter cannot price stops the call. `Response.attempts` includes every physical attempt, including failed intermediate fallback models and their retries. A candidate reachable through more than one chain is tried once. Async middleware surrounds the whole chain. `AdmissionDenied` is terminal even with `fallback_on=(Exception,)`.
 
 ---
 
@@ -243,9 +244,9 @@ the first provider attempt starts. If async middleware changes the request's
 metering facts (tools, `max_tokens`, injected content), the reservation is
 replaced before that attempt, so admission and pricing see the request as sent;
 a budget that denies the rewritten request raises `AdmissionDenied` without
-calling the provider. A stream that is never iterated, or that middleware
-rejects before the provider is called, releases its reservation and records no
-attempt.
+calling the provider. A stream that is let go before it is iterated, or that
+middleware rejects before the provider is called, releases its reservation and
+records no attempt.
 
 Fully consuming a stream closes its provider iterator automatically. If the
 consumer may stop early, use the async context manager (or call `await
@@ -281,11 +282,30 @@ item arrives, since the rest of its lifetime follows the caller's consumption.
 
 ---
 
+## Messages, images and documents
+
+A message's content is text, or a list of text, `image()`, `document()` and `cache()` parts. An
+image or a document is given as bytes, base64, a `data:` URL or a web address, and goes to each
+provider in the form it takes:
+
+| Content | Anthropic | OpenAI, Meta | Gemini | xAI | OpenAI-compatible |
+|---|---|---|---|---|---|
+| Document as bytes, base64 or `data:` URL | ✅ | ✅ | ✅ | `RequestError` | ✅ |
+| Document by web address | ✅ | ✅ | ✅ | `RequestError` | `RequestError` |
+| Image or document in a tool result | ✅ | ✅ | ✅ Gemini 3 and later | `RequestError` | `RequestError` |
+
+An image's type is read from its bytes, whatever `media_type` says. Where a tool result takes text
+only, send the image in a user message after it. A part that is none of these (another library's
+block) raises `RequestError`, and half of a surrogate pair, which no request can carry, is replaced
+by `\ufffd`.
+
+---
+
 ## Token counting
 
 Provider-accurate counts from the provider's token-counting endpoint (Anthropic, Gemini, OpenAI,
-and Meta; the xAI adapter and OpenAI-compatible servers raise `NotImplementedError`, and on Gemini
-a system prompt raises `RequestError` and tools are not counted):
+and Meta; the xAI adapter and OpenAI-compatible servers raise `NotImplementedError`; the Gemini API
+counts messages only, so a system prompt and tools are counted there as text):
 
 ```python
 token_count = await llm.count_tokens(messages, system="...", tools=tools)
@@ -385,6 +405,16 @@ schema = OutputSchema(
     schema={"type": "object", "properties": {"city": {"type": "string"}}},
 )
 response = await llm.complete("Weather in Paris", output_schema=schema)
+```
+
+An answer that does not fit is still returned: a turn cut at `max_tokens`, or one from a server that
+ignores the schema. `response.parse_error` then says what is wrong, and `parsed` holds the plain data
+when the text is JSON (`{"name": 3}`, not a `Person`) or `None` when it is not. Check it before
+using `parsed`:
+
+```python
+if response.parse_error:
+    raise ValueError(response.parse_error)
 ```
 
 Anthropic uses native structured output (`output_config`); other providers use their JSON-schema response formats. `json_mode=True` is the looser "valid JSON, no schema" alternative.

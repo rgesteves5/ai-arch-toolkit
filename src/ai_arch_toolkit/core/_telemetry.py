@@ -25,6 +25,7 @@ class TracingMiddleware:
             self._tracer: Any = trace.get_tracer(tracer_name)
         else:
             self._tracer = None
+        self._key = f"otel_span_{id(self)}"  # two tracers on one LLM each keep their own span
 
     def before(self, request: Request) -> Request:
         if not self._tracer:
@@ -36,19 +37,24 @@ class TracingMiddleware:
                 "llm.message_count": len(request.messages),
             },
         )
-        return Request(
-            messages=request.messages,
-            system=request.system,
-            tools=request.tools,
-            model=request.model,
-            kwargs={**request.kwargs, "_otel_span": span, "_otel_start": time.monotonic()},
-        )
+        request.state[self._key] = (span, time.monotonic())
+        return request
+
+    def on_error(self, request: Request, error: BaseException) -> None:
+        """End the span of a call that failed or was abandoned, with its error."""
+        span, start = request.state.pop(self._key, (None, 0.0))
+        if span is None or trace is None:
+            return
+        span.set_attribute("llm.duration_s", time.monotonic() - start)
+        span.set_attribute("error.type", type(error).__name__)
+        span.record_exception(error)
+        span.set_status(trace.StatusCode.ERROR, str(error))
+        span.end()
 
     def after(self, request: Request, response: Response) -> Response:
-        span = request.kwargs.get("_otel_span")
-        if not span:
+        span, start = request.state.pop(self._key, (None, 0.0))
+        if span is None:
             return response
-        start = request.kwargs.get("_otel_start", time.monotonic())
         span.set_attribute("llm.input_tokens", response.usage.input_tokens)
         span.set_attribute("llm.output_tokens", response.usage.output_tokens)
         span.set_attribute("llm.cost", response.cost or 0)

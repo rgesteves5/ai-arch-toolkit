@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Sequence
 from typing import Any, ClassVar, Literal, cast
 
 from ai_arch_toolkit.core._attempts import Arguments, Execution
@@ -13,6 +13,7 @@ from ai_arch_toolkit.core._llm_events import LLMEventSink, llm_event_sink, new_c
 from ai_arch_toolkit.core._metering._admission import NotMeteredOperationError
 from ai_arch_toolkit.core._metering._scope import current_meter
 from ai_arch_toolkit.core._middleware import Request
+from ai_arch_toolkit.core._parts import whole_text
 from ai_arch_toolkit.core._providers import _match_provider, create_provider, resolve_provider_name
 from ai_arch_toolkit.core._response import (
     OutputSchema,
@@ -26,8 +27,7 @@ from ai_arch_toolkit.core._response import (
 )
 from ai_arch_toolkit.core._retry import RetryConfig
 from ai_arch_toolkit.core._sync import _run_sync, _stream_sync
-from ai_arch_toolkit.core._tools import prepare_tools
-from ai_arch_toolkit.core._tools._group import ToolGroup
+from ai_arch_toolkit.core._tools import Tools, prepare_tools
 
 PROVIDER_ERRORS: tuple[type[Exception], ...] = (ProviderError,)
 
@@ -37,6 +37,7 @@ def _normalize_fallbacks(
     api_key: str | None,
     base_url: str | None,
     provider: str | None = None,
+    timeout: float | None = None,
 ) -> tuple[list[LLM], list[LLM]]:
     """Normalize fallback param into (all_fallbacks, owned_fallbacks).
 
@@ -45,8 +46,8 @@ def _normalize_fallbacks(
     ``claude-...``) is built standalone with its own connection, so a local
     primary can fail over to a cloud model; a bare, unroutable tag (e.g.
     ``llama3:8b``) inherits the parent's ``api_key``/``base_url``/``provider``,
-    assuming it lives on the same server. Pass ``LLM`` instances for full
-    per-fallback control.
+    assuming it lives on the same server. Either keeps the parent's ``timeout``.
+    Pass ``LLM`` instances for full per-fallback control.
 
     A fallback that has fallbacks of its own contributes its whole chain, in order, and a model
     reachable twice appears once. Nothing the caller passed is modified: a nested ``LLM`` keeps
@@ -61,9 +62,15 @@ def _normalize_fallbacks(
     for item in items:
         if isinstance(item, str):
             if _match_provider(item):
-                fb = LLM(item)  # recognizable model → route by its own name
+                fb = LLM(item, timeout=timeout)  # recognizable model → route by its own name
             else:
-                fb = LLM(item, api_key=api_key, base_url=base_url, provider=provider)
+                fb = LLM(
+                    item,
+                    api_key=api_key,
+                    base_url=base_url,
+                    provider=provider,
+                    timeout=timeout,
+                )
             owned.append(fb)
         else:
             fb = item
@@ -72,6 +79,20 @@ def _normalize_fallbacks(
             if not any(candidate is seen for seen in all_fbs):
                 all_fbs.append(candidate)
     return all_fbs, owned
+
+
+_OUTPUT_LIMITS = frozenset({"max_tokens", "max_completion_tokens", "max_output_tokens"})
+
+
+def _check_output_options(extra: dict[str, Any], *, json_mode: bool, structured: bool) -> None:
+    """Refuse an output limit of nothing, and two ways at once of asking for a format."""
+    if json_mode and structured:
+        raise RequestError("json_mode and output_schema are mutually exclusive")
+    if extra.get("response_format") is not None and (json_mode or structured):
+        raise RequestError("response_format takes the place of json_mode and output_schema")
+    for name in _OUTPUT_LIMITS & extra.keys():
+        if not isinstance(extra[name], int) or extra[name] <= 0:  # a whole float is an int by now
+            raise RequestError(f"{name} must be a positive integer, got {extra[name]!r}")
 
 
 class LLM:
@@ -99,7 +120,7 @@ class LLM:
         self._defaults: dict[str, Any] = {
             "temperature": temperature,
             "max_tokens": max_tokens,
-            **kwargs,
+            **{name: value for name, value in kwargs.items() if value is not None},
         }
         self._provider = create_provider(
             model, provider=provider, api_key=api_key, base_url=base_url, timeout=timeout
@@ -109,7 +130,7 @@ class LLM:
         self._middleware: list[Any] = list(middleware) if middleware else []
         self._fallback_on = fallback_on or PROVIDER_ERRORS
         self._fallbacks, self._owned_fallbacks = _normalize_fallbacks(
-            fallback, api_key=api_key, base_url=base_url, provider=provider
+            fallback, api_key=api_key, base_url=base_url, provider=provider, timeout=timeout
         )
 
     @staticmethod
@@ -149,6 +170,10 @@ class LLM:
         for fb in self._owned_fallbacks:
             await fb.close()
 
+    def close_sync(self) -> None:
+        """Sync wrapper around :meth:`close`."""
+        _run_sync(self.close())
+
     async def __aenter__(self) -> LLM:
         return self
 
@@ -159,7 +184,7 @@ class LLM:
         return self
 
     def __exit__(self, *args: Any) -> None:
-        _run_sync(self.close())
+        self.close_sync()
 
     @staticmethod
     def _normalize(messages: str | list[dict[str, Any]] | list) -> list[dict[str, Any]]:
@@ -180,6 +205,9 @@ class LLM:
     def _merge_kwargs(self, **kwargs: Any) -> dict[str, Any]:
         merged = dict(self._defaults)
         merged.update({k: v for k, v in kwargs.items() if v is not None})
+        for name in _OUTPUT_LIMITS & merged.keys():
+            if isinstance(limit := merged[name], float) and limit.is_integer():
+                merged[name] = int(limit)
         return merged
 
     @staticmethod
@@ -198,10 +226,12 @@ class LLM:
         kwargs = dict(extra)
         if thinking_effort is not None and not thinking_effort:
             raise RequestError("thinking_effort must be a non-empty string")
-        if thinking_budget is not None and thinking_budget < 0:
-            raise RequestError(f"thinking_budget must be non-negative, got {thinking_budget}")
-        if json_mode and output_schema is not None:
-            raise RequestError("json_mode and output_schema are mutually exclusive")
+        if thinking_budget is not None and thinking_budget < -1:
+            raise RequestError(
+                "thinking_budget must be non-negative, or -1 for the model to decide, "
+                f"got {thinking_budget}"
+            )
+        _check_output_options(extra, json_mode=json_mode, structured=output_schema is not None)
         for name, enabled in {
             "thinking": thinking,
             "json_mode": json_mode,
@@ -255,7 +285,7 @@ class LLM:
         *,
         path: Literal["complete", "stream", "stream_events"],
         system: str | None,
-        tools: list[dict[str, Any]] | ToolGroup | Callable[..., Any] | None,
+        tools: Tools | None,
         options: dict[str, Any],
         extra: dict[str, Any],
         whole_slot: bool = False,
@@ -271,7 +301,7 @@ class LLM:
         messages: str | list[dict[str, Any]],
         *,
         system: str | None = None,
-        tools: list[dict[str, Any]] | ToolGroup | Callable[..., Any] | None = None,
+        tools: Tools | None = None,
         thinking: bool = False,
         thinking_effort: str | None = None,
         thinking_budget: int | None = None,
@@ -313,7 +343,7 @@ class LLM:
         messages: str | list[dict[str, Any]],
         *,
         system: str | None = None,
-        tools: list[dict[str, Any]] | ToolGroup | Callable[..., Any] | None = None,
+        tools: Tools | None = None,
         thinking: bool = False,
         thinking_effort: str | None = None,
         thinking_budget: int | None = None,
@@ -341,7 +371,7 @@ class LLM:
             extra=kwargs,
         )
         return StreamResponse(
-            cast("AsyncIterator[str]", execution.items()),
+            cast("AsyncIterator[str]", execution.stream()),
             execution.finalize,
             lifecycle=execution,
         )
@@ -351,7 +381,7 @@ class LLM:
         messages: str | list[dict[str, Any]],
         *,
         system: str | None = None,
-        tools: list[dict[str, Any]] | ToolGroup | Callable[..., Any] | None = None,
+        tools: Tools | None = None,
         thinking: bool = False,
         thinking_effort: str | None = None,
         thinking_budget: int | None = None,
@@ -379,7 +409,7 @@ class LLM:
             extra=kwargs,
         )
         return RichStreamResponse(
-            cast("AsyncIterator[StreamEvent]", execution.items()),
+            cast("AsyncIterator[StreamEvent]", execution.stream()),
             execution.finalize,
             lifecycle=execution,
         )
@@ -389,7 +419,7 @@ class LLM:
         messages: str | list[dict[str, Any]],
         *,
         system: str | None = None,
-        tools: list[dict[str, Any]] | ToolGroup | Callable[..., Any] | None = None,
+        tools: Tools | None = None,
         thinking: bool = False,
         thinking_effort: str | None = None,
         thinking_budget: int | None = None,
@@ -443,7 +473,7 @@ class LLM:
     async def batch_submit(self, requests: list[dict[str, Any]]) -> str:
         """Submit a batch of requests. Returns a batch ID."""
         self._reject_batch_under_enforcement()
-        return await self._provider.batch_submit(requests)
+        return await self._provider.batch_submit(whole_text(requests))
 
     async def batch_status(self, batch_id: str) -> str:
         """Check batch processing status."""
@@ -470,19 +500,21 @@ class LLM:
         messages: str | list[dict[str, Any]],
         *,
         system: str | None = None,
-        tools: list[dict[str, Any]] | ToolGroup | Callable[..., Any] | None = None,
+        tools: Tools | None = None,
     ) -> int:
         """Count tokens for the given messages (provider-dependent)."""
-        normalized = self._normalize(messages)
+        normalized = whole_text(self._normalize(messages))
         wire_tools = prepare_tools(tools)
-        return await self._provider.count_tokens(normalized, system=system, tools=wire_tools)
+        return await self._provider.count_tokens(
+            normalized, system=whole_text(system), tools=whole_text(wire_tools)
+        )
 
     def count_tokens_sync(
         self,
         messages: str | list[dict[str, Any]],
         *,
         system: str | None = None,
-        tools: list[dict[str, Any]] | ToolGroup | Callable[..., Any] | None = None,
+        tools: Tools | None = None,
     ) -> int:
         """Synchronous version of ``count_tokens()``."""
         return _run_sync(self.count_tokens(messages, system=system, tools=tools))
@@ -557,7 +589,7 @@ class LLM:
         messages: str | list[dict[str, Any]],
         *,
         system: str | None = None,
-        tools: list[dict[str, Any]] | ToolGroup | Callable[..., Any] | None = None,
+        tools: Tools | None = None,
         thinking: bool = False,
         thinking_effort: str | None = None,
         thinking_budget: int | None = None,
@@ -589,7 +621,7 @@ class LLM:
         messages: str | list[dict[str, Any]],
         *,
         system: str | None = None,
-        tools: list[dict[str, Any]] | ToolGroup | Callable[..., Any] | None = None,
+        tools: Tools | None = None,
         thinking: bool = False,
         thinking_effort: str | None = None,
         thinking_budget: int | None = None,
@@ -623,7 +655,7 @@ async def _streamed(execution: Execution, sink: LLMEventSink) -> Response:
     """Run ``execution`` (a ``stream_events`` one) to its end, handing each event to ``sink``."""
     call = new_call_id()
     stream = RichStreamResponse(
-        cast("AsyncIterator[StreamEvent]", execution.items()),
+        cast("AsyncIterator[StreamEvent]", execution.stream()),
         execution.finalize,
         lifecycle=execution,
     )

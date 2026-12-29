@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from types import ModuleType
 
 import pytest
@@ -9,6 +10,10 @@ import pytest
 import ai_arch_toolkit
 import ai_arch_toolkit.core as core
 import ai_arch_toolkit.core._tools as core_tools
+import ai_arch_toolkit.toolkit as toolkit
+import ai_arch_toolkit.toolkit.agents
+import ai_arch_toolkit.toolkit.flow
+import ai_arch_toolkit.toolkit.memory
 
 
 def test_core_exports_tool_helpers() -> None:
@@ -118,3 +123,51 @@ def test_custom_gate_built_from_public_imports_blocks_a_call() -> None:
     allowed = group.execute(ToolCall(id="t2", name="read_notes", input={}))
     assert allowed.ok is True
     assert allowed.value == "no notes"
+
+
+def test_the_recommended_entry_points_are_at_the_top() -> None:
+    for name in ("Agent", "ReasoningSpec", "generate_review_flow", "SharedBudget"):
+        assert name in ai_arch_toolkit.__all__
+        assert getattr(ai_arch_toolkit, name) is not None
+
+
+@pytest.mark.parametrize(
+    "module",
+    [ai_arch_toolkit, core, toolkit, toolkit.agents, toolkit.flow, toolkit.memory],
+    ids=lambda m: m.__name__,
+)
+def test_every_exported_name_exists_and_comes_once(module: ModuleType) -> None:
+    assert len(module.__all__) == len(set(module.__all__))
+    assert [name for name in module.__all__ if not hasattr(module, name)] == []
+
+
+# What the toolkit itself awaits, or a caller only meets inside a loop: hooks, adapters, backends,
+# indexes, and the ends of an async iteration.
+_NO_SYNC_NEEDED = ("abefore", "aafter", "aclose")
+_CALLED_BY_THE_TOOLKIT = ("BaseProvider", "NetworkXBackend", "BruteForceIndex")
+
+
+def test_every_coroutine_a_person_calls_has_a_sync_form() -> None:
+    missing: list[str] = []
+    for module in (ai_arch_toolkit, core, toolkit, toolkit.agents, toolkit.flow, toolkit.memory):
+        for name in module.__all__:
+            found = getattr(module, name)
+            if inspect.iscoroutinefunction(found):
+                sync_forms = (f"{name}_sync", name.removeprefix("async_"))
+                if not any(form != name and hasattr(module, form) for form in sync_forms):
+                    missing.append(name)
+            elif inspect.isclass(found) and name not in _CALLED_BY_THE_TOOLKIT:
+                if getattr(found, "_is_protocol", False):
+                    continue
+                missing += [
+                    f"{name}.{method}"
+                    for method, function in inspect.getmembers(found, inspect.iscoroutinefunction)
+                    if not method.startswith(("_", *_NO_SYNC_NEEDED))
+                    and not hasattr(found, f"{method}_sync")
+                    and not (
+                        method.startswith("async_")
+                        and hasattr(found, method.removeprefix("async_"))
+                    )
+                ]
+
+    assert sorted(set(missing)) == []

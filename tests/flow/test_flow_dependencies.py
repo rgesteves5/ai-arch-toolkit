@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 
 import pytest
 
-from ai_arch_toolkit.core import Result, State, StateSnapshot, Step, StepTrace
+from ai_arch_toolkit.core import Policy, Result, State, StateSnapshot, Step, StepTrace
 from ai_arch_toolkit.toolkit.flow import Flow, FlowEvent, FlowStep
 
 
@@ -200,3 +201,71 @@ def test_blocked_by_survives_serialization() -> None:
 
     assert StepTrace.from_dict(trace.to_dict()) == trace
     assert StepTrace.from_dict(StepTrace(name="plain").to_dict()).blocked_by == {}
+
+
+# -------------------------------- how a DAG run ended does not depend on who finished last (RC03)
+
+
+@pytest.mark.parametrize(("fetch_delay", "other_delay"), [(0.0, 0.02), (0.02, 0.0)])
+async def test_a_nested_dags_failure_does_not_depend_on_which_sibling_ends_last(
+    fetch_delay: float, other_delay: float
+) -> None:
+    inner = Flow(
+        FlowStep(step=step("fetch", fail=True, delay=fetch_delay)),
+        FlowStep(step=step("other", delay=other_delay)),
+        FlowStep(step=step("use"), after=("fetch",)),
+        name="inner",
+    )
+
+    result = await Flow(inner, name="outer").run(State())
+
+    assert result.results["inner"].error == "fetch broke"
+    assert result.results["inner"].value == "other"
+
+
+@pytest.mark.parametrize(("left_delay", "right_delay"), [(0.0, 0.02), (0.02, 0.0)])
+async def test_a_dags_value_is_that_of_its_last_declared_end(
+    left_delay: float, right_delay: float
+) -> None:
+    flow = Flow(
+        FlowStep(step=step("left", delay=left_delay), after=("start",)),
+        FlowStep(step=step("right", delay=right_delay), after=("start",)),
+        FlowStep(step=step("start")),
+        name="f",
+    )
+
+    result = await flow.run(State())
+
+    assert result.final_result is not None
+    assert result.final_result.value == "right"
+
+
+async def test_a_failure_another_step_took_care_of_is_not_the_dags() -> None:
+    inner = Flow(
+        FlowStep(step=step("fetch", fail=True)),
+        FlowStep(step=step("cached"), after_optional=("fetch",)),
+        name="inner",
+    )
+
+    result = await Flow(inner, name="outer").run(State())
+
+    assert result.results["inner"].error is None
+    assert result.results["inner"].value == "cached"
+
+
+@pytest.mark.parametrize("on_the_flow", [False, True])
+async def test_a_step_that_may_fail_does_not_fail_a_nested_dag(on_the_flow: bool) -> None:
+    lenient = Policy(on_exhausted="continue")
+    log = step("log", fail=True)
+    inner = Flow(
+        FlowStep(step=log if on_the_flow else dataclasses.replace(log, policy=lenient)),
+        FlowStep(step=step("work")),
+        FlowStep(step=step("final"), after=("work",)),
+        name="inner",
+        policy=lenient if on_the_flow else None,
+    )
+
+    result = await Flow(inner, step("after"), name="outer").run(State())
+
+    assert result.results["inner"].error is None
+    assert result.results["after"].value == "after"

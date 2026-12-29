@@ -5,10 +5,15 @@ build-backend = "hatchling.build"
 [project]
 name = "ai-arch-toolkit"
 version = "0.1.0.dev0"
-description = "Lightweight unified LLM client for OpenAI, Anthropic, xAI, and Gemini"
+description = "Lightweight, dependency-free LLM toolkit: one client for Anthropic, OpenAI, Gemini, xAI and Meta, with real costs, budgets, governed tools, flows and agents"
+readme = "README.md"
 requires-python = ">=3.13.4"
 license = "MIT"
 dependencies = []
+
+[project.urls]
+Repository = "https://github.com/rgesteves5/ai-arch-toolkit"
+Changelog = "https://github.com/rgesteves5/ai-arch-toolkit/blob/main/CHANGELOG.md"
 
 [project.scripts]
 ai-arch = "ai_arch_toolkit._cli:main"
@@ -82,7 +87,7 @@ reportMissingImports = "warning"
 target-version = "py313"
 line-length = 99
 src = ["src", "tests"]
-# nanope holds work-in-progress sub-projects (e.g., a Reflex app with its own
+# nanope holds nano projects that show the framework in use (e.g., a Reflex app with its own
 # idioms) that aren't part of the public toolkit API. Skip them in the strict
 # repo-wide checks; lint them on demand if needed.
 extend-exclude = ["src/ai_arch_toolkit/nanope"]
@@ -94,6 +99,8 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+# A test that hangs fails instead of holding the run; one that needs longer says so with a marker.
+timeout = 120
 markers = [
     "integration: cross-component system tests (offline unless also marked live_api)",
     "live_api: calls external provider APIs and may incur cost",

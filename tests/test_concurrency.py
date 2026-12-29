@@ -158,3 +158,43 @@ async def test_nested_flows_with_max_parallelism_do_not_deadlock():
 async def test_flow_max_parallelism_rejects_non_positive():
     with pytest.raises(ValueError):
         Flow(Step(name="a", fn=lambda s: Result(value=1)), max_parallelism=0)
+
+
+async def test_one_limit_holds_across_event_loops():
+    """A ``*_sync`` call inside a running loop runs in a loop of its own, under the same limit."""
+    llm, prov = _llm()
+    with inference_limit(2):
+        await asyncio.gather(
+            *[asyncio.to_thread(llm.complete_sync, "hi") for _ in range(5)],
+            *[llm.complete("hi") for _ in range(5)],
+        )
+    assert prov.calls == 10
+    assert prov.peak <= 2
+
+
+def test_one_limit_serves_one_run_after_another():
+    llm, prov = _llm()
+
+    async def three() -> None:
+        await asyncio.gather(*[llm.complete("hi") for _ in range(3)])
+
+    with inference_limit(1):
+        asyncio.run(three())
+        asyncio.run(three())
+    assert (prov.calls, prov.peak) == (6, 1)
+
+
+async def test_a_cancelled_wait_gives_its_slot_to_the_next():
+    gate = asyncio.Event()
+    llm, prov = fake_llm(Reply(response=_OK, hold=gate), Reply(response=_OK))
+    with inference_limit(1):
+        first = asyncio.create_task(llm.complete("a"))
+        await prov.entered.wait()
+        second = asyncio.create_task(llm.complete("b"))
+        third = asyncio.create_task(llm.complete("c"))
+        await asyncio.sleep(0)
+        gate.set()
+        await first  # the slot is on its way to the second as it is cancelled
+        second.cancel()
+        assert (await asyncio.wait_for(third, 2)).text == "ok"
+        assert (await asyncio.wait_for(llm.complete("d"), 2)).text == "ok"

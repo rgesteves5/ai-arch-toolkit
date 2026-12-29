@@ -1,6 +1,6 @@
 """Filesystem write tools bound to a ``FilesystemPolicy``, and ``filesystem_tools`` (C07, D64).
 
-``filesystem_tools(policy)`` gives the three reads bound to the policy's read roots and four
+``filesystem_tools(policy)`` gives the four reads bound to the policy's read roots and four
 writes bound to its write roots: ``write_file``, ``append_file``, ``make_directory`` and
 ``move_path``. None of them deletes (C07.7). Each checks its paths with the policy right before it
 acts, reaches them from the root down, one folder at a time and never through a link, and acts
@@ -42,6 +42,7 @@ from ai_arch_toolkit.toolkit.tools._filesystem_policy import (
     open_beneath,
     opened_folder,
 )
+from ai_arch_toolkit.toolkit.tools._json import bound_csv_read
 
 _WRITE_REASON = "Writing a file creates or replaces data on this machine."
 _APPEND_REASON = "Appending to a file changes data on this machine."
@@ -86,12 +87,12 @@ def _one_write() -> Iterator[None]:
 def filesystem_tools(policy: FilesystemPolicy) -> tuple[Callable[..., str | ToolResult], ...]:
     """The filesystem tools bound to ``policy``: the file tools to give an agent.
 
-    With ``read_roots``, ``read_file``, ``list_directory`` and ``search_files``, with the names,
-    schemas and governance of the module-level ones; with ``write_roots``, ``write_file``,
-    ``append_file``, ``make_directory`` and ``move_path``. Each one checks its paths with
-    ``policy`` right before it acts, whatever gates the run has, so a path an approver changed,
-    or a folder swapped for a link while a person decided, fails the call (D64). All of them
-    need approval, call by call (D4). The writes take turns: one at a time in the process.
+    With ``read_roots``, ``read_file``, ``list_directory``, ``search_files`` and ``csv_read``,
+    with the names, schemas and governance of the module-level ones; with ``write_roots``,
+    ``write_file``, ``append_file``, ``make_directory`` and ``move_path``. Each one checks its
+    paths with ``policy`` right before it acts, whatever gates the run has, so a path an approver
+    changed, or a folder swapped for a link while a person decided, fails the call (D64). All of
+    them need approval, call by call (D4). The writes take turns: one at a time in the process.
 
     Raises:
         ValueError: The policy has neither ``read_roots`` nor ``write_roots``.
@@ -101,7 +102,7 @@ def filesystem_tools(policy: FilesystemPolicy) -> tuple[Callable[..., str | Tool
     if not policy.read_roots and not policy.write_roots:
         msg = "the FilesystemPolicy has no read_roots and no write_roots: it gives no tools"
         raise ValueError(msg)
-    reads = bound_reads(policy) if policy.read_roots else ()
+    reads = (*bound_reads(policy), bound_csv_read(policy)) if policy.read_roots else ()
     if policy.write_roots and sys.platform == "win32":
         msg = (
             "the filesystem write tools are POSIX only (they need dir_fd and O_NOFOLLOW); on "

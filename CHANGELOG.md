@@ -43,7 +43,8 @@ flows, manifests) needs these changes; each one is detailed below.
     `ToolResult(ok=False)` with `error.type` in `not_found`, `validation_error`, `upstream`,
     `rate_limited`. Code that calls a tool function directly catches `ToolFailure`; code that
     looked for "failed:" in a returned string reads `result.ok` and `result.error.type`.
-  - `csv_read` is in `toolkit.tools.dangerous` and needs approval.
+  - `csv_read` is in `toolkit.tools.dangerous` and needs approval. `filesystem_tools(policy)` now
+    brings it: a group that also adds it by itself raises `ValueError` for the repeated name.
   - The eight wiki tools are four (T05, D41: one tool per job and per source, no aliases); the
     table below gives each old call's replacement. Their answers are text from the page the wiki
     renders, and a long one is a window: called directly, the tool returns a `ToolResult` whose
@@ -76,6 +77,9 @@ flows, manifests) needs these changes; each one is detailed below.
     inside the tool.
   - `ip_lookup` queries ipwho.is over HTTPS; the MediaWiki tools accept only HTTPS Wikimedia
     hosts.
+  - A tool's arguments arrive in the types its annotations name: a function that parsed a `date` or
+    a dataclass itself, from the text or the dictionary it used to get, receives the object.
+  - `unit_convert` reads `nm` as nanometers: nautical miles are `nmi`, `NM` or `nautical_mile`.
   - A `ToolGroup` refuses another tool under a name it holds (`ValueError`), where it used to
     replace the first with a warning.
 - **Flows and agents.**
@@ -140,6 +144,8 @@ English Wikipedia is the default, where the MediaWiki tools defaulted to the Eng
 tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,000).
 
 ### Added
+- **`Agent`, `AgentResult`, `ReasoningSpec`, `SharedBudget` and `generate_review_flow`** are also at
+  the top of the package, beside the names they go with.
 - `Agent.as_step(name=..., task=...)` and `Flow.as_step(name=...)`: `name` lets one flow hold two
   agents of the same strategy, and `task` builds an agent's task from the outer state
   (`lambda snap: f"Review this: {snap['answer']}"`).
@@ -1187,6 +1193,181 @@ tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,0
   - `select` or `serialize_as` on an inline template (they were ignored).
 
 ### Fixed
+- **The nano projects run again** (`nanope/`, not public API). They named eight tools that were
+  replaced (the table in the Upgrade notes), so the research center did not import and the
+  configurable agent could not build its tools; the 59 tests that skipped for it run.
+  - Configurable agent: its profiles and `--tools` take the current names (`wiki_search`,
+    `wiki_read`, `wiki_outline`, `wiktionary_entry`, `osm_reverse_geocode`), so a config that names
+    the old ones needs changing. `csv_read` is one of its dangerous tools: it was offered and always
+    denied, even with `--allow-dangerous-tools`.
+  - Research center: an agent whose run fails is named in `PipelineResult.errors` and in its event,
+    where the report said that the budget had run out, and a later failure of the writer keeps the
+    report it wrote before. The pipeline stops when the manager decides `DONE`, as its README said;
+    the decision is read from its own section. The writer's default model is
+    `gemini-3-flash-preview`, the id the API lists.
+  - `scripts/check_package.py` imports them too, except the two that need a framework of their own.
+- **Prices read while they change.** `PricingRegistry` is safe between threads: a call priced while
+  another thread registered, loaded or reset prices could raise `KeyError`, find no price for a
+  model that has one, or keep the old price. Each change now puts a whole new table in place.
+- **`ai-arch agent validate` and `inspect`** check an agent whose strategy your application
+  registers: `--import MODULE` imports the module first. They always answered `unknown strategy`.
+- **Sync forms.** `execute_step_sync()`, `execute_flow_sync()` and `LLM.close_sync()` were missing.
+- **Image models without the SDK.** The OpenAI image module names the extra to install, as the
+  other adapters do, instead of a bare `ModuleNotFoundError`.
+- **Examples and scripts.** `scripts/run_examples.py` works again: its tracer imported clients that
+  no longer exist and failed on every example. `scripts/debug_gemini_math.py` reads the flow's
+  events instead of private functions that are gone, and the examples pass the type checker.
+- **CI.** The built wheel is installed alone and checked on every run
+  (`scripts/check_package.py`), the workflow only reads the repository, its actions are pinned to a
+  commit, a hanging test fails after two minutes, and Dependabot knows the `bun` lockfile it failed
+  on.
+- **Memories.** `MemoryMiddleware` works once per question, not once per call: in a tool loop the
+  system prompt stays the same from turn to turn, and only the answer is recorded, where each turn
+  left a memory with an empty answer. `recall` and `explore_memory` cut every memory at 100
+  characters without saying so; a list now shows 500 and says how many are left, and
+  `explore_memory` shows its memory whole. `consolidate()` removed memories that differ (two lists,
+  a rule and a fact with one text); it now compares the type and the whole content, and the one
+  that stays takes the edges of the others. A number of memories or a depth out of range is refused
+  with the range, as in every other tool, instead of cut to it. The four memory tools declare the capability `memory`,
+  and the two that write a medium risk. `MemoryPreset.view(name, kind)` gives a view with its type.
+- **A search for one type of memory finds it.** With embeddings, `search(type=...)` looked only at
+  the nearest nodes of any type, so 20 facts hid the one rule. A memory embedded by another model is
+  left out with a warning, where it made every search raise. Times without a zone are read as UTC,
+  where `between` raised `TypeError`, and a memory dated in the future scores as one of now, where
+  `composite_score` grew without limit.
+- **Saving a graph** writes through a link instead of replacing it, keeps the file's permissions,
+  writes dates as ISO text, and names the value JSON cannot hold.
+- **Graphs.** `list(type=...)` and `count(type=...)` come from the backend: nodes written through
+  another graph over it, or already in a subgraph, were missing, and `limit` kept different nodes
+  from run to run. `copy()` is a deep copy, as it said. With parallel edges, `pagerank()` adds up to
+  1 and `find_all_paths()` gives each path once. `GraphStore`, the views, `MemoryPreset` and
+  `Graph.to_dict()` have the `_sync` wrappers they lacked.
+- **Resources.** `package://` no longer imports the package whose file it reads, and
+  `ResourcePolicy(allowed_packages=...)` says which may be read. A `#` inside a block of code no
+  longer ends a Markdown section, `load_resources(extensions={"md"})` works without the dot, dates
+  from TOML and YAML serialize as text, and `KnowledgeRegistry.from_directory()` takes a link to a
+  file outside the directory, under the link's name.
+- **Prompts.** `PromptTemplate.fingerprint` is the same on every machine: it held the absolute paths
+  of the manifest and its files, so those of manifests change once. A manifest finds the variables
+  of an excerpt (`select`), as optional ones, a selector with a variable is recorded without its value, and a section
+  that only groups others adds no blank lines. A Jinja template that would render or compute
+  something huge raises `PromptTemplateError`.
+- **A tool gets the types it declares.** A `date`, an `Enum`, a dataclass, a list of Pydantic models
+  or a `Path` arrived as the JSON the model sent; a value that does not convert is a
+  `validation_error` that names its place. Enums are described by the type of their values, a
+  `Literal` with `None` is optional, and a docstring's `Example:` no longer ends up in a parameter's
+  description.
+- **A list or an object of the wrong JSON type is refused** before the gates (a number for a list
+  reached the function), and one sent as JSON text is read.
+- **A `ToolGroup` in a plain list** runs its tools, through its own gates and `max_calls`; the count
+  holds across threads and event loops, and a cut error message says its real sizes.
+- **Redaction finds more secrets**: GitHub, GitLab, AWS, Slack, Stripe, Hugging Face and npm tokens,
+  JWTs, any `Authorization:` scheme, `user:password@` in a URL, `export KEY=…`, quoted values with
+  spaces, and the keys `passwd`, `pwd`, `credential`, `cookie` and camelCase ones. Counts of tokens
+  stay readable.
+- **Moderation** screens every text form of the user's message, once per question in a tool loop,
+  and what the tools return with `tool_results=True`; `LLMModerator` reads `"flagged": "false"`,
+  a single category and a fenced answer. `OpenAIModerator` raises the toolkit's provider errors.
+- **`python_repl`** has `math`, as its description said; an error of `re` or of an encoding is the
+  program's output; and one short line can no longer ask for a list, a text or a number of any size.
+- **Files.** `csv_read` is in `filesystem_tools(policy)` and known to `PathScopeGate`, and leaves the
+  byte-order mark out of the first column's name; a path with the home of no user is a
+  `validation_error`; sizes are rounded once (1.8 GB, not 1.0 GB).
+- **Small tools that answered wrong.** `math_eval` gives `1e+23` for `1e23` and says when a value is
+  complex or undefined; `unit_convert` refuses a temperature below absolute zero and reads `Mg` as a
+  megagram; `base64_decode` refuses what is not base64 and reads the URL alphabet; `json_extract`
+  writes `null` and `true`; `timezone_convert` says when a time does not exist or happened twice;
+  `distance_between` takes opposite points of the globe.
+- **Network tools.** `scrape_text` keeps words apart (`Price | 10`, not `Price10`); `http_get` takes
+  addresses with accents; a `Retry-After` closes a host for an hour at most; a call that would wait
+  more than 90 seconds for its turn fails at once; the YouTube tools' requests time out;
+  `arxiv_search("ANDROID malware")` is a phrase, not an operator; a search for a frequent term in a
+  large page takes under a second.
+- **Images on Muse Image 2** keep the aspect ratio asked for at 512 pixels.
+- **An error that asks for an extra** gives a command that works: the package is not on PyPI.
+- **An answer that does not fit its `output_schema` says so.** `Response.parse_error` holds the
+  reason: a JSON answer missing a field came back as a success, with only a line in the log.
+- **A tool's result reaches Gemini as the tool wrote it.** The text `3.10` arrived as the number
+  `3.1`, `null` as nothing, and `NaN` made a request that is not JSON.
+- **Images and documents mean the same to every provider.** A document given by a web address or a
+  `data:` URL was sent as broken base64; an image in a tool result went to OpenAI as Python's `repr`
+  of its bytes; an image declared with the wrong type was refused by the provider. A part of a kind
+  the toolkit does not know is a `RequestError`, not its `repr`.
+- **A tool may return any value.** A date, a set or a Pydantic model raised `TypeError` out of
+  `ToolGroup.execute` after the tool had run.
+- **A failure reported in the body of a 200 is an error.** Some OpenAI-compatible servers answer
+  "no credits left" that way, which read as an empty, successful answer. An answer with no choices,
+  or no candidates and no reason, is a `ResponseError`; a 429 there may have been billed, unlike
+  one in place of the answer (`RateLimitError.delivery`); a prompt Gemini blocked says why in
+  `stop_reason`.
+- **A fallback that refuses the request does not end the chain**: the next one is tried, and the
+  first failure is the one raised. A fallback named by its model keeps the `timeout`.
+- **Middleware.** A hook that builds a new `Request` by hand no longer turns an image generation
+  into a chat; a request only a hook makes valid is no longer refused before it; `Request.state` and
+  the `on_error` hook are new, and the tracing span of a failed call now ends.
+- **`*_sync` calls inside a running event loop** use a client of their own loop, `close()` leaves an
+  `LLM` that can be used again, and `inference_limit` and `RateLimitMiddleware` hold across event
+  loops and threads. `RateLimitMiddleware` with less than one call a minute no longer waits forever.
+- **A conversation moves between models.** One started on another model and continued on Gemini 3
+  was refused for want of a thought signature; an edited Gemini or Claude turn is sent as edited;
+  half an emoji in a tool's result failed every later request.
+- **Options.** `thinking_effort` alone reaches an OpenAI-compatible server; `stop` and
+  `stop_sequences` name the same thing everywhere; a `tool_choice` with no tools is left out;
+  a default of `None` (`LLM(..., stop=None)`) is none; `max_tokens=0`, `response_format` with an `output_schema`, and a forced tool with a Claude thinking
+  budget are refused; `thinking_budget=-1` lets Gemini 2.5 decide. A `Retry-After` given as a date
+  is read, and any error an adapter hits while building a request is a `RequestError`.
+- **`tools=` accepts what it always took**: its annotation refused a `ServerTool` and a tuple.
+- **A strict budget and a shared ceiling hold what the input can really take.** They held a token
+  per four characters: 1,440 characters of JSON numbers held 360 tokens and took 867, and Chinese
+  took 2.8 times its hold. A PDF held 4,000 tokens whatever its length; it now holds 6,000 a page,
+  and an image by its size. The input is held at the price of writing it to a cache, where the
+  model may bill it so. A call near the ceiling may now be refused that was sent before.
+- **Prices: nothing is free by mistake.** Tokens Anthropic keeps cached for an hour cost twice the
+  input (`Usage.cache_write_1h_tokens`), not 1.25 times; cached tokens of a model with no cache rate
+  cost its input price, not $0; and a pricing file with a misspelt rate is refused.
+- **`RunConfig(controller=BudgetController(...), pricer=...)` holds at the pricer's prices**, as
+  `budget_scope` did.
+- **`batch_results()` returns the requests that failed**, which OpenAI writes to a file of their own:
+  a batch whose requests had all failed gave an empty list. An answer that cannot be read is its own
+  error, not the whole batch's.
+- **A failure that may have been billed is not counted as free**: one in a later part of a long
+  Gemini 4 answer, and a paid tool stopped by its `timeout_s` before its service answered. A custom
+  pricer that fails on a tool leaves it at the table's price instead of $0.
+- **A stream that is let go unread releases its hold** at once, not when the scope closes, and a long
+  stream no longer parses all its text again at every chunk (`partial_parsed` reads it when asked).
+- **Gemini: `max_output_tokens=` wins over the `LLM`'s `max_tokens`.**
+- **Agents: a strategy whose inner ReAct loop fails says so.** `reflexion`, `self_discovery` and
+  `generate_review` fail with the loop's error; `plan_execute`, `llm_compiler` and `lats` go on with
+  what worked, tell the next phase what did not, and fail when nothing worked. They used to answer
+  with an empty or made-up text and `errors=()`.
+- **Agents: plans are read as models write them.** `1)`, `**1.**`, `Step 1:` and indented lists,
+  `$1.` with no `[deps: …]`, `#E1:`, and nested brackets in a ReWOO argument; a plan with no list is
+  run as one step, and tasks that wait for each other are reported. All of these used to run nothing.
+- **Agents: `plan_execute` and `llm_compiler` tell the planner why it must plan again**, and the
+  joiner's `REPLAN` is its first word ("No need to replan" is an answer).
+- **Agents: smaller ones.** ReAct does not run a tool asked for on the last turn after being told
+  not to, and leaves the whole conversation, its answer included, under `messages`. An `async`
+  evaluator is refused when the flow is built, as is `max_retries=0`. `rewoo` sends the agent's
+  `system`, replaces `#E10` whole and keeps the plan's order. `reflexion` and `lats` pay for no
+  reflection after the last attempt. `lats` leaves the state's tree alone until its step succeeds.
+  `0.7/1.0` scores 0.7. A task with an image is refused by the strategies that read text, instead
+  of sent as Python code. `Agent.as_step` no longer loses the `"task"` when the state has
+  `"messages"`.
+- **Specs and manifests: `null` is "not set" in every field**, and `ReasoningSpec` can be copied and
+  pickled. A phase's `system_file` with `://` in it no longer escapes `allowed_roots`.
+- **Flows: what a nested DAG returns no longer depends on which parallel step ended last**
+  (`FlowResult.error`), a nested flow's `scope` applies once, and a model call made by a `Scope` or
+  a `when` is metered.
+- **Steps: errors say what is wrong.** A step that returns no `Result`, or is not `async`, says so;
+  an exception with no message gives its type; a provider's timeout is retried like any other error
+  instead of passing for the step's own. `max_cost` also covers an escalated result. A `Policy`
+  refuses a choice it does not have.
+- **`State.merge(strategy="collect")`** keeps the value the key held and never changes a snapshot.
+- **Only `"approved"` runs a tool that needs approval.** An `ApprovalDecision` with any status but
+  `"denied"` let it run: `"rejected"` or `"pending"`, read from a form, ran the tool while the audit
+  of the same call said `approved: false`. Any other status is now a denial, `ApprovalDecision.denied`
+  included, and so is a handler's answer that is not an `ApprovalDecision` (a plain `True` raised
+  `AttributeError` from `ToolGroup.execute()`). Both are logged as a warning.
 - **Two agents in one flow both run.** In `Flow(a.as_step(), b.as_step())` the second agent found
   the first one's loop flags in the shared state and ended without calling its model, and the step
   reported success with the first one's answer. So did an agent that ran twice in a loop, and `lats`
@@ -1754,6 +1935,9 @@ tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,0
   docstring now warns that rollouts re-run their tools, so tool side effects repeat.
 
 ### Removed
+- **`RunState.lock`.** A group counts its calls with `RunState.take(max_calls)`, one step that holds
+  across threads and event loops.
+- `MeterOperation.abandoned` and `mark_abandoned()`: nothing read them.
 - The prices, rules and catalog entries of the models shut down by 2026-12-22: `gpt-5`,
   `gpt-5-mini`, `gpt-5-nano`, `gpt-5-pro` and `o3` (2026-12-11), `gpt-image-1.5`,
   `chatgpt-image-latest` and `gpt-image-1-mini` (2026-12-01), `claude-sonnet-4-5` (2026-11-30),

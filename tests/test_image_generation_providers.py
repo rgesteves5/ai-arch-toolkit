@@ -93,7 +93,7 @@ def _openai(model: str = "gpt-image-2.5-flare", **calls: Any) -> OpenAIProvider:
         # (https://dev.meta.ai/docs/muse-image, read 2026-12-22).
         ({}, _MUSE_IMAGE_2, None),
         ({"resolution": "512"}, _MUSE_IMAGE_2, "512x512"),
-        ({"aspect_ratio": "3:2", "resolution": "512"}, _MUSE_IMAGE_2, "624x432"),  # not under
+        ({"aspect_ratio": "3:2", "resolution": "512"}, _MUSE_IMAGE_2, "640x416"),  # not under
         ({"aspect_ratio": "4:1"}, _MUSE_IMAGE_2, "2048x512"),
         ({"aspect_ratio": "16:9", "resolution": "2K"}, _MUSE_IMAGE_2, "2736x1536"),
     ],
@@ -157,7 +157,7 @@ class TestOpenAI:
         assert call.params["image"] == ("image-0", PNG, "image/png")
 
     def test_a_web_url_is_not_uploaded(self) -> None:
-        with pytest.raises(RequestError, match="pass its bytes, not a URL"):
+        with pytest.raises(RequestError, match="pass its bytes, not a web URL"):
             prepare_image(_openai(), "edit", image("https://example.com/a.png"))
 
     @pytest.mark.parametrize(
@@ -595,3 +595,23 @@ def test_every_image_model_has_a_price() -> None:
         "muse-image-1.0",
     ):
         assert pricing.get(model) is not None, model
+
+
+@pytest.mark.parametrize("model", [_GPT_IMAGE_2_5, _MUSE_IMAGE_2])
+@pytest.mark.parametrize("resolution", ["512", "1K", "2K", "4K"])
+def test_every_size_keeps_the_ratio_asked_for(model, resolution) -> None:
+    limits = model.sizes
+    if resolution not in limits.resolutions:
+        pytest.skip("not a class this model draws")
+    for wide in range(1, 22):
+        for high in range(1, 22):
+            ratio = wide / high
+            if not 1 / limits.max_ratio <= ratio <= limits.max_ratio:
+                continue
+            options = ImageRequest(aspect_ratio=f"{wide}:{high}", resolution=resolution)
+            size = image_size(options, model)
+            assert size is not None
+            width, height = map(int, size.split("x"))
+            assert limits.min_pixels <= width * height <= limits.max_pixels
+            assert max(width, height) <= limits.max_ratio * min(width, height)
+            assert abs(width / height / ratio - 1) < 0.05, (wide, high, size)

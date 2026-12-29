@@ -49,13 +49,14 @@ def timezone_convert(time_str: str, from_tz: str, to_tz: str) -> str:
     """Convert a time from one timezone to another.
 
     Args:
-        time_str: Time in "HH:MM" or "YYYY-MM-DD HH:MM" format.
+        time_str: Time in "HH:MM" or "YYYY-MM-DD HH:MM" format. One the clocks showed twice, the
+            day they went back, gives both answers.
         from_tz: Source IANA timezone, e.g. "America/New_York".
         to_tz: Target IANA timezone, e.g. "Asia/Tokyo".
 
     Raises:
-        ToolFailure: validation_error when a timezone or the time is invalid, or the result
-            falls outside the calendar (years 1-9999).
+        ToolFailure: validation_error when a timezone or the time is invalid, the clocks went
+            forward over that time, or the result falls outside the calendar (years 1-9999).
     """
     from_zone = _zone("from_tz", from_tz)
     to_zone = _zone("to_tz", to_tz)
@@ -71,13 +72,41 @@ def timezone_convert(time_str: str, from_tz: str, to_tz: str) -> str:
         msg = f"invalid time {time_str!r}; use 'HH:MM' or 'YYYY-MM-DD HH:MM'."
         raise ToolFailure("validation_error", msg) from e
 
-    localized = dt.replace(tzinfo=from_zone)
     try:
-        converted = localized.astimezone(to_zone)
+        moments = _moments(dt, from_zone, from_tz)
+        answers = [
+            f"{_strftime(moment, _STAMP)} → {_strftime(moment.astimezone(to_zone), _STAMP)}"
+            for moment in moments
+        ]
     except OverflowError as e:
         raise _out_of_range(e) from e
-    stamp = "%Y-%m-%d %H:%M %Z"
-    return f"{_strftime(localized, stamp)} → {_strftime(converted, stamp)}"
+    if len(answers) == 1:
+        return answers[0]
+    first, second = answers
+    return f"{first}\n{second}\n(the clocks went back that day: that time happened twice)"
+
+
+_STAMP = "%Y-%m-%d %H:%M %Z"
+
+
+def _moments(dt: datetime, zone: ZoneInfo, name: str) -> list[datetime]:
+    """The moments a clock in ``zone`` showed ``dt``: one, or two on the day it went back.
+
+    Raises:
+        ToolFailure: validation_error for a time the clock jumped over.
+    """
+    earlier, later = dt.replace(tzinfo=zone, fold=0), dt.replace(tzinfo=zone, fold=1)
+    if earlier.utcoffset() == later.utcoffset():
+        return [earlier]
+    # In a jump forward the two folds stand on its two sides, and neither reads back as ``dt``.
+    if earlier.astimezone(UTC).astimezone(zone).replace(tzinfo=None) != dt:
+        after = earlier.astimezone(UTC).astimezone(zone)
+        raise ToolFailure(
+            "validation_error",
+            f"{_strftime(dt, '%Y-%m-%d %H:%M')} did not exist in {name}: the clocks went forward "
+            f"over it; the time meant may be {_strftime(after, _STAMP)}",
+        )
+    return [earlier, later]
 
 
 @tool(capability="compute")

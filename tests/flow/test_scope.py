@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import pytest
 
+from ai_arch_toolkit.core import Response, Result, State, Step, user
 from ai_arch_toolkit.core._state import StateSnapshot
+from ai_arch_toolkit.toolkit.agents import Agent
+from ai_arch_toolkit.toolkit.budget import BudgetPolicy
+from ai_arch_toolkit.toolkit.flow import Flow, FlowStep
 from ai_arch_toolkit.toolkit.flow._scope import Scope, apply_scope
+from tests.fake_provider import MODEL, USAGE, fake_llm
 
 
 class TestScope:
@@ -180,3 +185,63 @@ class TestEnrichSeesWhatTheStepSees:
 
         assert result["a"] == 1
         assert result["b"] is None
+
+
+async def test_a_nested_flows_scope_runs_once_per_step() -> None:
+    seen: list[int] = []
+
+    async def read(snap: StateSnapshot) -> Result:
+        seen.append(snap["count"])
+        return Result(value=snap["count"])
+
+    scope = Scope(transform={"count": lambda count: count + 1})
+    inner = Flow(Step(name="read", fn=read), name="inner", scope=scope)
+
+    await inner.run(State(operational={"count": 0}))
+    await Flow(inner, name="outer").run(State(operational={"count": 0}))
+    await Flow(Agent.from_flow(inner, init_state={"count": 0}).as_step(task=str)).run(State())
+
+    assert seen == [1, 1, 1]
+
+
+async def test_the_outer_flows_default_scope_does_not_reach_a_nested_flow_that_has_its_own() -> (
+    None
+):
+    async def read(snap: StateSnapshot) -> Result:
+        return Result(value=sorted(snap.keys()))
+
+    inner = Flow(Step(name="read", fn=read), name="inner", scope=Scope(exclude=frozenset({"a"})))
+    outer = Flow(inner, name="outer", scope=Scope(exclude=frozenset({"b"})))
+
+    result = await outer.run(State(operational={"a": 1, "b": 2, "c": 3}))
+
+    assert result.results["inner"].value == ["b", "c"]
+
+
+async def test_a_call_made_by_a_scope_or_a_condition_is_metered() -> None:
+    llm, provider = fake_llm(Response(text="short", usage=USAGE, model=MODEL))
+
+    def shorten(_text: str) -> str:
+        return llm.complete_sync([user("shorten")]).text
+
+    async def read(snap: StateSnapshot) -> Result:
+        return Result(value=snap["text"])
+
+    flow = Flow(
+        FlowStep(
+            step=Step(name="read", fn=read, scope=Scope(transform={"text": shorten})),
+            when=lambda _: bool(llm.complete_sync([user("run it?")]).text),
+        ),
+        name="f",
+        max_iterations=1,
+    )
+
+    result = await flow.run(State(operational={"text": "long"}))
+    assert result.meter is not None
+    assert (provider.calls, result.meter.llm_calls) == (2, 2)
+
+    denied = await flow.run(
+        State(operational={"text": "long"}), budget_policy=BudgetPolicy(max_llm_calls=1)
+    )
+    assert "budget_exceeded" in denied.results
+    assert provider.calls == 3

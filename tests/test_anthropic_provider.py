@@ -328,6 +328,31 @@ class TestParseSdkResponse:
         assert r.usage.cache_write_tokens == 20
         assert r.usage.cache_read_tokens == 10
 
+    def test_a_cache_kept_for_an_hour_is_priced_as_one(self):
+        # RD05: 100,000 tokens written for an hour cost twice the input, not 1.25 times.
+        msg = _real_message(
+            usage=sdk_types.Usage(
+                input_tokens=0,
+                output_tokens=0,
+                cache_creation_input_tokens=100_000,
+                cache_creation=sdk_types.CacheCreation(
+                    ephemeral_1h_input_tokens=100_000, ephemeral_5m_input_tokens=0
+                ),
+            )
+        )
+        r = assembled(AnthropicProvider("claude-sonnet-4-6", "test-key"), msg)
+        assert r.usage.cache_write_tokens == r.usage.cache_write_1h_tokens == 100_000
+        assert r.cost == pytest.approx(0.1 * 2 * 3.0)
+
+    @pytest.mark.parametrize("detail", [{}, {"ephemeral_1h_input_tokens": None}])
+    def test_a_gateway_may_leave_out_the_one_hour_writes(self, detail: dict[str, None]):
+        usage = sdk_types.Usage(input_tokens=10, output_tokens=5, cache_creation_input_tokens=9)
+        usage.cache_creation = sdk_types.CacheCreation.model_construct(**detail)
+        msg = _real_message(usage=usage)
+        r = assembled(AnthropicProvider("claude-sonnet-4-6", "test-key"), msg)
+        assert (r.usage.cache_write_tokens, r.usage.cache_write_1h_tokens) == (9, 0)
+        assert r.cost is not None
+
     def test_null_cache_tokens_become_zero_and_are_priced(self):
         msg = _real_message(
             usage=sdk_types.Usage(
@@ -397,7 +422,7 @@ class TestParseSdkResponse:
         schema = OutputSchema(name="Person", schema=Person.model_json_schema(), model_class=Person)
         msg = _sdk_message(text='{"name": "Alice"}')  # missing required 'age'
         r = _parse_sdk_response(msg, "claude-sonnet-4-6", output_schema=schema)
-        assert r.parsed == {"name": "Alice"}
+        assert r.parsed == {"name": "Alice"}  # Response.parse_error says what is missing
 
     def test_raw_is_preserved(self):
         msg = _sdk_message()
@@ -1058,12 +1083,12 @@ class TestContentToSdk:
         ]
 
     def test_image_b64(self):
-        parts = [ImagePart(source="abc123", media_type="image/jpeg")]
+        parts = [ImagePart(source="YWJj", media_type="image/jpeg")]
         result = _content_to_sdk(parts)
         assert result[0]["type"] == "image"
         assert result[0]["source"]["type"] == "base64"
         assert result[0]["source"]["media_type"] == "image/jpeg"
-        assert result[0]["source"]["data"] == "abc123"
+        assert result[0]["source"]["data"] == "YWJj"
 
     def test_image_bytes(self):
         parts = [ImagePart(source=b"\x89PNG", media_type="image/png")]
@@ -1071,7 +1096,7 @@ class TestContentToSdk:
         assert result[0]["source"]["type"] == "base64"
 
     def test_document(self):
-        parts = [DocumentPart(source="b64data", media_type="application/pdf", name="doc.pdf")]
+        parts = [DocumentPart(source="YWJj", media_type="application/pdf", name="doc.pdf")]
         result = _content_to_sdk(parts)
         assert result[0]["type"] == "document"
         assert result[0]["title"] == "doc.pdf"
@@ -1282,7 +1307,7 @@ class TestSamplingByModel:
 
     def test_a_document_in_an_assistant_turn_is_refused(self):
         # API version 2026-10-21 refuses one: it belongs in a user turn.
-        document = DocumentPart(source="b64data", media_type="application/pdf")
+        document = DocumentPart(source="YWJj", media_type="application/pdf")
         messages = [*HI, {"role": "assistant", "content": [document, "read"]}, *HI]
         with pytest.raises(RequestError, match="user message"):
             _params("claude-opus-5", messages)
@@ -1323,6 +1348,17 @@ class TestToolChoiceAndServerTools:
     def test_auto_and_none_stay_open_where_forcing_is_refused(self, model, choice):
         params = _params(model, tools=list(self.TOOLS), tool_choice=choice)
         assert params["tool_choice"] == {"type": choice}
+
+    def test_a_budget_and_a_forced_tool_exclude_each_other(self):
+        """RC29: https://platform.claude.com/docs/en/build-with-claude/thinking/reference/tool-use"""
+        tools = list(self.TOOLS)
+        message = _refused("claude-haiku-4-5", tools=tools, tool_choice="required", thinking=True)
+        assert "while it thinks" in message
+        params = _params("claude-haiku-4-5", tools=tools, tool_choice="auto", thinking=True)
+        assert params["tool_choice"] == {"type": "auto"}
+
+    def test_a_tool_choice_without_tools_is_not_sent(self):
+        assert "tool_choice" not in _params("claude-sonnet-5-6", tool_choice="auto")
 
     # Haiku 5.5 takes a forced tool, and answers it without thinking
     # (https://platform.claude.com/docs/en/models/haiku-5-5/migration-guide).

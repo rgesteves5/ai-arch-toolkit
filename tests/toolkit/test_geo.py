@@ -464,3 +464,9 @@ def test_ip_lookup_rejects_invalid_ip_before_request(mock_urlopen, ip):
     assert failure.error.type == "validation_error"
     assert "invalid IP address" in str(failure)
     mock_urlopen.assert_not_called()
+
+
+class TestOppositePoints:
+    @pytest.mark.parametrize("latitude", [-88.857, -45.3, 0, 12.7, 60.001])
+    def test_the_far_side_of_the_earth_is_half_way_round(self, latitude: float) -> None:
+        assert " = 20015.1" in distance_between(latitude, 0, -latitude, 180)

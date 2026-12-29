@@ -35,7 +35,7 @@ from ai_arch_toolkit.core._response import StreamEvent
 from ai_arch_toolkit.core._state import State, StateSnapshot
 from ai_arch_toolkit.core._step import Result
 from ai_arch_toolkit.core._step_engine import execute_step
-from ai_arch_toolkit.core._sync import _stream_sync
+from ai_arch_toolkit.core._sync import _run_sync, _stream_sync
 from ai_arch_toolkit.core._trace import (
     DependencyOutcome,
     PolicyDecision,
@@ -55,7 +55,13 @@ from ai_arch_toolkit.toolkit.flow._flow import (
 )
 from ai_arch_toolkit.toolkit.flow._scope import apply_scope
 
-__all__ = ["FlowExecution", "SyncFlowExecution", "execute_flow", "iter_flow"]
+__all__ = [
+    "FlowExecution",
+    "SyncFlowExecution",
+    "execute_flow",
+    "execute_flow_sync",
+    "iter_flow",
+]
 
 type _StepTask = asyncio.Task[tuple[Result, StepTrace]]
 
@@ -89,6 +95,17 @@ async def execute_flow(
     if run.result is None:  # pragma: no cover - the engine always sets it before finishing
         raise RuntimeError(f"flow {flow.name!r} finished without a result")
     return run.result
+
+
+def execute_flow_sync(
+    flow: Flow,
+    state: State,
+    *,
+    budget_policy: BudgetPolicy | None = None,
+    config: RunConfig | None = None,
+) -> FlowResult:
+    """Sync wrapper around :func:`execute_flow`."""
+    return _run_sync(execute_flow(flow, state, budget_policy=budget_policy, config=config))
 
 
 def iter_flow(
@@ -237,6 +254,8 @@ class _FlowRun:
         "config",
         "deadline",
         "denied_by",
+        "failed_step",
+        "final_step",
         "flow",
         "owned",
         "result",
@@ -274,6 +293,9 @@ class _FlowRun:
         self.span_id: str | None = None
         self.deadline: float | None = None
         self.denied_by: str | None = None  # the cap whose refusal stopped the run
+        # How a DAG run that reached its end went (``_Graph.last_step`` and ``unhandled``).
+        self.final_step: str | None = None
+        self.failed_step: str | None = None
         # What the consumer has not heard yet. A step's LLM calls in other threads append to it
         # too (``_llm_events``); a deque's append and popleft are atomic.
         self._events: deque[FlowEvent] = deque()
@@ -331,14 +353,15 @@ class _FlowRun:
             results=self.results,
             meter_scope=scope,
             denied_by=self.denied_by,
+            final_step=self.final_step,
+            failed_step=self.failed_step,
         )
         if parent_children is not None:
-            final = self.result.final_result
             parent_children.append(
                 StepTrace(
                     name=flow.name,
                     duration=trace.duration,
-                    error=final.error if final is not None else None,
+                    error=self.result.error,
                     metered=metered,
                     children=trace.steps,
                     started_at=started,
@@ -446,6 +469,7 @@ class _FlowRun:
             if wave.stopped:
                 return
             graph.settle(wave)
+        self.final_step, self.failed_step = graph.last_step(), graph.unhandled()
 
     async def _run_wave(self, wave: _Wave) -> AsyncGenerator[FlowEvent]:
         """Launch a wave's steps together; ``wave.stopped`` when the run must end after it.
@@ -689,16 +713,23 @@ class _FlowRun:
     # ---------------------------------------------------------------------------- bookkeeping
 
     def _prepare(self, fs: FlowStep, snapshot: StateSnapshot) -> StateSnapshot | None:
-        """The step's scoped snapshot, or ``None`` when its ``when`` says not to run it."""
-        scoped = self._scoped(fs, snapshot)
-        if fs.when is not None and not self._condition(fs, scoped):
-            return None
-        return scoped
+        """The step's scoped snapshot, or ``None`` when its ``when`` says not to run it.
+
+        Under the run's meter, as a step is: a ``Scope`` that calls a model to shorten a value
+        spends the run's budget.
+        """
+        with bind_meter(self.scope, self.span_id):
+            scoped = self._scoped(fs, snapshot)
+            if fs.when is not None and not self._condition(fs, scoped):
+                return None
+            return scoped
 
     def _scoped(self, fs: FlowStep, snapshot: StateSnapshot) -> StateSnapshot:
         scope = fs.scope or fs.step.scope or self.flow.scope
         try:
             return apply_scope(snapshot, scope)
+        except AdmissionDenied:
+            raise  # the budget's denial of a call the scope made: it ends the run as in a step
         except Exception as exc:
             raise _OrchestrationError("scope", exc) from exc
 
@@ -706,6 +737,8 @@ class _FlowRun:
         assert fs.when is not None
         try:
             return bool(fs.when(scoped))
+        except AdmissionDenied:
+            raise
         except Exception as exc:
             raise _OrchestrationError("condition", exc) from exc
 
@@ -884,11 +917,16 @@ class _Wave:
 class _Graph:
     """A DAG flow's schedule: what each step waits for, and how each one ended."""
 
-    __slots__ = ("completed", "dependents", "failed", "skipped", "steps", "waiting")
+    __slots__ = ("completed", "dependents", "failed", "may_fail", "skipped", "steps", "waiting")
 
     def __init__(self, flow: Flow) -> None:
         self.steps = {fs.step.name: fs for fs in flow.steps}
         self.waiting = {fs.step.name: len(fs.dependencies) for fs in flow.steps}
+        self.may_fail = {
+            name
+            for name, fs in self.steps.items()
+            if (policy := fs.step.policy or flow.policy) and policy.on_exhausted == "continue"
+        }
         self.dependents: dict[str, list[str]] = {name: [] for name in self.steps}
         for fs in flow.steps:
             for dep in fs.dependencies:
@@ -917,6 +955,26 @@ class _Graph:
             self._release(fs.step.name)
         for fs in wave.skipped:
             self.skip(fs)
+
+    def last_step(self) -> str | None:
+        """The last declared of the steps that ran and that no other step that ran waited for."""
+        ran = self.completed | self.failed
+        ends = [name for name in self.steps if name in ran and not self._ran_after(name)]
+        return ends[-1] if ends else None
+
+    def unhandled(self) -> str | None:
+        """The first declared step that failed with no step running after it.
+
+        A step runs after a failed one only when it says so (``after_any``, ``after_optional``),
+        so it takes care of the failure. A step whose policy lets the run go on
+        (``on_exhausted="continue"``) needs none.
+        """
+        failed = (name for name in self.steps if name in self.failed and name not in self.may_fail)
+        return next((name for name in failed if not self._ran_after(name)), None)
+
+    def _ran_after(self, name: str) -> bool:
+        ran = self.completed | self.failed
+        return any(dependent in ran for dependent in self.dependents[name])
 
     def _release(self, name: str) -> None:
         for dependent in self.dependents[name]:
@@ -991,8 +1049,9 @@ def _trace_metadata(scope: MeterScope | None, denied_by: str | None) -> dict[str
 def _wall_time_breach(scope: MeterScope | None) -> BudgetReport | None:
     """Report if the run exceeded WALL-TIME — the one cap not enforced at a charge site.
 
-    Call/token/cost caps are enforced precisely at the charge site: the controller denies the
-    operation that would exceed and it surfaces as an :class:`AdmissionDenied` caught at the top.
+    Call/token/cost caps are checked at the charge site: the controller denies the call that comes
+    after a cap was passed (the one that would pass it, with ``reserve="strict"``), and that
+    surfaces as an :class:`AdmissionDenied` caught at the top.
     """
     if scope is None or not isinstance(scope.controller, BudgetController):
         return None

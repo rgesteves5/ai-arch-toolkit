@@ -342,3 +342,28 @@ def test_the_last_page_within_30000_asks_for_what_is_left(mock_urlopen):
 
     assert _params(mock_urlopen)["max_results"] == ["5"]
     assert text.endswith("[results 29996-30000 of 90000 | the rest cannot be read here]")
+
+
+class TestAdvancedQueries:
+    @pytest.mark.parametrize(
+        "query",
+        ["ANDROID malware", "FORTRAN compilers", "an OR", "wall: a study", "AND gates"],
+    )
+    @patch(HTTP_OPEN)
+    def test_an_operator_inside_a_word_is_no_operator(self, mock_urlopen, query):
+        mock_urlopen.return_value = respond(_EMPTY)
+
+        arxiv_search(query)
+
+        assert _params(mock_urlopen)["search_query"] == [f'all:"{query}"']
+
+    @pytest.mark.parametrize(
+        "query", ["agents AND tools", "x ANDNOT y", "au:turing", "(cat:cs.AI)"]
+    )
+    @patch(HTTP_OPEN)
+    def test_an_operator_or_a_field_goes_as_written(self, mock_urlopen, query):
+        mock_urlopen.return_value = respond(_EMPTY)
+
+        arxiv_search(query)
+
+        assert _params(mock_urlopen)["search_query"] == [f"({query})"]

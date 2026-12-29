@@ -7,13 +7,14 @@ import dataclasses
 import logging
 import threading
 import time
+import weakref
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from ai_arch_toolkit.core._concurrency import inference_slot
-from ai_arch_toolkit.core._content import DocumentPart, ImagePart
+from ai_arch_toolkit.core._content import CachePart, DocumentPart, ImagePart
 from ai_arch_toolkit.core._exceptions import (
     APIError,
     Delivery,
@@ -22,12 +23,14 @@ from ai_arch_toolkit.core._exceptions import (
     UnpricedModelError,
 )
 from ai_arch_toolkit.core._images import ImageRequest
+from ai_arch_toolkit.core._input_bound import media_tokens, replayed_tokens, text_tokens
 from ai_arch_toolkit.core._metering._admission import AdmissionDenied, RequestSizing
 from ai_arch_toolkit.core._metering._cost import Cost
 from ai_arch_toolkit.core._metering._money import Money
 from ai_arch_toolkit.core._metering._operation import MeterOperation, OperationRequest
 from ai_arch_toolkit.core._metering._scope import MeterScope, current_meter, current_span_id
-from ai_arch_toolkit.core._middleware import Request, _run_aafter, _run_abefore
+from ai_arch_toolkit.core._middleware import Request, _run_aafter, _run_abefore, _run_on_error
+from ai_arch_toolkit.core._parts import whole_text
 from ai_arch_toolkit.core._pricing import pricing
 from ai_arch_toolkit.core._providers._base import Answer, BaseProvider
 from ai_arch_toolkit.core._response import Attempt, Response, StreamEvent, ThinkingBlock, Usage
@@ -97,29 +100,45 @@ def _is_media(part: object) -> bool:
     return isinstance(part, dict) and part.get("type") not in (None, "text")
 
 
-def _request_size(request: Request) -> tuple[int, int]:
-    """Conservative serialized character count, without media sources, and media part count.
+@dataclass(slots=True)
+class _Size:
+    """What a request's content measures: its serialized text's characters (media sources left
+    out), its image and document parts, and the most input tokens it all takes."""
 
-    An image or a document is counted as a part (the estimator reserves a per-part allowance),
-    never by the length of its bytes or base64 text.
-    """
-    chars = len(request.system or "")
-    non_text = 0
+    chars: int = 0
+    media: int = 0
+    tokens: int = 0
+    long_cache: bool = False  # a part asks for the one-hour cache
+
+    def add(self, value: object) -> None:
+        text = str(value)
+        self.chars += len(text)
+        self.tokens += text_tokens(text)
+
+
+def _request_size(request: Request) -> _Size:
+    size = _Size()
+    size.add(request.system or "")
     for message in request.messages:
         content = message.get("content")
-        if isinstance(content, list):
-            media = [part for part in content if _is_media(part)]
-            non_text += len(media)
-            text = [part for part in content if not _is_media(part)]
-            chars += len(str({**message, "content": text}))
-        else:
-            chars += len(str(message))
+        parts = content if isinstance(content, list | tuple) else []
+        media = [part for part in parts if _is_media(part)]
+        size.media += len(media)
+        size.tokens += sum(media_tokens(part) for part in media)
+        size.long_cache |= any(isinstance(part, CachePart) and part.ttl == "1h" for part in parts)
+        text = {key: value for key, value in message.items() if key != "_raw"}
+        if media:
+            text["content"] = [part for part in parts if not _is_media(part)]
+        size.add(text)
+        if (raw := message.get("_raw")) is not None:
+            size.chars += len(str(raw))
+            size.tokens += replayed_tokens(raw)
     if request.tools:
-        chars += len(str(request.tools))
+        size.add(request.tools)
     schema = request.kwargs.get("output_schema")
     if schema is not None:
-        chars += len(str(schema))
-    return chars, non_text
+        size.add(schema)
+    return size
 
 
 def request_facts(
@@ -143,7 +162,7 @@ def request_facts(
             if isinstance(controller, RequestSizing) and callable(controller.wants_request_size)
             else True
         )
-    chars, non_text = _request_size(request) if wants_size else (None, 0)
+    size = _request_size(request) if wants_size else None
     return OperationRequest(
         kind="llm",
         parent_span_id=parent_span_id or current_span_id() or scope.run_span_id,
@@ -155,8 +174,10 @@ def request_facts(
         declared_image_tokens=(
             owner._provider.image_token_bound(request.image) if request.image is not None else None
         ),
-        content_size_hint=chars,
-        non_text_parts=non_text,
+        content_size_hint=size.chars if size is not None else None,
+        non_text_parts=size.media if size is not None else 0,
+        input_token_bound=size.tokens if size is not None else None,
+        long_cache_writes=size is not None and size.long_cache,
         has_server_tools=bool(request.tools) and any(t.get("_server_tool") for t in request.tools),
     )
 
@@ -220,9 +241,20 @@ def _priced(scope: MeterScope, request: OperationRequest, usage: Usage) -> Cost:
 
 def prepare(provider: BaseProvider[Any, Any], request: Request) -> object:
     """The sole preparation boundary: an image generation or a completion."""
-    if request.image is not None:
-        return provider.prepare_image(request)
-    return provider.prepare(request)
+    request = dataclasses.replace(
+        request,
+        messages=whole_text(request.messages),
+        system=whole_text(request.system),
+        tools=whole_text(request.tools),
+    )
+    try:
+        if request.image is not None:
+            return provider.prepare_image(request)
+        return provider.prepare(request)
+    except ProviderError:
+        raise
+    except Exception as exc:  # it only reads the request, so the request is what is wrong
+        raise RequestError(f"the request could not be built: {exc!r}") from exc
 
 
 def dispatch(
@@ -417,9 +449,14 @@ class _PhysicalAttempt:
                 )
                 self.op.fail(delivery, usage=reported, cost=cost)
 
+    def drop(self) -> None:
+        """Release the hold of a stream that was let go before anything was sent."""
+        if self.phase == "pending":
+            self.phase = "aborted"
+            if self.op is not None:
+                self.op.drop()
+
     def abandon(self) -> None:
-        if self.op is not None:
-            self.op.mark_abandoned()
         self.fail(StreamAbandoned("stream abandoned before consumption finished"))
 
 
@@ -449,6 +486,16 @@ class _Chain:
         self.response: Response | None = None
 
     async def items(self, pending: _PhysicalAttempt | None = None) -> AsyncIterator[Item]:
+        """The candidate's items between its middleware's hooks; a failure is told to them."""
+        try:
+            async with _managed(self._items(pending)) as source:
+                async for item in source:
+                    yield item
+        except BaseException as error:
+            _run_on_error(self.owner._middleware, self.request, error)
+            raise
+
+    async def _items(self, pending: _PhysicalAttempt | None) -> AsyncIterator[Item]:
         execution = self.execution
         execution.visited.add(id(self.owner))
         before = dataclasses.replace(self.request, kwargs=dict(self.request.kwargs))
@@ -486,16 +533,23 @@ class _Chain:
         for owner in self.owner._fallbacks:
             if id(owner) in self.execution.visited:
                 continue
-            request = owner._prepare_call(
-                self.request.messages, self.request.system, self.request.tools, arguments
-            )
-            candidate = _Chain(self.execution, owner, request, arguments)
             try:
+                request = owner._prepare_call(
+                    self.request.messages, self.request.system, self.request.tools, arguments
+                )
+                candidate = _Chain(self.execution, owner, request, arguments)
                 async with _managed(candidate.items()) as source:
                     async for item in source:
                         yield item
                 self.response = candidate.response
                 return
+            except RequestError as refused:
+                # This model does not take the request; the next one may. A model the meter
+                # cannot price is the run's configuration, not the request's.
+                if isinstance(refused, UnpricedModelError) or self.execution.delivered:
+                    raise
+                logger.warning("fallback %s refused the request: %s", owner._model, refused)
+                error.add_note(f"fallback {owner._model} refused the request: {refused}")
             except self.owner._fallback_on as next_error:
                 if not self.execution.can_recover(next_error):
                     raise
@@ -527,9 +581,27 @@ class Execution:
         self.active: _PhysicalAttempt | None = None
         self.delivered = False
         self.closed = False
-        prepared = prepare(owner._provider, request)  # a refused request opens no operation
+        prepared = self._first_prepared(owner, request, path)
         self.chain = _Chain(self, owner, request, arguments, prepared)
-        self.pending = self._admit(owner, request, prepared, 0) if path != "complete" else None
+        self.pending = (
+            self._admit(owner, request, prepared, 0)
+            if path != "complete" and prepared is not None
+            else None
+        )
+
+    @staticmethod
+    def _first_prepared(owner: LLM, request: Request, path: Path) -> object | None:
+        """The request as given, prepared: a refused one opens no operation. Middleware may
+        rewrite it, so what an ``LLM`` with some sends is prepared after its hooks; here only a
+        stream's is, to hold its cost from the start, and a refusal waits for them."""
+        if not owner._middleware:
+            return prepare(owner._provider, request)
+        if path == "complete":
+            return None
+        try:
+            return prepare(owner._provider, request)
+        except RequestError:
+            return None
 
     def _admit(
         self, owner: LLM, request: Request, prepared: object, retry_number: int
@@ -607,6 +679,14 @@ class Execution:
                     raise
                 if not await _wait_before_retry(error, retry_number, owner._retry):
                     raise
+
+    def stream(self) -> AsyncIterator[Item]:
+        """The call's :meth:`items` for a caller to iterate, or to let go: a generator nobody
+        starts never runs its ``finally``, so its hold is released when it is collected."""
+        items = self.items()
+        if self.pending is not None:
+            weakref.finalize(items, self.pending.drop).atexit = False
+        return items
 
     async def items(self) -> AsyncIterator[Item]:
         finished = False

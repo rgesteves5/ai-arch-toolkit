@@ -7,10 +7,15 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from ai_arch_toolkit.core._exceptions import APIError, ProviderTimeout, TransportError
+from ai_arch_toolkit.core._exceptions import (
+    APIError,
+    ProviderTimeout,
+    RequestError,
+    TransportError,
+)
 from ai_arch_toolkit.core._llm import LLM, PROVIDER_ERRORS
 from ai_arch_toolkit.core._response import Attempt, Response, Usage
-from tests.fake_provider import FakeProvider, Reply
+from tests.fake_provider import FakeProvider, Reply, fake_llm
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -574,3 +579,39 @@ class TestStreamSyncWithFallback:
         assert stream.response is not None
         assert len(stream.response.attempts) >= 2
         assert stream.response.attempts[0].status == "failed"
+
+
+class TestARequestOneModelRefuses:
+    """RC14: a fallback that does not take the request says nothing about the next one."""
+
+    @staticmethod
+    def _chain(*providers: FakeProvider) -> LLM:
+        llms = []
+        for provider in providers:
+            llm, _ = fake_llm()
+            llm._provider, llm._model = provider, provider._model
+            llms.append(llm)
+        llms[0]._fallbacks = llms[1:]
+        return llms[0]
+
+    async def test_the_next_fallback_is_tried(self):
+        refuses = FakeProvider(model="gpt-4o", refuse=[RequestError("no such effort")])
+        answers = FakeProvider(_make_response("third"), model="gpt-4o-mini")
+        llm = self._chain(FakeProvider(APIError(503, "busy")), refuses, answers)
+
+        assert (await llm.complete("hi")).text == "third"
+        assert (refuses.calls, answers.calls) == (0, 1)
+
+    async def test_the_first_failure_is_the_one_raised(self):
+        refuses = FakeProvider(model="gpt-4o", refuse=[RequestError("no such effort")])
+        llm = self._chain(FakeProvider(APIError(503, "busy")), refuses)
+
+        with pytest.raises(APIError, match="503") as failed:
+            await llm.complete("hi")
+        assert failed.value.__notes__ == ["fallback gpt-4o refused the request: no such effort"]
+
+    @patch("ai_arch_toolkit.core._llm.create_provider")
+    def test_a_fallback_named_by_its_model_keeps_the_timeout(self, mock_create):
+        mock_create.side_effect = _fake_provider
+        llm = LLM("claude-sonnet-4-6", api_key="k", timeout=5, fallback=["gpt-4o", "llama3"])
+        assert [fallback._timeout for fallback in llm._fallbacks] == [5, 5]

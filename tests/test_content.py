@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import base64
-
 import pytest
 
 from ai_arch_toolkit.core._content import (
     CachePart,
     DocumentPart,
     ImagePart,
-    _encode_b64,
-    _is_url,
     assistant,
     cache,
     document,
@@ -115,26 +111,6 @@ class TestCachePart:
         part = cache("context text")
         assert isinstance(part, CachePart)
         assert part.content == "context text"
-
-
-class TestEncodeb64:
-    def test_bytes(self):
-        raw = b"hello"
-        assert _encode_b64(raw) == base64.b64encode(raw).decode("ascii")
-
-    def test_string_passthrough(self):
-        assert _encode_b64("already_b64") == "already_b64"
-
-
-class TestIsUrl:
-    def test_https(self):
-        assert _is_url("https://example.com/img.png") is True
-
-    def test_b64_string(self):
-        assert _is_url("abc123") is False
-
-    def test_bytes(self):
-        assert _is_url(b"\x89PNG") is False
 
 
 class TestUserWithMultimodal:

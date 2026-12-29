@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Literal
 
+from ai_arch_toolkit.core._extras import install_command
 from ai_arch_toolkit.toolkit.prompts._errors import (
     MissingPromptVariableError,
     PromptVariableError,
@@ -81,7 +82,7 @@ class PromptVariable:
             except ImportError:
                 raise ImportError(
                     "jsonschema is required to validate PromptVariable.json_schema: "
-                    "pip install 'ai-arch-toolkit[prompts]'"
+                    f"{install_command('prompts')}"
                 ) from None
             try:
                 jsonschema.validate(value, dict(self.json_schema))

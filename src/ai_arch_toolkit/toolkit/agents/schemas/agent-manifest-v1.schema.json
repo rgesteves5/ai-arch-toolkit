@@ -60,7 +60,10 @@
       "minLength": 1
     },
     "metadata": {
-      "type": "object"
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "strategy": {
       "anyOf": [
@@ -195,7 +198,10 @@
           "minLength": 1
         },
         "metadata": {
-          "type": "object"
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "strategy": {
           "anyOf": [
@@ -341,10 +347,16 @@
           ]
         },
         "knobs": {
-          "type": "object"
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "llm_kwargs": {
-          "type": "object",
+          "type": [
+            "object",
+            "null"
+          ],
           "propertyNames": {
             "not": {
               "enum": [
@@ -467,7 +479,10 @@
           "minimum": 1
         },
         "temperature": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "minimum": 0,
           "maximum": 2
         }

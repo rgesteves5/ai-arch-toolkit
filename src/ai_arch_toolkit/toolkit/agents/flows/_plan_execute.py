@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any, Unpack
 
 from ai_arch_toolkit.core._content import Content, user
@@ -13,13 +12,14 @@ from ai_arch_toolkit.core._tools._group import ToolGroup
 from ai_arch_toolkit.toolkit.agents.flows._common import (
     FlowOptions,
     check_llm_kwargs,
+    parse_steps,
     substitute_tools,
+    task_text,
+    with_system,
 )
 from ai_arch_toolkit.toolkit.agents.flows._keys import ANSWER, RESPONSE, TASK
 from ai_arch_toolkit.toolkit.agents.flows._react import run_react
 from ai_arch_toolkit.toolkit.flow._flow import Flow
-
-_STEP_RE = re.compile(r"^\d+\.\s+(.+)", re.MULTILINE)
 
 
 def plan_execute_flow(
@@ -47,8 +47,12 @@ def plan_execute_flow(
 ) -> Flow:
     """Create a PlanExecute Flow — plan, execute each step via ReAct, solve.
 
-    The plan+execute cycle handles replanning internally. The flow is two
-    sequential steps: plan_and_execute → solve. ``llm_kwargs`` apply to every
+    The plan+execute cycle handles replanning internally: when a step fails, the
+    planner is asked again, with the plan and what each step gave. The flow is two
+    sequential steps: plan_and_execute → solve. After the last plan, the solver
+    reads the error of a step that failed in the place of its result; if every
+    step failed, ``plan_and_execute`` fails with the last error and nothing is
+    solved. A plan with no numbered steps is run as one. ``llm_kwargs`` apply to every
     phase's LLM calls; ``planner_llm``/``exec_llm``/``exec_tools``/``solver_llm``
     override the default LLM and tools per phase. A ``{tools}`` token in
     ``planner_system`` is replaced with the executor's rendered tool catalog;
@@ -65,48 +69,54 @@ def plan_execute_flow(
     # the execution phase can actually call.
     plan_system = substitute_tools(planner_system, inner_tools)
 
+    async def execute(planned_steps: list[str]) -> tuple[list[str], list[str]]:
+        """Run each step via ReAct: what each one gave, and the errors of those that failed."""
+        step_results: list[str] = []
+        errors: list[str] = []
+        for step_desc in planned_steps:
+            inner_system = with_system(system, f"Current step: {step_desc}")
+            if step_results:
+                inner_system += f"\n\nPrevious results:\n{_numbered(step_results)}"
+            run = await run_react(
+                inner_llm,
+                inner_tools,
+                step_desc,
+                system=inner_system,
+                max_iterations=max_iterations_per_step,
+                llm_kwargs=extra or None,
+                **options,
+            )
+            step_results.append(run.outcome)
+            if run.error is not None:
+                errors.append(run.error)
+        return step_results, errors
+
     async def plan_and_execute(snap: StateSnapshot) -> Result:
         """Plan, execute each step, and optionally replan."""
         task: str = snap.require(TASK)
+        request = task
         plan_text = ""
         step_results: list[str] = []
+        errors: list[str] = []
 
         for _attempt in range(max_replans + 1):
-            # PLAN
-            response = await plan_llm.complete([user(task)], system=plan_system, **extra)
+            response = await plan_llm.complete([user(request)], system=plan_system, **extra)
             plan_text = response.text
-            planned_steps = _STEP_RE.findall(plan_text)
-
-            # EXECUTE each step
-            step_results = []
-            any_failed = False
-
-            for step_desc in planned_steps:
-                prev_results = "\n".join(f"Step {j + 1}: {r}" for j, r in enumerate(step_results))
-
-                inner_system = system
-                if inner_system:
-                    inner_system += "\n\n"
-                inner_system += f"Current step: {step_desc}"
-                if prev_results:
-                    inner_system += f"\n\nPrevious results:\n{prev_results}"
-
-                run = await run_react(
-                    inner_llm,
-                    inner_tools,
-                    step_desc,
-                    system=inner_system,
-                    max_iterations=max_iterations_per_step,
-                    llm_kwargs=extra or None,
-                    **options,
-                )
-                step_results.append(run.answer)
-                any_failed = any_failed or run.failed
-
-            # CHECK REPLAN
-            if not any_failed or _attempt >= max_replans:
+            step_results, errors = await execute(parse_steps(plan_text))
+            if step_results and not errors:
                 break
+            request = (
+                f"{task}\n\nA previous plan failed. Make another.\n\n"
+                f"Previous plan:\n{plan_text}\n\nResults:\n{_numbered(step_results)}"
+            )
 
+        if len(errors) == len(step_results):
+            reason = (
+                f"every step of the plan failed: {errors[-1]}"
+                if errors
+                else ("the planner returned an empty plan")
+            )
+            return Result(error=reason)
         return Result(
             value=step_results,
             artifacts={
@@ -121,7 +131,7 @@ def plan_execute_flow(
         plan_text: str = snap.get("plan_text", "")
         step_results: list[str] = snap.get("step_results", [])
 
-        results_block = "\n".join(f"Step {i + 1}: {r}" for i, r in enumerate(step_results))
+        results_block = _numbered(step_results)
 
         response = await solve_llm.complete(
             [user(f"Task: {task}\n\nPlan:\n{plan_text}\n\nResults:\n{results_block}")],
@@ -142,7 +152,10 @@ def plan_execute_flow(
     )
 
 
+def _numbered(results: list[str]) -> str:
+    return "\n".join(f"Step {i + 1}: {result}" for i, result in enumerate(results))
+
+
 def plan_execute_initial_state(task: Content) -> dict[str, Any]:
     """Create the initial operational state for a plan_execute_flow."""
-    task_str = task if isinstance(task, str) else str(task)
-    return {TASK: task_str}
+    return {TASK: task_text(task)}

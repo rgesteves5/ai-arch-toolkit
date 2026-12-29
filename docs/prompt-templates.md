@@ -36,12 +36,17 @@ template:
   engine: jinja2
 ```
 
-Jinja uses `SandboxedEnvironment` and `StrictUndefined`. Sandboxing is defence in depth,
-not permission to execute untrusted templates.
+Jinja uses `SandboxedEnvironment` and `StrictUndefined`. A `*`, `**`, `%`, `center` or `format`
+whose result would be past fixed bounds, and a text over 10,000,000 characters, raise
+`PromptTemplateError`. Sandboxing is defence in depth, not permission to execute untrusted
+templates: a loop that writes nothing can still take the process's time.
 
 ## Provenance
 
 `RenderedPrompt.provenance` records the supplied variable names, and each templated section's
-metadata records its engine and variable names; neither records variable values, except that a
-source selector written with `${name}` is recorded as resolved. The final rendered text and its
+metadata records its engine and variable names; neither records variable values, and a source
+selector written with `${name}` is recorded as written. The final rendered text and its
 fingerprint necessarily contain values visible to the model.
+
+`PromptTemplate.fingerprint` identifies the definition. Manifests and resources count by their
+content, not by where they are, so the same files give the same fingerprint on every machine.

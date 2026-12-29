@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import inspect
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from types import MappingProxyType
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
 
+from ai_arch_toolkit.core._content import CachePart, Content
 from ai_arch_toolkit.core._llm import LLM
 from ai_arch_toolkit.core._policy import Policy
 from ai_arch_toolkit.core._tools._group import ToolGroup
@@ -20,10 +21,17 @@ __all__ = [
     "RESERVED_LLM_KWARGS",
     "TOOLS_PLACEHOLDER",
     "FlowOptions",
+    "check_evaluator",
     "check_llm_kwargs",
+    "first_word",
     "nested",
+    "numbered_items",
     "parse_score",
+    "parse_steps",
+    "score_with",
     "substitute_tools",
+    "task_text",
+    "with_system",
 ]
 
 TOOLS_PLACEHOLDER = "{tools}"
@@ -47,7 +55,30 @@ RESERVED_LLM_KWARGS: Mapping[str, str] = MappingProxyType(
 LLM_KWARGS = Free(reserved=RESERVED_LLM_KWARGS)
 """The shape of a strategy's extra ``llm.complete`` arguments: any, but ``RESERVED_LLM_KWARGS``."""
 
-_NUMBER_RE = re.compile(r"\d*\.?\d+")
+# A number, with its sign when it has one: the hyphen of "0.4-0.6" and of "GPT-5" is not a sign.
+_NUMBER_RE = re.compile(r"(?<![\w.])-\d*\.?\d+|\d*\.?\d+")
+# What a reply says of the scale, not of the answer: "0.0-1.0", "from 0 to 1", "/1.0", "out of 1",
+# "(1 = best)".
+_ZERO, _ONE = r"0(?:\.0+)?", r"1(?:\.0+)?"
+_SCALE_RE = re.compile(
+    rf"(?<![\d.]){_ZERO}\s*(?:[-\u2013\u2014]|to|and)\s*{_ONE}(?![\d.]*\d)"
+    rf"|(?:/|\bout of)\s*{_ONE}(?![\d.]*\d)"
+    rf"|\([^()]*(?<![\d.])(?:{_ZERO}|{_ONE})\s*(?:=|is\b|means\b)[^()]*\)",
+    re.IGNORECASE,
+)
+
+_FIRST_WORD_RE = re.compile(r"\W*(\w+)")
+
+# The list most plans are: "1. text" at the margin.
+_ITEM_RE = re.compile(r"^\d+\.\s+(.+)", re.MULTILINE)
+# A list item and its number, in the other shapes models write them: "1)", "**1.**", "Step 1:",
+# "### Step 1.", "- 1.". The indentation tells a step from the details below it.
+_STEP_RE = re.compile(
+    r"^(?P<indent>[^\S\n]*)(?:#+\s+|[-*+]\s+)?(?P<bold>\*\*|__)?"
+    r"(?:step\s+\d+(?:[.):]|\s+-)|\d{1,3}[.):])"
+    r"(?P<closed>\*\*|__)?[^\S\n]+(?P<text>\S.*)$",
+    re.MULTILINE | re.IGNORECASE,
+)
 
 
 class FlowOptions(TypedDict, total=False):
@@ -97,11 +128,108 @@ def nested(options: FlowOptions) -> FlowOptions:
 def parse_score(text: str) -> float:
     """Read an evaluator's score from its reply: the last number in [0, 1], or 0.5 without one.
 
-    The last one, because a reply may first repeat the prompt's ``Score (0.0-1.0):`` or name a
-    step, as in ``Step 2 looks strong: 0.9``.
+    The last one, because a reply may first name a step, as in ``Step 2 looks strong: 0.9``. The
+    ends of the scale are not a score: ``Score (0.0-1.0): 0.8``, ``0.7/1.0`` and ``0.3 (1 = best)``
+    read as 0.8, 0.7 and 0.3. A number just below the range (``-0.5``) is its lowest score.
     """
-    scores = [score for score in map(float, _NUMBER_RE.findall(text)) if score <= 1.0]
-    return scores[-1] if scores else 0.5
+    said = _SCALE_RE.sub(" ", text)
+    scores = [score for score in map(float, _NUMBER_RE.findall(said)) if -1.0 <= score <= 1.0]
+    return max(scores[-1], 0.0) if scores else 0.5
+
+
+def parse_steps(text: str) -> list[str]:
+    """The steps of a plan: its numbered items, or the whole text as one step when it has none.
+
+    Empty only for an empty text: a plan in another form is never dropped in silence.
+    """
+    return numbered_items(text) or [whole for whole in (text.strip(),) if whole]
+
+
+def numbered_items(text: str) -> list[str]:
+    """The items of a numbered list, as models write one (``1.``, ``1)``, ``**1.**``,
+    ``Step 1:``, indented or not).
+
+    With ``1.`` items at the margin, those are the list, and what looks like another shape is
+    around it: a heading (``### Step 1: Gather``), a note. Else an item indented deeper than the
+    rest is a detail of the one above, not an item of its own.
+    """
+    if plain := _ITEM_RE.findall(text):
+        return [item.strip() for item in plain]
+    items = list(_STEP_RE.finditer(text))
+    margin = min((len(item["indent"].expandtabs()) for item in items), default=0)
+    return [_step_text(item) for item in items if len(item["indent"].expandtabs()) == margin]
+
+
+def _step_text(item: re.Match[str]) -> str:
+    """An item's text, without the bold that opened before its number."""
+    text = item["text"].strip()
+    if item["bold"] and not item["closed"]:
+        text = text.replace(item["bold"], "", 1)
+    return text
+
+
+def task_text(task: Content) -> str:
+    """The task as the text a strategy puts in its prompts.
+
+    Raises:
+        ValueError: The task has a part that is not text (an image, a document). These strategies
+            quote the task inside other prompts, where such a part would go as its Python form.
+    """
+    if isinstance(task, str):
+        return task
+    texts: list[str] = []
+    for part in task:
+        if isinstance(part, CachePart):
+            texts.append(part.content)
+        elif isinstance(part, str):
+            texts.append(part)
+        else:
+            raise ValueError(
+                f"this strategy takes a task of text, not {type(part).__name__}: use 'react' or "
+                "'completion', which send the parts as they are, or describe it in text first"
+            )
+    return "\n".join(texts)
+
+
+def first_word(reply: str) -> str:
+    """A reply's first word, in capitals: the verdict a prompt asks it to start with."""
+    word = _FIRST_WORD_RE.match(reply)
+    return word.group(1).upper() if word is not None else ""
+
+
+def with_system(system: str, phase: str) -> str:
+    """A phase's prompt after the agent's own, when it has one."""
+    return f"{system}\n\n{phase}" if system else phase
+
+
+def check_evaluator(evaluator: Callable[[str, str], float], where: str) -> None:
+    """Refuse an ``async`` evaluator when the flow is built, before any call is paid for.
+
+    Raises:
+        ValueError: ``evaluator`` is a coroutine function, or an object with an async ``__call__``.
+    """
+    called = type(evaluator).__call__
+    if inspect.iscoroutinefunction(evaluator) or inspect.iscoroutinefunction(called):
+        raise ValueError(
+            f"{where} must be a plain function (task, answer) -> score, not an async one"
+        )
+
+
+def score_with(
+    evaluator: Callable[[str, str], float], where: str, task: str, answer: str
+) -> float:
+    """The evaluator's score.
+
+    Raises:
+        TypeError: It returned something that is not a number.
+    """
+    score: Any = evaluator(task, answer)
+    if inspect.iscoroutine(score):
+        score.close()  # it will not be awaited: no warning beside the error below
+    try:
+        return float(cast(float, score))
+    except (TypeError, ValueError) as exc:
+        raise TypeError(f"{where} must return a number, got {type(score).__name__}") from exc
 
 
 def substitute_tools(prompt: str, tools: ToolGroup) -> str:

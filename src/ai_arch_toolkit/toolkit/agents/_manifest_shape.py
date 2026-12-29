@@ -53,7 +53,7 @@ _MODEL = Ref("model").bind(
             "base_url": _TEXT,
             "structured_output_mode": _TEXT,
             "max_tokens": Maybe(Whole(minimum=1)),
-            "temperature": Number(minimum=0, maximum=2),
+            "temperature": Maybe(Number(minimum=0, maximum=2)),
         }
     )
 )
@@ -66,8 +66,8 @@ _STRATEGY = Ref("strategy").bind(
             "max_iterations": Maybe(Whole(minimum=1)),
             "timeout": Maybe(Number(above=0)),
             "trace_capture": Maybe(Choice.of(TraceCapture)),
-            "knobs": Free(),
-            "llm_kwargs": LLM_KWARGS,
+            "knobs": Maybe(Free()),
+            "llm_kwargs": Maybe(LLM_KWARGS),
             "phases": Maybe(
                 Names(Fields({"system": _TEXT, "system_file": _TEXT, "model": Maybe(_MODEL)}))
             ),
@@ -111,7 +111,7 @@ _BODY: dict[str, Shape] = {
     "description": _TEXT,
     "phase": _TEXT,
     "result_adapter": _TEXT,
-    "metadata": Free(),
+    "metadata": Maybe(Free()),
     "strategy": Maybe(_STRATEGY),
     "model": Maybe(_MODEL),
     "prompts": Maybe(_PROMPTS),

@@ -4,9 +4,23 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx2
+import openai
 import pytest
 
-from ai_arch_toolkit.core._exceptions import APIError, RateLimitError
+from ai_arch_toolkit.core._exceptions import (
+    APIError,
+    ProviderTimeout,
+    RateLimitError,
+    ResponseError,
+    TransportError,
+)
+
+REQUEST = httpx2.Request("POST", "https://api.openai.com/v1/moderations")
+
+
+def _status(kind: type[openai.APIStatusError], code: int) -> openai.APIStatusError:
+    return kind("no", response=httpx2.Response(code, request=REQUEST), body=None)
 
 
 @pytest.fixture
@@ -14,8 +28,6 @@ def mock_openai():
     """Patch the openai module used by the moderator."""
     with patch("ai_arch_toolkit.toolkit.moderation._openai.openai") as mock:
         mock.AsyncOpenAI = MagicMock()
-        mock.RateLimitError = type("RateLimitError", (Exception,), {})
-        mock.APIStatusError = type("APIStatusError", (Exception,), {"status_code": 500})
         yield mock
 
 
@@ -71,29 +83,25 @@ class TestOpenAIModerator:
         assert result.scores["violence"] == 0.95
         assert result.raw is not None
 
-    async def test_rate_limit_error(self, mock_openai) -> None:
+    @pytest.mark.parametrize(
+        ("failure", "mapped"),
+        [
+            (_status(openai.RateLimitError, 429), RateLimitError),
+            (_status(openai.InternalServerError, 500), APIError),
+            (openai.APITimeoutError(request=REQUEST), ProviderTimeout),
+            (openai.APIConnectionError(request=REQUEST), TransportError),
+            (ValueError("not JSON"), ResponseError),
+        ],
+    )
+    async def test_every_failure_is_a_provider_error(self, mock_openai, failure, mapped) -> None:
+        """RC36: a timeout went through the middleware as the SDK's own exception."""
         from ai_arch_toolkit.toolkit.moderation._openai import OpenAIModerator
 
         client = mock_openai.AsyncOpenAI.return_value
-        client.moderations.create = AsyncMock(
-            side_effect=mock_openai.RateLimitError("rate limited")
-        )
+        client.moderations.create = AsyncMock(side_effect=failure)
 
-        mod = OpenAIModerator(api_key="test-key")
-        with pytest.raises(RateLimitError):
-            await mod.moderate("text")
-
-    async def test_api_error(self, mock_openai) -> None:
-        from ai_arch_toolkit.toolkit.moderation._openai import OpenAIModerator
-
-        exc = mock_openai.APIStatusError("server error")
-        exc.status_code = 500
-        client = mock_openai.AsyncOpenAI.return_value
-        client.moderations.create = AsyncMock(side_effect=exc)
-
-        mod = OpenAIModerator(api_key="test-key")
-        with pytest.raises(APIError):
-            await mod.moderate("text")
+        with pytest.raises(mapped):
+            await OpenAIModerator(api_key="test-key").moderate("text")
 
     async def test_context_manager(self, mock_openai) -> None:
         from ai_arch_toolkit.toolkit.moderation._openai import OpenAIModerator

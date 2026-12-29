@@ -103,6 +103,34 @@ def _decode_pointer_token(token: str, *, pointer: str) -> str:
     return "".join(result)
 
 
+_HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*(?:\r?\n)?$")
+# A fence opens at the margin, or as the start of a list item, where its end is indented too.
+_LIST_FENCE = re.compile(r"^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)+(`{3,}|~{3,})(.*)")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)")
+_INDENTED_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)")
+
+
+def _markdown_headings(lines: list[str]) -> list[tuple[int, int, str]]:
+    """Each heading's line, level and title. A ``#`` inside a fenced block of code is a comment
+    of that code, not a heading."""
+    headings: list[tuple[int, int, str]] = []
+    fence = ""  # what opened the block these lines are in
+    ends = _FENCE
+    for index, line in enumerate(lines):
+        if fence:
+            mark = ends.match(line)
+            if mark and mark[1].startswith(fence) and not mark[2].strip():
+                fence = ""
+            continue
+        in_list = _LIST_FENCE.match(line)
+        mark = in_list or _FENCE.match(line)
+        if mark and not (mark[1][0] == "`" and "`" in mark[2]):  # else code within a line
+            fence, ends = mark[1], _INDENTED_FENCE if in_list else _FENCE
+        elif heading := _HEADING.match(line):
+            headings.append((index, len(heading[1]), heading[2].strip()))
+    return headings
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class MarkdownHeading:
     """Select one Markdown ATX heading section by exact title."""
@@ -127,12 +155,8 @@ class MarkdownHeading:
                 f"Markdown heading selection requires text: {resource.ref.uri!r}"
             )
         lines = resource.text.splitlines(keepends=True)
-        matches: list[tuple[int, int]] = []
-        heading_pattern = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*(?:\r?\n)?$")
-        for index, line in enumerate(lines):
-            match = heading_pattern.match(line)
-            if match and match.group(2).strip() == self.heading:
-                matches.append((index, len(match.group(1))))
+        headings = _markdown_headings(lines)
+        matches = [(index, level) for index, level, title in headings if title == self.heading]
         if not matches:
             raise ResourceSelectorError(
                 f"Markdown heading {self.heading!r} was not found in {resource.ref.uri!r}"
@@ -149,12 +173,8 @@ class MarkdownHeading:
                 f"does not exist; found {len(matches)}"
             )
         start, level = matches[selected_index]
-        end = len(lines)
-        for index in range(start + 1, len(lines)):
-            match = heading_pattern.match(lines[index])
-            if match and len(match.group(1)) <= level:
-                end = index
-                break
+        following = (index for index, depth, _ in headings if index > start and depth <= level)
+        end = next(following, len(lines))
         content_start = start if self.include_heading else start + 1
         return "".join(lines[content_start:end]).strip("\r\n")
 

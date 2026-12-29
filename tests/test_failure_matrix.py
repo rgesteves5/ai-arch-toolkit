@@ -36,7 +36,7 @@ from tests.fake_provider import FakeProvider, Reply
 MODEL = "claude-sonnet-4-6"
 USAGE = Usage(input_tokens=4, output_tokens=2)
 KNOWN = Money.from_usd(0.000042)
-BOUND = Money.from_usd(0.000507)  # ceil(35 serialized request chars/4) + max_tokens=32
+BOUND = Money.from_usd(0.000555)  # 25 input tokens at most + max_tokens=32
 FAILURES = (
     "429",
     "5xx",

@@ -18,12 +18,11 @@ from __future__ import annotations
 import base64
 import copy
 import dataclasses
-import json
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
-from ai_arch_toolkit.core._content import CachePart, DocumentPart, ImagePart, _encode_b64, _is_url
+from ai_arch_toolkit.core._content import DocumentPart, ImagePart
 from ai_arch_toolkit.core._exceptions import (
     APIError,
     ProviderError,
@@ -32,6 +31,17 @@ from ai_arch_toolkit.core._exceptions import (
     ResponseError,
 )
 from ai_arch_toolkit.core._model_id import family, snapshot_base
+from ai_arch_toolkit.core._parts import (
+    assistant_text,
+    content_parts,
+    data_url,
+    image_media_type,
+    json_text,
+    part_text,
+    result_parts,
+    web_url,
+)
+from ai_arch_toolkit.core._providers import _openai_errors
 from ai_arch_toolkit.core._providers._base import (
     CONTENT_PARTS,
     EVERY_TOOL_CHOICE,
@@ -42,15 +52,12 @@ from ai_arch_toolkit.core._providers._base import (
     LoopAwareClientCache,
     Options,
     Prepared,
-    _parse_retry_after,
-    image_media_type,
     on_request,
     parse_structured,
     parse_tool_args,
     refused_or_unread,
     strict_schema,
     system_content_text,
-    transport_error,
 )
 from ai_arch_toolkit.core._providers._imports import require_sdk
 from ai_arch_toolkit.core._response import (
@@ -72,6 +79,7 @@ with require_sdk("openai"):  # the meta extra installs the same package
     from openai.types import ImagesResponse
     from openai.types.responses import (
         FunctionToolParam,
+        ResponseFunctionCallOutputItemListParam,
         ResponseFunctionToolCallParam,
         ResponseIncludable,
         ResponseInputContentParam,
@@ -105,8 +113,6 @@ with require_sdk("openai"):  # the meta extra installs the same package
 type Params = ResponseCreateParamsNonStreaming
 
 # Failures before the request reached the server; any other transport failure may be billed.
-_NOT_SENT = (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout)
-_TIMEOUTS = (httpx2.TimeoutException, openai.APITimeoutError)
 
 # Where the request leaves the openai SDK's types, and the proof that each provider takes it:
 # Meta's live probes (M01, blackboard/tasks/M01-meta-provider.md, 2026-09-13), OpenAI's documents.
@@ -195,43 +201,31 @@ class ResponsesProfile:
 # ---------------------------------------------------------------------------
 
 
-def _media_url(source: str | bytes, media_type: str) -> str:
-    """Return a URL or ``data:`` URL the API can read for an image or file."""
-    if isinstance(source, str) and _is_url(source):
-        return source
-    return f"data:{media_type};base64,{_encode_b64(source)}"
-
-
 def _part(part: Any) -> ResponseInputContentParam:
-    if isinstance(part, CachePart):
-        return {"type": "input_text", "text": part.content}  # caching is automatic
     if isinstance(part, ImagePart):
-        image = {"type": "input_image", "image_url": _media_url(part.source, part.media_type)}
+        image = {"type": "input_image", "image_url": web_url(part) or data_url(part)}
         return cast("ResponseInputImageParam", image)  # deviation 3: no detail
     if isinstance(part, DocumentPart):
-        if isinstance(part.source, str) and _is_url(part.source):
-            return {"type": "input_file", "file_url": part.source}
-        data = _media_url(part.source, part.media_type)
-        return {"type": "input_file", "filename": part.name or "document", "file_data": data}
-    return {"type": "input_text", "text": part if isinstance(part, str) else str(part)}
+        if (url := web_url(part)) is not None:
+            return {"type": "input_file", "file_url": url}
+        name = part.name or "document"
+        return {"type": "input_file", "filename": name, "file_data": data_url(part)}
+    return {"type": "input_text", "text": part_text(part)}  # a cache() part too
 
 
 def _content_to_sdk(content: Any) -> ResponseInputMessageContentListParam | str:
     """User content as Responses input parts, or a plain string."""
-    if isinstance(content, str):
-        return content
-    if not isinstance(content, list):
-        return str(content)
-    return [_part(part) for part in content]
+    parts = content_parts(content)
+    return parts if isinstance(parts, str) else [_part(part) for part in parts]
 
 
-def _text_of(content: Any) -> str:
-    """The text of an assistant message's content."""
-    if content is None:
-        return ""
-    if isinstance(content, str):
-        return content
-    return system_content_text(content)
+def _result_output(content: Any) -> ResponseFunctionCallOutputItemListParam | str:
+    """A tool result: its text, or its texts, images and files
+    (https://developers.openai.com/api/docs/guides/function-calling)."""
+    parts = result_parts(content)
+    if isinstance(parts, str):
+        return parts
+    return cast("ResponseFunctionCallOutputItemListParam", [_part(part) for part in parts])
 
 
 def _output_texts(output: list[ResponseOutputItem]) -> list[tuple[str, bool]]:
@@ -267,7 +261,7 @@ def _replayable_output(
     if not isinstance(raw, SDKResponse) or profile.family(raw.model) != family:
         return None
     output = list(raw.output)
-    if _joined_text(output) != _text_of(msg.get("content")).strip():
+    if _joined_text(output) != assistant_text(msg.get("content")).strip():
         return None
     raw_calls = [
         (item.call_id, item.name, parse_tool_args(item.arguments))
@@ -332,7 +326,7 @@ def _function_call(call: dict[str, Any]) -> ResponseFunctionToolCallParam:
         "type": "function_call",
         "call_id": call.get("id", ""),
         "name": call.get("name", ""),
-        "arguments": json.dumps(call.get("input", {})),
+        "arguments": json_text(call.get("input", {})),
     }
 
 
@@ -344,7 +338,7 @@ def _assistant_items(
     if replay is not None:
         return replay
     items: list[ResponseInputItemParam] = []
-    text = _text_of(msg.get("content"))
+    text = assistant_text(msg.get("content"))
     calls = msg.get("tool_calls") or []
     if text:
         message = {
@@ -372,7 +366,7 @@ def input_items(
     for msg in messages:
         role = msg.get("role", "user")
         if msg.get("tool_use_id"):
-            output = str(msg.get("content", ""))
+            output = _result_output(msg.get("content", ""))
             items.append(
                 {"type": "function_call_output", "call_id": msg["tool_use_id"], "output": output}
             )
@@ -858,15 +852,8 @@ class ResponsesProvider(LoopAwareClientCache, BaseProvider[Call, Final]):
         not charged (https://platform.openai.com/docs/guides/flex-processing). An error payload
         inside a stream is typed by its code, through the profile.
         """
-        if isinstance(exc, openai.RateLimitError):
-            retry_after = _parse_retry_after(exc.response.headers.get("retry-after"))
-            return RateLimitError(exc.response.status_code, str(exc.body), retry_after=retry_after)
-        if isinstance(exc, openai.APIStatusError):
-            return APIError(exc.response.status_code, str(exc.body))
-        if isinstance(exc, openai.APIConnectionError):
-            return transport_error(exc.__cause__ or exc, not_sent=_NOT_SENT, timeouts=_TIMEOUTS)
-        if isinstance(exc, httpx2.TransportError):  # raised while reading a stream
-            return transport_error(exc, not_sent=_NOT_SENT, timeouts=_TIMEOUTS)
+        if (mapped := _openai_errors.map_error(exc)) is not None:
+            return mapped
         if isinstance(exc, openai.APIError):
             body = exc.body if isinstance(exc.body, dict) else {}
             code, message = body.get("code"), str(body.get("message") or exc.message)

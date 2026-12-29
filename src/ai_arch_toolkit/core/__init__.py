@@ -108,7 +108,7 @@ from ai_arch_toolkit.core._server_tools import (
 )
 from ai_arch_toolkit.core._state import MergeConflictError, MergeStrategy, State, StateSnapshot
 from ai_arch_toolkit.core._step import Result, Step, StepFn
-from ai_arch_toolkit.core._step_engine import execute_step
+from ai_arch_toolkit.core._step_engine import execute_step, execute_step_sync
 from ai_arch_toolkit.core._sync import configure_sync_timeouts
 from ai_arch_toolkit.core._telemetry import TracingMiddleware
 from ai_arch_toolkit.core._tokens import (
@@ -313,6 +313,7 @@ __all__ = [
     "deprecated",
     "document",
     "execute_step",
+    "execute_step_sync",
     "execute_tool",
     "image",
     "image_generation",

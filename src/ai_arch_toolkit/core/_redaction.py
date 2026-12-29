@@ -60,7 +60,7 @@ class Redactor:
         if isinstance(value, dict):
             redacted: dict[Any, Any] = {}
             for key, item in value.items():
-                if _is_sensitive_key(key):
+                if _is_sensitive(key, item):
                     redacted[key] = self.policy.replacement
                 else:
                     redacted[key] = self._redact_value(item)
@@ -80,62 +80,153 @@ def redact(value: Any, policy: RedactionPolicy | None = None) -> Any:
     return Redactor(policy).redact(value)
 
 
-def _is_sensitive_key(key: Any) -> bool:
+# A key that contains one of these holds a secret, whatever its value.
+_SENSITIVE = (
+    "access_key",
+    "api_key",
+    "apikey",
+    "authorization",
+    "bearer",
+    "connection_string",
+    "database_url",
+    "passphrase",
+    "passwd",
+    "password",
+    "private_key",
+    "secret",
+)
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def _is_sensitive(key: Any, value: Any) -> bool:
+    """Whether a mapping's ``value`` is a secret by its ``key``: ``apiKey``, ``X-Api-Key``,
+    ``db_password``, ``authtoken``. A count of tokens (``input_tokens: 12``,
+    ``tokens: {"input": 5}``) is none."""
     if not isinstance(key, str):
         return False
-    normalized = key.lower().replace("-", "_")
-    sensitive_fragments = (
-        "api_key",
-        "apikey",
-        "authorization",
-        "bearer",
-        "client_secret",
-        "connection_string",
-        "database_url",
-        "password",
-        "private_key",
-        "secret",
-        "token",
+    name = _CAMEL.sub("_", key).lower().replace("-", "_").replace(" ", "_")
+    if any(fragment in name for fragment in _SENSITIVE):
+        return True
+    words = name.split("_")
+    if "pwd" in words or name.endswith(_SECRET_ENDS):
+        return True
+    if "token" not in _TOKENIZER.sub("", name):
+        return False
+    counts = "tokens" in name or not _COUNT_WORDS.isdisjoint(words)
+    return not (counts and _only_numbers(value))
+
+
+# What a name ends with when it holds a secret: "credential_type" and "cookie_consent" hold none.
+_SECRET_ENDS = ("cookie", "cookies", "credential", "credentials", "token")
+_COUNT_WORDS = frozenset(
+    {"budget", "cost", "count", "limit", "price", "rate", "size", "usage", "window"}
+)
+_TOKENIZER = re.compile(r"tokeni[sz][a-z]*")
+
+
+def _only_numbers(value: Any) -> bool:
+    if isinstance(value, dict):
+        value = value.values()
+    elif not isinstance(value, list | tuple):
+        return value is None or isinstance(value, bool | int | float)
+    return all(_only_numbers(item) for item in value)
+
+
+_NAMES = (
+    r"api[_-]?key|access[_-]?key|private[_-]?key|(?<!max[_-])token|secret|password|passwd|passphrase|pwd"
+    r"|credentials?"
+)
+# A value ends at a backslash only before a quote, which closes JSON inside a string.
+_VALUE = r"(?:[^\s,'\"\\}]|\\(?![\"']))+"
+_SCHEMES = (
+    r"aws4-hmac-sha256|api-?key|basic|bearer|digest|hawk|key|negotiate|ntlm|oauth|token"
+    r"|[a-z]+-token"
+)
+_KEYS = "|".join(
+    (
+        r"sk-[A-Za-z0-9_-]{10,}",  # OpenAI, Anthropic, DeepSeek
+        r"xai-[A-Za-z0-9]{20,}(?![A-Za-z0-9])",
+        r"gsk_[A-Za-z0-9]{20,}(?![A-Za-z0-9])",  # Groq
+        # Google: 35 more characters. It may end in "-", where \b never holds.
+        r"AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])",
+        r"gh[pousr]_[A-Za-z0-9]{20,}",  # GitHub
+        r"github_pat_[A-Za-z0-9_]{20,}",
+        r"glpat-[A-Za-z0-9_-]{20,}",  # GitLab
+        r"hf_[A-Za-z0-9]{20,}",  # Hugging Face
+        r"npm_[A-Za-z0-9]{30,}",
+        r"[rs]k_(?:live|test)_[A-Za-z0-9]{10,}",  # Stripe
+        r"(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Za-z])",  # AWS
+        r"xox[a-z]-[A-Za-z0-9-]{10,}",  # Slack
+        r"xapp-[A-Za-z0-9-]{10,}",
     )
-    return any(fragment in normalized for fragment in sensitive_fragments)
+)
+# A JWT starts where a word does, a dash included: else each dash of a long run starts one again.
+_JWT = r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?"
+# NAME = 100 in an environment file that only counts tokens: MAX_TOKENS, TOKEN_LIMIT.
+_COUNT = (
+    r"[A-Z0-9_]*(?:TOKENS(?:_PER_[A-Z]{1,10})?|TOKEN_(?:BUDGET|COUNT|LIMIT|SIZE|USAGE|WINDOW))"
+    r"[ \t]*=[ \t]*[0-9]+[ \t]*$"
+)
+
+# Each pattern, and what stays of its match: the groups before the secret.
+_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?"
+            r"(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)",  # one cut short, to the end
+            re.DOTALL,
+        ),
+        "",
+    ),
+    # Authorization: Basic dXNlcjpwYXNz, with the scheme kept. Without one it is a credential when
+    # it is long or has a digit: "Authorization: required" is prose.
+    (
+        re.compile(
+            r"(?i)\b(authorization\\?[\"']?\s*[:=]\s*\\?[\"']?)"
+            rf"(?:((?:{_SCHEMES})[ \t]+){_VALUE}|(?=\S{{16}}|[^\s0-9]*[0-9]){_VALUE})"
+        ),
+        r"\1\2",
+    ),
+    (re.compile(r"\b(Bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1"),
+    # In lower case "bearer" is also a word: what follows is a token when it has a digit.
+    (re.compile(r"(?i)\b(bearer\s+)(?=[a-z._~+/=-]*[0-9])[a-z0-9._~+/=-]{8,}"), r"\1"),
+    (re.compile(rf"(?<![A-Za-z0-9_])(?:{_KEYS})"), ""),
+    (re.compile(_JWT), ""),
+    (
+        re.compile(
+            r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|rediss?|amqps?)(?:\+[a-z0-9]+)?"
+            r"://[^\s'\"<>]+"
+        ),
+        "",
+    ),
+    # https://user:password@host
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,20}://)[^\s/:@'\"<>]*:[^\s/'\"<>]+(?=@)"), r"\1"),
+    (re.compile(r"(?im)^((?:[<>] ?)?(?:set-)?cookie:[ \t]*)[^\n]+"), r"\1"),
+    # export OPENAI_API_KEY=..., to the end of the line; MAX_TOKENS=100 is no secret.
+    (
+        re.compile(
+            rf"(?im)^([ \t]*(?:export[ \t]+|set[ \t]+)?(?!{_COUNT})(?=[A-Z0-9_]+[ \t]*=)[A-Z0-9_]*"
+            r"(?:API_?KEY|ACCESS_KEY|PRIVATE_KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE"
+            r"|CREDENTIAL)[A-Z0-9_]*[ \t]*=[ \t]*)([^\n#]+)"
+        ),
+        r"\1",
+    ),
+    # "password": "with spaces", in JSON or JSON inside a string
+    (
+        re.compile(
+            rf"(?i)((?:{_NAMES})\\?[\"']?\s*[:=]\s*(\\?[\"']))"
+            r"(?:(?!\2)[^\n])+(?=\2)"
+        ),
+        r"\1",
+    ),
+    (
+        re.compile(rf"(?i)((?:{_NAMES})\\?[\"']?\s*[:=]\s*\\?[\"']?){_VALUE}"),
+        r"\1",
+    ),
+)
 
 
 def _redact_text(text: str, replacement: str) -> str:
-    result = text
-    patterns = (
-        (
-            re.compile(
-                r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
-                re.DOTALL,
-            ),
-            replacement,
-        ),
-        (re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+"), f"Bearer {replacement}"),
-        (re.compile(r"\bsk-[A-Za-z0-9_-]{10,}\b"), replacement),
-        # Provider keys by their prefix: xAI (xai-), Groq (gsk_) and Google (AIza and 35 more
-        # characters). The end is a lookahead: a Google key may end in "-", where \b never holds.
-        (re.compile(r"\bxai-[A-Za-z0-9]{20,}(?![A-Za-z0-9])"), replacement),
-        (re.compile(r"\bgsk_[A-Za-z0-9]{20,}(?![A-Za-z0-9])"), replacement),
-        (re.compile(r"\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])"), replacement),
-        (
-            re.compile(r"\b(?:postgresql|postgres|mysql|mongodb|redis)://[^\s'\"<>]+"),
-            replacement,
-        ),
-        (
-            re.compile(
-                r"(?im)^([A-Z0-9_]*(?:API_KEY|TOKEN|SECRET|PASSWORD|PRIVATE_KEY)"
-                r"[A-Z0-9_]*\s*=\s*)([^\n#]+)"
-            ),
-            rf"\1{replacement}",
-        ),
-        (
-            re.compile(
-                r"(?i)\b(api[_-]?key|token|secret|password|private[_-]?key)"
-                r"(\s*[:=]\s*)(['\"]?)[^\s,'\"}]+"
-            ),
-            rf"\1\2\3{replacement}",
-        ),
-    )
-    for pattern, substitute in patterns:
-        result = pattern.sub(substitute, result)
-    return result
+    for pattern, kept in _PATTERNS:
+        text = pattern.sub(lambda match, kept=kept: match.expand(kept) + replacement, text)
+    return text

@@ -803,15 +803,24 @@ class TestCountTokens:
 # ---------------------------------------------------------------------------
 
 
-def _batch_client(endpoint: str, *lines: dict[str, Any]) -> MagicMock:
+def _batch_client(
+    endpoint: str, *lines: dict[str, Any], failed: tuple[dict[str, Any], ...] = ()
+) -> MagicMock:
     client = MagicMock()
     client.files.create = AsyncMock(return_value=MagicMock(id="file-abc"))
+    files = {"file-out": lines, "file-err": failed}
     client.files.content = AsyncMock(
-        return_value=MagicMock(text="\n".join(json.dumps(line) for line in lines))
+        side_effect=lambda name: MagicMock(text="\n".join(map(json.dumps, files[name])))
     )
     client.batches.create = AsyncMock(return_value=MagicMock(id="batch-1"))
     client.batches.retrieve = AsyncMock(
-        return_value=MagicMock(endpoint=endpoint, output_file_id="file-out", status="in_progress")
+        return_value=MagicMock(
+            endpoint=endpoint,
+            output_file_id="file-out" if lines else None,
+            error_file_id="file-err" if failed else None,
+            errors=None,
+            status="in_progress",
+        )
     )
     return client
 
@@ -869,6 +878,42 @@ class TestBatch:
         )
         # The SDK's response: the turn replays its reasoning like a call's.
         assert isinstance(result.response.raw, SDKResponse)
+
+    async def test_the_failed_requests_of_a_batch_are_results_too(self):
+        # RD03: OpenAI writes them to a file of their own.
+        refused = {"status_code": 400, "body": {"error": {"message": "bad schema"}}}
+        expired = {"code": "batch_expired", "message": "too late"}
+        client = _batch_client(
+            "/v1/responses",
+            failed=(
+                {"custom_id": "a", "response": refused, "error": None},
+                {"custom_id": "b", "response": None, "error": expired},
+            ),
+        )
+
+        a, b = await _provider("gpt-6-luna", client).batch_results("batch-1")
+
+        assert (a.custom_id, a.response) == ("a", None)
+        assert a.error is not None and "bad schema" in a.error
+        assert b.error is not None and "batch_expired" in b.error
+
+    async def test_an_answer_that_cannot_be_read_is_its_own_error(self):
+        # RD04: it raised, and the good answers beside it were lost.
+        chat = {
+            "id": "chatcmpl-1",
+            "model": "gpt-4o",
+            "choices": [{"message": {"content": "Hi"}, "finish_reason": "stop"}],
+        }
+        client = _batch_client(
+            "/v1/chat/completions",
+            {"custom_id": "bad", "response": {"body": {"choices": 7}}},
+            {"custom_id": "good", "response": {"body": chat}},
+        )
+
+        bad, good = await _provider("gpt-4o", client).batch_results("batch-1")
+
+        assert bad.error is not None and "unreadable" in bad.error
+        assert good.response is not None and good.response.text == "Hi"
 
     async def test_a_batch_submitted_to_chat_completions_still_reads(self):
         body = {

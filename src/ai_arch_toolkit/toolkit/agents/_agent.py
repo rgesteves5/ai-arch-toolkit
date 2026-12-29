@@ -24,8 +24,10 @@ from ai_arch_toolkit.toolkit.flow._flow import (
     FlowEvent,
     FlowResult,
     nested_result,
+    nested_scope,
     nested_state,
 )
+from ai_arch_toolkit.toolkit.flow._scope import apply_scope
 
 __all__ = ["Agent", "AgentExecution", "AgentResult", "SyncAgentExecution"]
 
@@ -171,7 +173,8 @@ class Agent:
                 earlier step left (``lambda snap: f"Review this: {snap['answer']}"``). Without
                 it, the task is the outer state's ``"task"``, or the last user message of its
                 ``"messages"``; a strategy that reads a conversation (``react``, ``completion``)
-                takes ``"messages"`` whole when there is one.
+                takes ``"messages"`` whole when there is one, with the ``"task"`` asked at its
+                end unless it is what the conversation is waiting for.
         """
         flow = self._flow
 
@@ -188,14 +191,19 @@ class Agent:
             artifacts = {ANSWER: text, RESPONSE: response} if answered else {}
             return nested_result(flow_result, text, artifacts)
 
-        return Step(name=name or flow.name, fn=run_agent, scope=flow.scope)
+        return Step(name=name or flow.name, fn=run_agent, scope=nested_scope(flow))
 
     def _state_from(self, snapshot: StateSnapshot) -> dict[str, Any]:
         """The agent's initial state for the task an outer flow's state holds."""
         conversation = snapshot.get(MESSAGES)
         content = snapshot.get(TASK)
+        asked = _last_question(conversation or ())
+        if content is None and asked is None and self._flow.scope is not None:
+            # A task the flow's own scope computes: its steps see it, this one does not.
+            content = apply_scope(snapshot, self._flow.scope).get(TASK)
+        waiting = content in (None, asked) and not _is_answered(conversation or ())
         if content is None:
-            content = _last_question(conversation or ())
+            content = asked
         if content is None:
             raise KeyError(
                 f"the agent finds no task: the state has no {TASK!r}, nor a user message in "
@@ -204,7 +212,8 @@ class Agent:
             )
         state = self._make_state(content)
         if conversation and state.get(MESSAGES) == [user(content)]:
-            state[MESSAGES] = list(conversation)  # it reads a conversation: it takes it whole
+            # It reads a conversation: it takes it whole, and the task after it.
+            state[MESSAGES] = [*conversation, *([] if waiting else [user(content)])]
         return state
 
 
@@ -212,6 +221,11 @@ def _last_question(conversation: Sequence[Mapping[str, Any]]) -> Content | None:
     """The content of the last user message, or ``None`` without one."""
     asked = (message["content"] for message in reversed(conversation) if _is_user(message))
     return next(asked, None)
+
+
+def _is_answered(conversation: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether a conversation ends in the assistant's words: nothing in it waits for an answer."""
+    return bool(conversation) and conversation[-1].get("role") == "assistant"
 
 
 def _is_user(message: Mapping[str, Any]) -> bool:

@@ -21,13 +21,7 @@ from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from typing import Any, Literal, cast, get_args
 
 from ai_arch_toolkit.core._batch import BatchResult
-from ai_arch_toolkit.core._content import (
-    CachePart,
-    DocumentPart,
-    ImagePart,
-    _encode_b64,
-    _is_url,
-)
+from ai_arch_toolkit.core._content import DocumentPart, ImagePart
 from ai_arch_toolkit.core._exceptions import (
     APIError,
     ProviderError,
@@ -36,7 +30,17 @@ from ai_arch_toolkit.core._exceptions import (
     ResponseError,
 )
 from ai_arch_toolkit.core._middleware import Request
+from ai_arch_toolkit.core._parts import (
+    assistant_text,
+    content_parts,
+    data_url,
+    json_text,
+    part_text,
+    result_text,
+    web_url,
+)
 from ai_arch_toolkit.core._pricing import _estimate_response_cost
+from ai_arch_toolkit.core._providers import _openai_errors
 from ai_arch_toolkit.core._providers._base import (
     BaseProvider,
     CallPieces,
@@ -44,7 +48,6 @@ from ai_arch_toolkit.core._providers._base import (
     LoopAwareClientCache,
     Options,
     Prepared,
-    _parse_retry_after,
     named_calls,
     on_request,
     parse_options,
@@ -53,7 +56,6 @@ from ai_arch_toolkit.core._providers._base import (
     refused_or_unread,
     strict_schema,
     system_content_text,
-    transport_error,
 )
 from ai_arch_toolkit.core._providers._imports import require_sdk
 from ai_arch_toolkit.core._response import (
@@ -67,7 +69,6 @@ from ai_arch_toolkit.core._response import (
 )
 
 with require_sdk("openai"):
-    import httpx2  # the openai SDK's transport
     import openai
     from openai.lib.streaming.chat import ChatCompletionStreamState
     from openai.types.chat import (
@@ -114,8 +115,6 @@ _FORWARDED = frozenset(
 _EFFORTS = frozenset(value for value in get_args(get_args(ReasoningEffort)[0]))
 
 # Failures before the request reached the server; any other transport failure may be billed.
-_NOT_SENT = (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout)
-_TIMEOUTS = (httpx2.TimeoutException, openai.APITimeoutError)
 
 
 # ---------------------------------------------------------------------------
@@ -125,25 +124,21 @@ _TIMEOUTS = (httpx2.TimeoutException, openai.APITimeoutError)
 
 def _content_to_sdk(content: Any) -> list[ChatCompletionContentPartParam] | str:
     """User content as Chat Completions content parts, or a plain string."""
-    if isinstance(content, str):
-        return content
-    if not isinstance(content, list):
-        return str(content)
-    return [_part(part) for part in content]
+    parts = content_parts(content)
+    return parts if isinstance(parts, str) else [_part(part) for part in parts]
 
 
 def _part(part: Any) -> ChatCompletionContentPartParam:
     if isinstance(part, ImagePart):
-        url = part.source if _is_url(part.source) else None
-        if not isinstance(url, str):
-            url = f"data:{part.media_type};base64,{_encode_b64(part.source)}"
-        return {"type": "image_url", "image_url": {"url": url}}
+        return {"type": "image_url", "image_url": {"url": web_url(part) or data_url(part)}}
     if isinstance(part, DocumentPart):
-        data = f"data:{part.media_type};base64,{_encode_b64(part.source)}"
-        return {"type": "file", "file": {"filename": part.name or "document", "file_data": data}}
-    if isinstance(part, CachePart):
-        return {"type": "text", "text": part.content}  # caching is automatic here
-    return {"type": "text", "text": part if isinstance(part, str) else str(part)}
+        if web_url(part) is not None:
+            raise RequestError(
+                "Chat Completions takes a document's bytes, not its web URL: pass its bytes"
+            )
+        name = part.name or "document"
+        return {"type": "file", "file": {"filename": name, "file_data": data_url(part)}}
+    return {"type": "text", "text": part_text(part)}  # a cache() part too: caching is automatic
 
 
 def _tool_calls(msg: dict[str, Any]) -> list[ChatCompletionMessageFunctionToolCallParam]:
@@ -153,7 +148,7 @@ def _tool_calls(msg: dict[str, Any]) -> list[ChatCompletionMessageFunctionToolCa
             "type": "function",
             "function": {
                 "name": call.get("name", ""),
-                "arguments": json.dumps(call.get("input", {})),
+                "arguments": json_text(call.get("input", {})),
             },
         }
         for call in msg.get("tool_calls") or []
@@ -164,7 +159,7 @@ def _assistant(msg: dict[str, Any]) -> ChatCompletionAssistantMessageParam:
     content = msg.get("content")
     message: ChatCompletionAssistantMessageParam = {
         "role": "assistant",
-        "content": content if isinstance(content, str) or content is None else str(content),
+        "content": None if content is None else assistant_text(content),
     }
     if calls := _tool_calls(msg):
         message["tool_calls"] = calls
@@ -175,7 +170,7 @@ def _message(msg: dict[str, Any]) -> ChatCompletionMessageParam:
     """One neutral message on the wire; ``tool_use_id`` marks a tool result."""
     role = msg.get("role", "user")
     if msg.get("tool_use_id"):
-        content = str(msg.get("content", ""))
+        content = result_text(msg.get("content", ""), "Chat Completions")
         return {"role": "tool", "tool_call_id": msg["tool_use_id"], "content": content}
     if role in ("system", "developer"):
         text = system_content_text(msg.get("content", ""))
@@ -286,6 +281,31 @@ def _reasoning_text(obj: Any) -> str:
     return ""
 
 
+def _failed_answer(completion: Any) -> ProviderError:
+    """The error of a completion with no answer: some servers report a failure (no credit left,
+    their own provider down) in the body of a 200, at its top or in its choice."""
+    found = getattr(completion, "error", None)
+    if not found and completion.choices:
+        found = completion.choices[0].error
+    usage = _extract_usage(completion.usage) if completion.usage else None
+    if not isinstance(found, Mapping):
+        return ResponseError(f"the answer has no choices (error: {found})", usage=usage)
+    return _reported_error(found.get("code"), str(found.get("message") or dict(found)), usage)
+
+
+def _reported_error(code: object, message: str, usage: Usage | None = None) -> ProviderError:
+    """An error a server reported inside a 200, by its code when that is an HTTP error status.
+
+    A 429 too may be billed there: the server may have answered in part before it.
+    """
+    status = int(code) if isinstance(code, int | str) and str(code).isdecimal() else 0
+    if status == 429:
+        return RateLimitError(status, message, delivery="indeterminate", usage=usage)
+    if 400 <= status < 600:
+        return APIError(status, message, usage=usage)
+    return ResponseError(f"the server reported an error: {message}", usage=usage)
+
+
 def _parse_sdk_response(
     completion: Any,
     model: str,
@@ -294,8 +314,8 @@ def _parse_sdk_response(
 ) -> Response:
     """Convert a ``ChatCompletion`` to our ``Response`` (the base adds usage and cost)."""
     choices = completion.choices or []
-    if not choices:
-        return Response(raw=completion, model=model)
+    if not choices or getattr(choices[0], "error", None):
+        raise _failed_answer(completion)
 
     choice = choices[0]
     message = choice.message
@@ -389,29 +409,42 @@ async def batch_status(client: openai.AsyncOpenAI, batch_id: str) -> str:
 async def batch_output(
     client: openai.AsyncOpenAI, batch_id: str
 ) -> tuple[str, list[dict[str, Any]]]:
-    """The batch's endpoint and the entries of its output file (none before it has one)."""
+    """The batch's endpoint and the entries of its output file and of its error file, which holds
+    the requests that failed or expired (none before it has one;
+    https://developers.openai.com/api/docs/guides/batch)."""
     batch = await client.batches.retrieve(batch_id)
-    if not batch.output_file_id:
-        return batch.endpoint, []
-    content = await client.files.content(batch.output_file_id)
-    return batch.endpoint, [json.loads(line) for line in content.text.splitlines() if line.strip()]
+    if batch.errors is not None and batch.errors.data:
+        logger.warning("batch %s was refused: %s", batch_id, batch.errors.data)
+    entries: list[dict[str, Any]] = []
+    for file_id in (batch.output_file_id, batch.error_file_id):
+        if file_id:
+            content = await client.files.content(file_id)
+            entries += [json.loads(line) for line in content.text.splitlines() if line.strip()]
+    return batch.endpoint, entries
 
 
 def batch_results(
     entries: list[dict[str, Any]], parse: Callable[[dict[str, Any]], Response]
 ) -> list[BatchResult]:
     """One result per output entry: its error, or its body read by ``parse``."""
-    results: list[BatchResult] = []
-    for entry in entries:
-        custom_id = entry.get("custom_id", "")
-        body = (entry.get("response") or {}).get("body")
-        if error := entry.get("error"):
-            results.append(BatchResult(custom_id=custom_id, error=str(error)))
-        elif body:
-            results.append(BatchResult(custom_id=custom_id, response=parse(body)))
-        else:
-            results.append(BatchResult(custom_id=custom_id, error="empty response"))
-    return results
+    return [_batch_result(entry, parse) for entry in entries]
+
+
+def _batch_result(
+    entry: dict[str, Any], parse: Callable[[dict[str, Any]], Response]
+) -> BatchResult:
+    """A failed request, or one whose answer cannot be read, is its own error: never the
+    batch's."""
+    custom_id = entry.get("custom_id", "")
+    body = (entry.get("response") or {}).get("body") or {}
+    if error := entry.get("error") or body.get("error"):
+        return BatchResult(custom_id=custom_id, error=str(error))
+    if not body:
+        return BatchResult(custom_id=custom_id, error="empty response")
+    try:
+        return BatchResult(custom_id=custom_id, response=parse(body))
+    except Exception as unread:
+        return BatchResult(custom_id=custom_id, error=f"unreadable response: {unread}")
 
 
 def chat_batch_response(body: dict[str, Any], model: str) -> Response:
@@ -481,15 +514,16 @@ class OpenAICompatibleProvider(
         return Prepared(params, output_schema=options.output_schema)
 
     def _reasoning(self, params: Params, options: Options) -> None:
-        """``reasoning_effort`` with ``thinking`` (the effort given, else ``"high"``), any the
-        SDK names: what another server's model takes is its own."""
+        """``reasoning_effort``: the effort given, which applies on its own as on the other
+        providers, else ``"high"`` with ``thinking``. Any the SDK names: what another server's
+        model takes is its own."""
         if options.thinking_budget:
             warnings.warn(
                 "thinking_budget is not supported by OpenAI (only reasoning_effort string), "
                 "ignoring",
                 stacklevel=5,
             )
-        if not options.thinking:
+        if not options.thinking and options.thinking_effort is None:
             return
         effort = options.thinking_effort or "high"
         if effort not in _EFFORTS:
@@ -542,17 +576,10 @@ class OpenAICompatibleProvider(
         charged (https://platform.openai.com/docs/guides/flex-processing); every other failure
         after dispatch stays indeterminate.
         """
-        if isinstance(exc, openai.RateLimitError):
-            retry_after = _parse_retry_after(exc.response.headers.get("retry-after"))
-            return RateLimitError(exc.response.status_code, str(exc.body), retry_after=retry_after)
-        if isinstance(exc, openai.APIStatusError):
-            return APIError(exc.response.status_code, str(exc.body))
-        if isinstance(exc, openai.APIConnectionError):
-            return transport_error(exc.__cause__ or exc, not_sent=_NOT_SENT, timeouts=_TIMEOUTS)
-        if isinstance(exc, httpx2.TransportError):  # raised while reading a stream
-            return transport_error(exc, not_sent=_NOT_SENT, timeouts=_TIMEOUTS)
+        if (mapped := _openai_errors.map_error(exc)) is not None:
+            return mapped
         if isinstance(exc, openai.APIError):  # an error event inside the stream
-            return ResponseError(f"the stream reported an error: {exc.message}")
+            return _reported_error(exc.code, exc.message)
         return refused_or_unread(exc, sent=sent)
 
     # ------------------------------------------------------------------
@@ -603,8 +630,8 @@ def _tools(params: Params, tools: list[dict[str, Any]] | None, options: Options)
         )
     if tools:
         params["tools"] = [_tool_to_sdk(tool) for tool in tools]
-    if options.tool_choice is not None:
-        params["tool_choice"] = _tool_choice(options.tool_choice)
+        if options.tool_choice is not None:  # one without tools is a 400
+            params["tool_choice"] = _tool_choice(options.tool_choice)
 
 
 def _format(params: Params, options: Options) -> None:

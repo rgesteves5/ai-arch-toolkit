@@ -32,7 +32,8 @@ Supported:
     - Whitelisted functions: len, sorted, reversed, sum, min, max, abs, round,
       range, enumerate, zip, all, any, int, float, str, bool, list, tuple,
       set, dict, type, isinstance, ord, chr, map, filter, print, hash,
-      math.gcd, math.lcm, math.isqrt, math.factorial, math.comb, math.perm
+      gcd, lcm, isqrt, factorial, comb, perm
+    - The modules re (findall, match, search, split, sub) and math (all of it), already there
 
 Blocked:
     - Imports (import, from...import)
@@ -98,6 +99,100 @@ _COMPARE_OPS: dict[type, Any] = {
     ast.IsNot: operator.is_not,
 }
 
+# Max values to prevent resource exhaustion. One operation refuses a result past them before it
+# makes it: big integers and long texts are built in C, where no timeout stops them.
+_MAX_RANGE = 10_000
+_MAX_COLLECTION = 10_000
+_MAX_POWER = 1000
+_MAX_STATEMENTS = 100
+_MAX_FOR_ITERATIONS = 10_000
+_MAX_BITS = 300_000  # of an integer: some 90 000 digits
+_MAX_ITEMS = 100_000  # of a list or tuple an operation makes
+_MAX_CHARS = 1_000_000  # of a text one makes
+_MAX_SHOWN = 1_000_000  # values, those inside others included, of what is printed
+
+
+class _Refused(ValueError):
+    """A program the sandbox will not run: a node, name, attribute or size it does not allow.
+
+    Not an error of the program itself (``1/0``, an unknown name), which is its output.
+    """
+
+
+def _refuse_bits(bits: float) -> None:
+    if bits > _MAX_BITS:
+        raise _Refused(f"Number too large: over {_MAX_BITS} bits")
+
+
+def _refuse_length(length: int, of: object) -> None:
+    text = isinstance(of, str | bytes)
+    if length > (_MAX_CHARS if text else _MAX_ITEMS):
+        kind = "Text" if text else "Collection"
+        raise _Refused(f"{kind} too large: {length}")
+
+
+def _log2(number: float) -> float:
+    """The bits of ``number!``."""
+    return math.lgamma(number + 1) / math.log(2)
+
+
+def _range(*args: Any) -> range:
+    made = range(*args)
+    size = (made.stop - made.start) // made.step
+    if size > _MAX_RANGE:
+        raise _Refused(f"range too large: {size}")
+    return made
+
+
+def _factorial(n: Any) -> int:
+    if isinstance(n, int) and n > 1:
+        _refuse_bits(_log2(n))
+    return math.factorial(n)
+
+
+def _comb(n: Any, k: Any) -> int:
+    if isinstance(n, int) and isinstance(k, int) and 0 < k < n:
+        fewer = min(k, n - k)
+        _refuse_bits(min(_log2(n) - _log2(k) - _log2(n - k), fewer * math.log2(n)))
+    return math.comb(n, k)
+
+
+def _perm(n: Any, k: Any = None) -> int:
+    if isinstance(n, int) and isinstance(k, int | None) and n > 1:
+        _refuse_bits(min(_log2(n), (n if k is None else k) * math.log2(n)))
+    return math.perm(n, k)
+
+
+def _prod(values: Any, *, start: Any = 1) -> Any:
+    factors = list(values)
+    _refuse_bits(sum(v.bit_length() for v in (start, *factors) if isinstance(v, int)))
+    return math.prod(factors, start=start)
+
+
+def _sum(values: Any, /, start: Any = 0) -> Any:
+    if isinstance(start, list | tuple):
+        values = list(values)
+        _refuse_length(
+            len(start) + sum(len(v) for v in values if isinstance(v, list | tuple)), start
+        )
+    return sum(values, start)
+
+
+def _type(value: Any) -> Any:
+    kind = type(value)
+    return _GUARDED_TYPES.get(kind, kind)
+
+
+def _isinstance(value: Any, kinds: Any) -> bool:
+    kinds = kinds if isinstance(kinds, tuple) else (kinds,)
+    return isinstance(value, tuple(_REAL_TYPES.get(kind, kind) for kind in kinds))
+
+
+# The types whose own call has no size limit, and the function the program gets for each: its name
+# still works where a type is expected (``type(x) == range``, ``isinstance(x, range)``).
+_GUARDED_TYPES: dict[Any, Any] = {range: _range, type: _type}
+_REAL_TYPES: dict[Any, Any] = {guarded: kind for kind, guarded in _GUARDED_TYPES.items()}
+
 _SAFE_FUNCTIONS: dict[str, Any] = {
     # types / constructors
     "int": int,
@@ -108,17 +203,17 @@ _SAFE_FUNCTIONS: dict[str, Any] = {
     "tuple": tuple,
     "set": set,
     "dict": dict,
-    "type": type,
+    "type": _type,
     # collections
     "len": len,
     "sorted": sorted,
     "reversed": lambda x: list(reversed(x)),
-    "sum": sum,
+    "sum": _sum,
     "min": min,
     "max": max,
     "abs": abs,
     "round": round,
-    "range": range,
+    "range": _range,
     "enumerate": lambda x: list(enumerate(x)),
     "zip": lambda *a: list(zip(*a, strict=False)),
     "map": map,
@@ -126,7 +221,7 @@ _SAFE_FUNCTIONS: dict[str, Any] = {
     # logic
     "all": all,
     "any": any,
-    "isinstance": isinstance,
+    "isinstance": _isinstance,
     "hash": hash,
     # string
     "ord": ord,
@@ -135,10 +230,14 @@ _SAFE_FUNCTIONS: dict[str, Any] = {
     "gcd": math.gcd,
     "lcm": math.lcm,
     "isqrt": math.isqrt,
-    "factorial": math.factorial,
-    "comb": math.comb,
-    "perm": math.perm,
+    "factorial": _factorial,
+    "comb": _comb,
+    "perm": _perm,
 }
+# The math module, as the program reads it: its functions and its constants.
+_MATH: dict[str, Any] = {
+    name: value for name, value in vars(math).items() if not name.startswith("_")
+} | {"factorial": _factorial, "comb": _comb, "perm": _perm, "prod": _prod}
 
 # Safe methods that can be called on objects via attribute access
 _SAFE_STR_METHODS: set[str] = {
@@ -278,12 +377,6 @@ _BLOCKED_FUNCTIONS: set[str] = {
     "super",
 }
 
-# Max values to prevent resource exhaustion
-_MAX_RANGE = 10_000
-_MAX_COLLECTION = 10_000
-_MAX_POWER = 1000
-_MAX_STATEMENTS = 100
-_MAX_FOR_ITERATIONS = 10_000
 # What a cell shows at most: what it printed, then its value or its error (T09).
 _MAX_OUTPUT = 20_000
 _PRINT_LESS = (
@@ -296,8 +389,53 @@ _PRINT_LESS = (
 # What attribute access may reach: a safe method of a builtin value, or a re function
 # ---------------------------------------------------------------------------
 
+
+def _padded(name: str) -> Any:
+    """``str.name`` (one that pads to a width), refusing a width past ``_MAX_CHARS``."""
+    method = vars(str)[name]
+
+    def pad(self: str, width: Any, *fill: Any) -> str:
+        if isinstance(width, int):
+            _refuse_length(width, self)
+        return method(self, width, *fill)
+
+    pad.__name__ = name
+    return pad
+
+
+def _join(self: str, parts: Any, /) -> str:
+    parts = list(parts)
+    size = sum(len(part) for part in parts if isinstance(part, str))
+    _refuse_length(size + len(self) * max(len(parts) - 1, 0), self)
+    return self.join(parts)
+
+
+def _replace(self: str, old: Any, new: Any, /, count: Any = -1) -> str:
+    if isinstance(old, str) and isinstance(new, str) and len(new) > len(old):
+        _refuse_length(len(self) + self.count(old) * (len(new) - len(old)), self)
+    return self.replace(old, new, count)
+
+
+def _extend(self: list[Any], values: Any, /) -> None:
+    values = list(values)
+    _refuse_length(len(self) + len(values), self)
+    self.extend(values)
+
+
+_join.__name__, _replace.__name__, _extend.__name__ = "join", "replace", "extend"
+# The methods one call of which can make a value far larger than what it is given.
+_GUARDED_METHODS: dict[tuple[type, str], Any] = {
+    **{(str, name): _padded(name) for name in ("center", "ljust", "rjust", "zfill")},
+    (str, "join"): _join,
+    (str, "replace"): _replace,
+    (list, "extend"): _extend,
+}
+
 _METHODS: tuple[tuple[type, dict[str, Any]], ...] = tuple(
-    (kind, {name: vars(kind)[name] for name in sorted(names)})
+    (
+        kind,
+        {name: _GUARDED_METHODS.get((kind, name), vars(kind)[name]) for name in sorted(names)},
+    )
     for kind, names in (
         (str, _SAFE_STR_METHODS),
         (list, _SAFE_LIST_METHODS),
@@ -313,9 +451,12 @@ _RE_FUNCTIONS: dict[str, Any] = {
 
 
 def _method(owner: object, name: str) -> Any:
-    """``owner.name`` when it is allowed (a bound safe method or a re function), else ``None``."""
+    """``owner.name`` when it is allowed (a bound safe method, a re function, or what math has),
+    else ``None``."""
     if owner is re:
         return _RE_FUNCTIONS.get(name)
+    if owner is math:
+        return _MATH.get(name)
     for kind, methods in _METHODS:
         if isinstance(owner, kind) and name in methods:
             return methods[name].__get__(owner, kind)
@@ -334,11 +475,28 @@ _SUBSET = (
 )
 
 
-class _Refused(ValueError):
-    """A program the sandbox will not run: a node, name, attribute or size it does not allow.
+def _shown(value: Any) -> str:
+    """``str(value)``, refused when it holds more than ``_MAX_SHOWN`` values: a short program can
+    nest a few lists into a text of gigabytes."""
+    count, inside = 0, [value]
+    while inside:
+        held = inside.pop()
+        if not isinstance(held, list | tuple | set | dict):
+            continue
+        count += len(held)
+        if count > _MAX_SHOWN:
+            raise _Refused(f"Too much to show: over {_MAX_SHOWN} values")
+        inside += [*held, *held.values()] if isinstance(held, dict) else held
+    return str(value)
 
-    Not an error of the program itself (``1/0``, an unknown name), which is its output.
-    """
+
+def _said(error: Exception) -> str:
+    """An error of the program, in words: Python's, but for those it says too little in."""
+    if isinstance(error, KeyError):
+        return f"no key {error}"
+    if isinstance(error, MemoryError):
+        return "out of memory"
+    return str(error) or type(error).__name__
 
 
 class _SafeEvaluator:
@@ -358,7 +516,7 @@ class _SafeEvaluator:
 
     def _print(self, *args: Any, sep: str = " ", end: str = "\n") -> None:
         """Capture print output into buffer instead of real stdout."""
-        self.printed.add(sep.join(str(a) for a in args) + end)
+        self.printed.add(sep.join(map(_shown, args)) + end)
 
     def get_result(self, error: str | None = None) -> str:
         """What the cell shows: what it printed, then its last value or ``error``, within
@@ -367,7 +525,7 @@ class _SafeEvaluator:
         if error is not None:
             after.add(f"Error: {error}")
         elif self._last_expr_value is not None:
-            after.add(str(self._last_expr_value))
+            after.add(_shown(self._last_expr_value))
         printed, value = fit((self.printed, after), limit=_MAX_OUTPUT, rest=_PRINT_LESS)
         printed = printed.rstrip("\n")
         # Whether there is a value, not its length: an empty string shows as one.
@@ -566,18 +724,21 @@ class _SafeEvaluator:
             raise _Refused("Keyword unpacking (**) is not supported")
         args = [self._eval_expr(a) for a in node.args]
         kwargs = {kw.arg: self._eval_expr(kw.value) for kw in node.keywords if kw.arg}
-        if func is range:
-            _check_range(args)
         return func(*args, **kwargs)
 
     def _vetted(self, func: object) -> bool:
-        """Whether ``func`` is one the evaluator hands out: a safe function, ``print``, a re
-        function, or a safe method bound to a builtin value."""
-        known = (self._print_function, *_SAFE_FUNCTIONS.values(), *_RE_FUNCTIONS.values())
+        """Whether ``func`` is one the evaluator hands out: a safe function, ``print``, a re or
+        math function, or a safe method bound to a builtin value."""
+        known = (
+            self._print_function,
+            *_SAFE_FUNCTIONS.values(),
+            *_RE_FUNCTIONS.values(),
+            *_MATH.values(),
+        )
         if any(func is callable_ for callable_ in known):
             return True
         return (
-            isinstance(func, types.BuiltinMethodType)
+            isinstance(func, types.BuiltinMethodType | types.MethodType)
             and _method(func.__self__, func.__name__) is not None
         )
 
@@ -649,18 +810,30 @@ def _binary(op: ast.operator, left: Any, right: Any) -> Any:
         raise _Refused(f"Unsupported binary op: {type(op).__name__}")
     if isinstance(op, ast.Pow) and isinstance(right, (int, float)) and abs(right) > _MAX_POWER:
         raise _Refused(f"Exponent too large: {right}")
+    _check_growth(op, left, right)
     return op_fn(left, right)
 
 
-def _check_range(args: list[Any]) -> None:
-    """Refuse a ``range`` longer than ``_MAX_RANGE``."""
-    if len(args) == 1 and isinstance(args[0], int) and args[0] > _MAX_RANGE:
-        raise _Refused(f"range too large: {args[0]}")
-    if len(args) >= 2:
-        start = args[0] if isinstance(args[0], int) else 0
-        stop = args[1] if isinstance(args[1], int) else 0
-        if abs(stop - start) > _MAX_RANGE:
-            raise _Refused(f"range too large: {abs(stop - start)}")
+_SEQUENCES = (str, bytes, list, tuple)
+
+
+def _check_growth(op: ast.operator, left: Any, right: Any) -> None:
+    """Refuse an operation whose result is too large, before it is made."""
+    if isinstance(left, int) and isinstance(right, int):
+        match op:
+            case ast.Mult():
+                _refuse_bits(left.bit_length() + right.bit_length())
+            case ast.LShift():
+                _refuse_bits(left.bit_length() + right)
+            case ast.Pow() if right > 0:
+                _refuse_bits(left.bit_length() * right)
+        return
+    if isinstance(op, ast.Mult):
+        for sequence, times in ((left, right), (right, left)):
+            if isinstance(sequence, _SEQUENCES) and isinstance(times, int):
+                _refuse_length(len(sequence) * times, sequence)
+    if isinstance(op, ast.Add) and isinstance(left, _SEQUENCES) and isinstance(right, type(left)):
+        _refuse_length(len(left) + len(right), left)
 
 
 # The nodes the evaluator runs: anything else is refused (see the module docstring).
@@ -721,7 +894,8 @@ def python_repl(code: str) -> str:
         python_repl("for x in [1,2,3]: print(x)")  → "1\\n2\\n3"
 
     Supports: variables, for loops, if/else, comprehensions, string/list/dict/set
-    methods, regex (re), and math. No imports, no file access, no while loops.
+    methods, and the re and math modules, which are there without an import. No imports,
+    no file access, no while loops.
 
     An error of the program (``1/0``, a syntax error, an unknown name) is its output:
     ``"Error: ..."``, after what it printed. An output over 20,000 characters shows its start and
@@ -736,7 +910,7 @@ def python_repl(code: str) -> str:
             ``details["output"]`` holds what it printed before.
     """
     evaluator = _SafeEvaluator()
-    evaluator.scope["re"] = re
+    evaluator.scope |= {"re": re, "math": math}
     try:
         try:
             tree = ast.parse(code, mode="eval")
@@ -756,11 +930,11 @@ def python_repl(code: str) -> str:
         ValueError,
         TypeError,
         SyntaxError,
-        ZeroDivisionError,
-        OverflowError,
-        KeyError,
-        IndexError,
+        ArithmeticError,
+        LookupError,
         AttributeError,
         RuntimeError,
+        MemoryError,
+        re.PatternError,
     ) as e:
-        return evaluator.get_result(error=str(e))
+        return evaluator.get_result(error=_said(e))

@@ -15,16 +15,19 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, cast
 
-import openai
-from openai.types import ImagesResponse
-from openai.types.image_edit_params import ImageEditParamsNonStreaming
-from openai.types.image_generate_params import ImageGenerateParamsNonStreaming
-
 from ai_arch_toolkit.core._exceptions import RequestError
 from ai_arch_toolkit.core._images import ImageRequest
 from ai_arch_toolkit.core._middleware import Request
-from ai_arch_toolkit.core._providers._base import image_bytes, image_media_type, image_prompt
+from ai_arch_toolkit.core._parts import image_media_type, media_bytes, media_type
+from ai_arch_toolkit.core._providers._base import image_prompt
+from ai_arch_toolkit.core._providers._imports import require_sdk
 from ai_arch_toolkit.core._response import GeneratedImage, Response, Usage
+
+with require_sdk("openai"):
+    import openai
+    from openai.types import ImagesResponse
+    from openai.types.image_edit_params import ImageEditParamsNonStreaming
+    from openai.types.image_generate_params import ImageGenerateParamsNonStreaming
 
 # Every size is sent in steps of 16 pixels, which OpenAI requires and Meta counts in.
 _STEP = 16
@@ -166,12 +169,25 @@ def image_size(options: ImageRequest, rules: ImageModel) -> str | None:
     width, height = math.sqrt(pixels * ratio), math.sqrt(pixels / ratio)
     scale = min(1.0, limits.max_edge / max(width, height)) if limits.max_edge else 1.0
     w, h = _rounded(width * scale), _rounded(height * scale)
-    # Rounding can step past a limit; the way back brings the edges closer, within the ratio's.
+    # Rounding can step past a limit; the way back moves the edge that keeps the ratio closer.
     while w * h > limits.max_pixels:
-        w, h = (w - _STEP, h) if w >= h else (w, h - _STEP)
+        w, h = _closer(ratio, limits, (w - _STEP, h), (w, h - _STEP))
     while w * h < limits.min_pixels:
-        w, h = (w, h + _STEP) if w >= h else (w + _STEP, h)
+        w, h = _closer(ratio, limits, (w + _STEP, h), (w, h + _STEP))
     return f"{w}x{h}"
+
+
+def _closer(
+    ratio: float, limits: SizeLimits, one: tuple[int, int], other: tuple[int, int]
+) -> tuple[int, int]:
+    """The size whose ratio is closer to ``ratio``, of those within the model's."""
+
+    def distance(size: tuple[int, int]) -> tuple[bool, float]:
+        width, height = size
+        beyond = max(width, height) > limits.max_ratio * min(width, height)
+        return beyond, abs(math.log(width / height / ratio))
+
+    return min(one, other, key=distance)
 
 
 def images_call(model: str, request: Request, rules: ImageModel) -> ImagesCall:
@@ -198,7 +214,8 @@ def images_call(model: str, request: Request, rules: ImageModel) -> ImagesCall:
     if not inputs:
         return ImagesCall(params, edit=False)
     files = [
-        (f"image-{index}", image_bytes(part), part.media_type) for index, part in enumerate(inputs)
+        (f"image-{index}", media_bytes(part), media_type(part))
+        for index, part in enumerate(inputs)
     ]
     # One image goes as one file: the SDK names a list's files "image[]", which Meta refuses
     # ("use image[N] with indices numbered consecutively from 0"; live, I03).

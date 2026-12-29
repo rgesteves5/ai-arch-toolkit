@@ -40,7 +40,8 @@ with inference_limit(2):
   them with [retries](llm.md)).
 - **Global, via the ambient context.** The limit is carried on a `ContextVar`, so
   every task spawned under the scope shares one semaphore — the cap holds across
-  arbitrary flow nesting.
+  arbitrary flow nesting, and across the event loops of `*_sync` calls and threads that
+  copy the context (`asyncio.to_thread`).
 - **Leaf-level, so it cannot deadlock.** The slot is acquired only around the
   single provider call, never held while a nested flow runs. (This is why it caps
   *LLM calls* and not *steps* — a step-level global cap would deadlock when a step

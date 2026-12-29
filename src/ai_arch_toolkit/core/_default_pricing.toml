@@ -13,9 +13,10 @@
 # -latest) takes the price of the id it snapshots, unless it has an entry of its own. `aliases`
 # lists other ids billed at the same rates; a variant (o3-pro, gpt-4o-audio-preview) is another
 # model and has no price until it gets an entry. `match = "prefix"` is an explicit opt-in.
-# Known simplifications: cache_write is the rate of the shortest TTL, the default (Anthropic's 5
-# minutes, OpenAI's 30: 1.25x input) — the longer one (1 hour, 12 hours: 2x input) can be
-# overridden via pricing.register().
+# cache_write is the rate of the shortest TTL, the default (Anthropic's 5 minutes, OpenAI's 30:
+# 1.25x input). What Anthropic reports as written for an hour costs 2x input (_LONG_CACHE_WRITE).
+# Known simplification: OpenAI does not report which TTL a write had, so its 12 hours (2x input)
+# are priced as 30 minutes; pricing.register() overrides that.
 
 # ═══════════════════════════════════════════════════════════════════
 # Anthropic Claude

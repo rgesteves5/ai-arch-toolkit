@@ -83,7 +83,7 @@ engine does not fork per step: deep copies on every step would make long runs qu
 | Strategy | Behavior |
 |----------|----------|
 | `"last_wins"` | Last value wins on conflict (default) |
-| `"collect"` | Conflicting values collected into a list |
+| `"collect"` | Values gathered in a new list, after the ones the key held |
 | `"raise"` | Raises `MergeConflictError` on conflict |
 
 **The contract**: a flow always merges with `"last_wins"`, so when parallel steps write the same
@@ -159,7 +159,7 @@ step = Step(name="critical_step", fn=my_fn, policy=policy)
 ```
 Step runs → success?
   Yes → confidence >= threshold?
-    Yes → cost <= max_cost? → done
+    Yes → cost <= max_cost? → done   (also checked on an escalated result and on a fallback's)
     No  → retry while retries remain / escalate / fallback (per on_low_confidence);
           with no retry left and no fallback, the result is kept
   No (error) → retries left?
@@ -171,7 +171,9 @@ Timeout? → halt / fallback (per on_timeout)
 
 All decisions except `continue` are recorded in the Trace; a halt after a timeout shows only as
 `timeout`. A step timeout is never retried, even when `retry` is configured: `on_timeout` chooses
-between `halt` and `fallback`.
+between `halt` and `fallback`. Only the policy's own `timeout` is a step timeout: a `TimeoutError`
+raised inside the step, such as a provider's `ProviderTimeout`, is an error like any other, and
+is retried.
 
 ### Policy on a Flow
 
@@ -577,6 +579,10 @@ When a Flow runs as a Step:
   keeps its progress there (`has_tool_calls`, `search_done`), so agents compose with
   [`Agent.as_step`](agents.md#composition-agentas_step), which starts each run from a state of its
   own and returns only the answer
+- Its `scope` applies to its own steps, once; the step that wraps it hides nothing
+- It fails when its last step does. A DAG, whose steps end in any order, fails with the first
+  declared step that failed with no step after it taking care of the failure (`after_any`,
+  `after_optional`), and its value is that of the last declared step nothing else came after
 - Its spend is metered under the parent's run — one shared meter, read from `result.meter` — and a
   per-step `Policy(max_cost=...)` on the wrapping step counts it
 - Its steps appear in the trace as the wrapping step's `children`; a step that runs a flow itself
@@ -679,6 +685,10 @@ state = State(operational=react_initial_state("Find the capital of France"))
 
 Steps: `llm_call` (when: needs_llm_call) → `execute_tools` (when: has_tool_calls) → loop
 
+On the last turn the model is told to answer without tools (`final_answer_hint`); a tool it asks
+for all the same does not run, as no turn is left to read its result. The run leaves the whole
+conversation under `messages`, the answer included, ready for the next question.
+
 ### Reflexion
 
 Cyclic flow — inner ReAct with evaluate + reflect retry loop.
@@ -691,7 +701,9 @@ flow = reflexion_flow(llm, tools, evaluator=my_evaluator, threshold=0.7, max_ret
 state = State(operational=reflexion_initial_state("Solve this math problem"))
 ```
 
-Steps: `attempt` → `evaluate` → `reflect` → loop (all gated by `when: not passed`)
+Steps: `attempt` → `evaluate` → `reflect` → loop (all gated by `when: not passed`; no reflection
+follows the last attempt). The evaluator is a plain function: an `async` one is refused when the
+flow is built.
 
 ### ReWOO
 
@@ -704,7 +716,7 @@ state = State(operational=rewoo_initial_state("Research topic X"))
 
 Steps: `plan` → `execute` → `solve`
 
-The planner generates `#E1 = ToolName[args]` steps. The executor runs tools sequentially, substituting `#E{n}` references. The solver synthesizes the final answer.
+The planner generates `#E1 = ToolName[args]` steps. The executor runs tools sequentially, substituting `#E{n}` references. The solver synthesizes the final answer. The agent's `system` goes before the prompts of both.
 
 ### Plan-Execute
 
@@ -717,7 +729,7 @@ state = State(operational=plan_execute_initial_state("Build a report on climate 
 
 Steps: `plan_and_execute` → `solve`
 
-The plan_and_execute step internally: plans numbered steps, runs each via inner ReAct, replans on failure.
+The plan_and_execute step internally: plans numbered steps, runs each via inner ReAct, replans on failure (the planner reads the plan that failed and what each step gave).
 
 ### Tree of Thoughts
 
@@ -731,7 +743,8 @@ state = State(operational=tot_initial_state("Solve this puzzle"))
 Steps: `search_step` (when: search_not_done) → loop
 
 Each iteration: select from frontier, generate candidates, evaluate, expand or solve. The
-evaluator's score is the last number in [0, 1] of its reply (0.5 when there is none); a candidate
+evaluator's score is the last number in [0, 1] of its reply (0.5 when there is none), the ends of
+the scale aside (`0.7/1.0` is 0.7); a candidate
 scoring 0.9 or more is solved at once, and a state at `max_depth` is solved instead of expanded.
 DFS expands the most promising child first; BFS keeps the best `n_candidates` states of each level
 (Yao et al. 2023). When the iterations or the states run out, it answers from the best state found
@@ -782,7 +795,7 @@ state = State(operational=llm_compiler_initial_state("Multi-step research task")
 
 Steps: `compile` (internally: plan → parallel execute → join → optional replan)
 
-The planner generates `$N. task [deps: $1, $2]` format. Independent tasks run concurrently via `asyncio.gather`; a `$N` in a task's description is replaced, as a whole token, by the result of task N once it is done (`$1` leaves `$10` alone).
+The planner generates `$N. task [deps: $1, $2]` format. Independent tasks run concurrently; a `$N` in a task's description is replaced, as a whole token, by the result of task N once it is done (`$1` leaves `$10` alone).
 
 ### Generate-Review
 

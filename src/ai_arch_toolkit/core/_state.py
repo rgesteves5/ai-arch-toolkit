@@ -192,7 +192,9 @@ class State:
 
         Args:
             results: Result objects whose `artifacts` dicts are merged.
-            strategy: Conflict resolution — 'last_wins', 'collect', or 'raise'.
+            strategy: What to do with more than one value for a key. ``last_wins`` keeps the
+                last. ``collect`` gathers them in a new list, after what the key held already (a
+                key's first and only value stays as it is). ``raise`` refuses.
         """
         from ai_arch_toolkit.core._step import Result
 
@@ -204,17 +206,13 @@ class State:
                 all_keys.setdefault(k, []).append(v)
 
         for key, values in all_keys.items():
-            if len(values) == 1 or strategy == "last_wins":
-                self._operational[key] = values[-1]
-            elif strategy == "collect":
-                existing = self._operational.get(key)
-                if isinstance(existing, list):
-                    existing.extend(values)
-                else:
-                    self._operational[key] = values
-            elif strategy == "raise":
-                if len(values) > 1:
-                    raise MergeConflictError(f"Conflict on key {key!r}: {len(values)} values")
+            if strategy == "collect" and (len(values) > 1 or key in self._operational):
+                # A new list: the one there may be in a snapshot a step is still reading.
+                held = self._operational.get(key, [])
+                self._operational[key] = [*(held if isinstance(held, list) else [held]), *values]
+            elif strategy == "raise" and len(values) > 1:
+                raise MergeConflictError(f"Conflict on key {key!r}: {len(values)} values")
+            else:
                 self._operational[key] = values[-1]
 
     # --- Serialization ---

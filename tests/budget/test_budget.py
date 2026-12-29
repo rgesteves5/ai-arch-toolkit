@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from tests.fake_provider import fake_llm
 
 from ai_arch_toolkit.core._metering._admission import (
     AdmissionDenied,
@@ -13,11 +14,13 @@ from ai_arch_toolkit.core._metering._cost import Cost
 from ai_arch_toolkit.core._metering._money import Money
 from ai_arch_toolkit.core._metering._operation import OperationRequest
 from ai_arch_toolkit.core._metering._scope import MeterScope, RunConfig
+from ai_arch_toolkit.core._pricing import PricingRegistry
 from ai_arch_toolkit.toolkit.budget import (
     BudgetController,
     BudgetExceeded,
     BudgetPolicy,
     BudgetReport,
+    HeuristicEstimator,
     budget_scope,
 )
 
@@ -316,3 +319,41 @@ def test_budget_scope_empty_policy_is_measure_only():
 def test_budget_scope_none_policy_is_measure_only():
     with budget_scope() as scope:
         assert scope.controller is None
+
+
+async def test_a_strict_budget_holds_at_the_prices_of_its_run():
+    # RC18: only budget_scope wired the run's pricer in; RunConfig left the global table.
+    class _Mine:
+        def price(self, request, usage) -> Cost:
+            return Cost.known(Money.from_usd(0.001))
+
+    policy = BudgetPolicy(max_cost=1, reserve="strict")
+    llm, provider = fake_llm(model="gpt-only-my-pricer-knows")
+    config = RunConfig(controller=BudgetController(policy), pricer=_Mine())
+    with MeterScope(config) as scope:
+        await llm.complete("hi")
+    assert provider.calls == 1 and scope.snapshot().cost == Money.from_usd(0.001)
+
+
+def test_an_estimator_with_prices_of_its_own_keeps_them():
+    class _Mine:
+        def price(self, request, usage) -> Cost:
+            return Cost.known(Money.zero())
+
+    own = HeuristicEstimator(pricer=_Mine())
+    controller = BudgetController(BudgetPolicy(max_cost=1, reserve="strict"), estimator=own)
+    scope = MeterScope(RunConfig(controller=controller, pricer=_Mine()))
+    assert scope.controller is controller
+
+
+def test_an_estimator_of_ones_own_is_not_replaced():
+    class _Double(HeuristicEstimator):
+        def estimate(self, request):
+            return super().estimate(request)
+
+    own = _Double()
+    policy = BudgetPolicy(max_cost=1, reserve="strict")
+    controller = BudgetController(policy, estimator=own)
+    scope = MeterScope(RunConfig(controller=controller, pricer=PricingRegistry()))
+    assert isinstance(scope.controller, BudgetController)
+    assert scope.controller.estimator is own

@@ -698,3 +698,37 @@ def test_an_unhashable_trace_capture_is_a_manifest_error(
 
     with pytest.raises(AgentManifestError, match=r"strategy\.trace_capture must be one of"):
         load_agent_manifest(path)
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        {"model": {"model": "claude-sonnet-4-6", "temperature": None}},
+        {"strategy": {"knobs": None, "llm_kwargs": None}},
+        {"metadata": None},
+        {"profiles": {"fast": {"metadata": None, "strategy": {"knobs": None}}}},
+    ],
+)
+def test_a_null_is_not_set_whatever_the_field(tmp_path: Path, document: dict[str, object]) -> None:
+    path = tmp_path / "nulls.agent.json"
+    path.write_text(json.dumps({"version": 1, **document}))
+
+    assert load_agent_manifest(path).reasoning_spec() == ReasoningSpec()
+
+
+def test_a_phase_prompt_path_cannot_leave_the_allowed_roots_by_looking_like_a_url(
+    tmp_path: Path,
+) -> None:
+    outside = tmp_path / "outside" / "x:"
+    outside.mkdir(parents=True)
+    (outside / "secret.txt").write_text("the secret")
+    root = tmp_path / "root"
+    root.mkdir()
+    path = root / "a.agent.json"
+    prompt = f"{outside.parent}/x://secret.txt"
+    path.write_text(
+        json.dumps({"version": 1, "strategy": {"phases": {"planner": {"system_file": prompt}}}})
+    )
+
+    with pytest.raises(AgentManifestError, match="outside"):
+        load_agent_manifest(path, allowed_roots=(root,))

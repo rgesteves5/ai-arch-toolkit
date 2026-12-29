@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
-from ai_arch_toolkit.core._content import CachePart, DocumentPart, ImagePart, _encode_b64, _is_url
+from ai_arch_toolkit.core._content import CachePart, DocumentPart, ImagePart
 from ai_arch_toolkit.core._exceptions import (
     APIError,
     ProviderError,
@@ -20,6 +20,16 @@ from ai_arch_toolkit.core._exceptions import (
 )
 from ai_arch_toolkit.core._middleware import Request
 from ai_arch_toolkit.core._model_id import lookup
+from ai_arch_toolkit.core._parts import (
+    assistant_text,
+    content_parts,
+    media_base64,
+    media_bytes,
+    media_type,
+    part_text,
+    result_parts,
+    web_url,
+)
 from ai_arch_toolkit.core._providers import OWN_BASE_URLS
 from ai_arch_toolkit.core._providers._base import (
     CONTENT_PARTS,
@@ -65,6 +75,8 @@ with require_sdk("anthropic"):
         CacheControlEphemeralParam,
         ContentBlock,
         ContentBlockParam,
+        DocumentBlockParam,
+        ImageBlockParam,
         Message,
         MessageParam,
         OutputConfigParam,
@@ -214,37 +226,49 @@ def _cache_control(part: CachePart) -> CacheControlEphemeralParam:
     return {"type": "ephemeral"}
 
 
-def _block(part: Any) -> ContentBlockParam:
-    if isinstance(part, ImagePart) and isinstance(part.source, str) and _is_url(part.source):
-        return {"type": "image", "source": {"type": "url", "url": part.source}}
+def _image(part: ImagePart) -> ImageBlockParam:
+    if (url := web_url(part)) is not None:
+        return {"type": "image", "source": {"type": "url", "url": url}}
+    media = cast("Literal['image/jpeg', 'image/png', 'image/gif', 'image/webp']", media_type(part))
+    data = media_base64(part)
+    return {"type": "image", "source": {"type": "base64", "media_type": media, "data": data}}
+
+
+def _document(part: DocumentPart) -> DocumentBlockParam:
+    """A PDF by its address or its bytes, or a text document as its text, the sources the API
+    takes (https://platform.claude.com/docs/en/build-with-claude/pdf-support)."""
+    kind = media_type(part)
+    source: dict[str, str]
+    if (url := web_url(part)) is not None:
+        source = {"type": "url", "url": url}
+    elif kind.startswith("text/"):
+        text = media_bytes(part).decode("utf-8", "replace")
+        source = {"type": "text", "media_type": "text/plain", "data": text}
+    else:
+        source = {"type": "base64", "media_type": kind, "data": media_base64(part)}
+    document: DocumentBlockParam = {"type": "document", "source": cast("Any", source)}
+    if part.name:
+        document["title"] = part.name
+    return document
+
+
+def _block(part: Any) -> TextBlockParam | ImageBlockParam | DocumentBlockParam:
     if isinstance(part, ImagePart):
-        media = cast(
-            "Literal['image/jpeg', 'image/png', 'image/gif', 'image/webp']", part.media_type
-        )
-        data = _encode_b64(part.source)
-        return {"type": "image", "source": {"type": "base64", "media_type": media, "data": data}}
+        return _image(part)
     if isinstance(part, DocumentPart):
-        source = {
-            "type": "base64",
-            "media_type": part.media_type,
-            "data": _encode_b64(part.source),
-        }
-        document: ContentBlockParam = {"type": "document", "source": cast("Any", source)}
-        if part.name:
-            document["title"] = part.name
-        return document
+        return _document(part)
     if isinstance(part, CachePart):
         return {"type": "text", "text": part.content, "cache_control": _cache_control(part)}
-    return {"type": "text", "text": part if isinstance(part, str) else str(part)}
+    return {"type": "text", "text": part_text(part)}
 
 
 def _content_to_sdk(content: Any) -> list[ContentBlockParam] | str:
-    """Convert multimodal content to Anthropic content blocks, or keep a plain string."""
-    if isinstance(content, str):
-        return content
-    if not isinstance(content, list):
-        return str(content)
-    return [_block(part) for part in content]
+    """Multimodal content as Anthropic content blocks, or a plain string; an empty text among
+    them, which the API refuses, is left out."""
+    parts = content_parts(content)
+    if isinstance(parts, str):
+        return parts
+    return [_block(part) for part in parts if part != ""]
 
 
 def _tool_to_sdk(tool: dict[str, Any]) -> ToolParam:
@@ -343,7 +367,10 @@ def _replayable(msg: dict[str, Any]) -> list[ContentBlock] | None:
     tool calls were changed, or whose ``_raw`` came from another provider, is rebuilt instead.
     """
     raw = msg.get("_raw")
-    if not isinstance(raw, Message) or _text_of(raw.content) != (msg.get("content") or "").strip():
+    if (
+        not isinstance(raw, Message)
+        or _text_of(raw.content) != assistant_text(msg.get("content")).strip()
+    ):
         return None
     sent = [(b.id, b.name, b.input) for b in raw.content if b.type == "tool_use"]
     calls = [
@@ -362,30 +389,48 @@ def _tool_use(call: dict[str, Any]) -> ToolUseBlockParam:
     }
 
 
-def _assistant(msg: dict[str, Any]) -> MessageParam:
-    """An assistant turn: as Claude sent it, else rebuilt from its text and calls. A document
-    goes in a user turn: API version 2026-10-21 refuses one directly in an assistant message
+def _assistant(msg: dict[str, Any]) -> list[MessageParam]:
+    """An assistant turn: as Claude sent it, else rebuilt from its text and calls; none for an
+    empty one, which the API refuses (user turns may follow each other). A document goes in a
+    user turn: API version 2026-10-21 refuses one directly in an assistant message
     (https://platform.claude.com/docs/en/api/migration-2026-10-21)."""
     if (replay := _replayable(msg)) is not None:
-        return {"role": "assistant", "content": replay}
+        return [{"role": "assistant", "content": replay}] if replay else []
     calls = msg.get("tool_calls") or []
     if not calls:
-        content = msg.get("content", "")
-        if isinstance(content, list) and any(isinstance(part, DocumentPart) for part in content):
+        content = content_parts(msg.get("content"))
+        if any(isinstance(part, DocumentPart) for part in content):
             raise RequestError("a document goes in a user message, not an assistant message")
-        return {"role": "assistant", "content": _content_to_sdk(content)}
-    text = msg.get("content") or ""
-    blocks: list[ContentBlockParam] = [{"type": "text", "text": text}] if text else []
-    blocks.extend(_tool_use(call) for call in calls)
-    return {"role": "assistant", "content": blocks}
+        blocks = _content_to_sdk(content)
+        return [{"role": "assistant", "content": blocks}] if blocks else []
+    text = assistant_text(msg.get("content"))
+    turn: list[ContentBlockParam] = [{"type": "text", "text": text}] if text else []
+    turn.extend(_tool_use(call) for call in calls)
+    return [{"role": "assistant", "content": turn}]
+
+
+_RESULT_BLOCKS = frozenset({"text", "image", "document", "search_result", "tool_reference"})
+
+
+def _is_native(content: Any) -> bool:
+    """Whether a tool result is already the API's own content blocks, which go as they are."""
+    return (
+        isinstance(content, list)
+        and bool(content)
+        and all(isinstance(b, dict) and b.get("type") in _RESULT_BLOCKS for b in content)
+    )
 
 
 def _tool_result_block(msg: dict[str, Any]) -> ToolResultBlockParam:
     """A tool result, marked ``is_error`` when its call failed."""
+    content = msg.get("content", "")
+    if not _is_native(content):
+        parts = result_parts(content)
+        content = parts if isinstance(parts, str) else [_block(part) for part in parts]
     block: ToolResultBlockParam = {
         "type": "tool_result",
         "tool_use_id": msg["tool_use_id"],
-        "content": msg.get("content", ""),
+        "content": content,
     }
     if msg.get("is_error"):
         block["is_error"] = True
@@ -418,7 +463,7 @@ def _messages_to_sdk(
         if role == "system":
             system_blocks.extend(_system_blocks(msg.get("content", "")))
         elif role == "assistant":
-            wire.append(_assistant(msg))
+            wire.extend(_assistant(msg))
         elif role == "user":
             wire.append({"role": "user", "content": _content_to_sdk(msg.get("content", ""))})
         else:
@@ -459,10 +504,13 @@ def _schema_prompt_instruction(output_schema: OutputSchema) -> str:
 
 def _extract_usage(usage: SDKUsage) -> Usage:
     """The toolkit's usage; the SDK types the cache counters as nullable."""
+    written = getattr(usage, "cache_creation", None)
     return Usage(
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
         cache_write_tokens=usage.cache_creation_input_tokens or 0,
+        # A compatible gateway may send the counter as null, or leave it out.
+        cache_write_1h_tokens=getattr(written, "ephemeral_1h_input_tokens", None) or 0,
         cache_read_tokens=usage.cache_read_input_tokens or 0,
     )
 
@@ -775,14 +823,14 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
         options: Options,
         profile: _Profile,
     ) -> None:
-        tools = tools or []
-        if tools:
-            functions: list[ToolUnionParam] = [
-                _tool_to_sdk(tool) for tool in tools if not tool.get("_server_tool")
-            ]
-            params["tools"] = functions + [
-                _server_tool(tool) for tool in tools if tool.get("_server_tool")
-            ]
+        if not tools:  # a tool_choice without tools is a 400
+            return
+        functions: list[ToolUnionParam] = [
+            _tool_to_sdk(tool) for tool in tools if not tool.get("_server_tool")
+        ]
+        params["tools"] = functions + [
+            _server_tool(tool) for tool in tools if tool.get("_server_tool")
+        ]
         choice = options.tool_choice
         if choice is None:
             return
@@ -790,6 +838,11 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
             raise RequestError(
                 f"{self._model} takes tool_choice 'auto' or 'none' only: forced tool use "
                 "returns a 400 (https://platform.claude.com/docs/en/api/errors)"
+            )
+        if "budget_tokens" in params.get("thinking", {}) and choice not in ("auto", "none"):
+            raise RequestError(
+                f"{self._model} takes tool_choice 'auto' or 'none' only while it thinks "
+                "(https://platform.claude.com/docs/en/build-with-claude/thinking/reference/tool-use)"
             )
         params["tool_choice"] = _tool_choice(choice)
 

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
+import sys
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -387,3 +390,125 @@ def test_yaml_dependency_error_is_actionable(tmp_path: Path) -> None:
 
     with patch.dict("sys.modules", {"yaml": None}), pytest.raises(ImportError, match=r"\[yaml\]"):
         load_resource(path)
+
+
+def _package(root: Path, name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An installed package that says when it is imported, with one inside it."""
+    for directory in (root / name, root / name / "inner"):
+        directory.mkdir()
+        (directory / "__init__.py").write_text(f"raise RuntimeError('{name} was imported')")
+        (directory / "note.txt").write_text(directory.name)
+    monkeypatch.syspath_prepend(root)
+    importlib.invalidate_caches()
+
+
+def test_reading_a_file_of_a_package_does_not_import_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _package(tmp_path, "loud_package", monkeypatch)
+
+    outer = load_resource(ResourceRef(uri="package://loud_package/note.txt"))
+    inner = load_resource(ResourceRef(uri="package://loud_package.inner/note.txt"))
+
+    assert (outer.text, inner.text) == ("loud_package", "inner")
+    assert not [name for name in sys.modules if name.startswith("loud_package")]
+
+
+def test_a_file_beside_a_module_is_read_without_importing_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _package(tmp_path, "loud_app", monkeypatch)
+    for module in (tmp_path / "loud_module.py", tmp_path / "loud_app" / "main.py"):
+        module.write_text("raise RuntimeError('imported')")
+    (tmp_path / "note.txt").write_text("beside")
+
+    assert load_resource(ResourceRef(uri="package://loud_module/note.txt")).text == "beside"
+    assert load_resource(ResourceRef(uri="package://loud_app.main/note.txt")).text == "loud_app"
+    with pytest.raises(ResourceLoadError, match="'loud_module' is not a package"):
+        load_resource(ResourceRef(uri="package://loud_module.inner/note.txt"))
+    assert not [name for name in sys.modules if name.startswith("loud_")]
+
+
+def test_a_folder_of_a_package_needs_no_init_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _package(tmp_path, "loud_package", monkeypatch)
+    prompts = tmp_path / "loud_package" / "prompts" / "deep"
+    prompts.mkdir(parents=True)
+    (prompts.parent / "p.md").write_text("a prompt")
+    (prompts / "d.md").write_text("a deep one")
+    (prompts / "module.py").write_text("raise RuntimeError('imported')")
+    with zipfile.ZipFile(tmp_path / "zipped.zip", "w") as archive:
+        archive.writestr("zipped_app/__init__.py", "raise RuntimeError('imported')")
+        archive.writestr("zipped_app/prompts/p.md", "from a zip")
+    monkeypatch.syspath_prepend(tmp_path / "zipped.zip")
+    importlib.invalidate_caches()
+
+    zipped = load_resource(ResourceRef(uri="package://zipped_app.prompts/p.md"))
+    beside = load_resource(ResourceRef(uri="package://loud_package.prompts.deep.module/d.md"))
+    first = load_resource(ResourceRef(uri="package://loud_package.prompts/p.md"))
+    deep = load_resource(ResourceRef(uri="package://loud_package.prompts.deep/d.md"))
+
+    assert (first.text, deep.text) == ("a prompt", "a deep one")
+    assert (zipped.text, beside.text) == ("from a zip", "a deep one")
+    with pytest.raises(ResourceLoadError, match=r"no package named 'loud_package\.absent'"):
+        load_resource(ResourceRef(uri="package://loud_package.absent/p.md"))
+    assert not [name for name in sys.modules if name.startswith("loud_package")]
+
+
+def test_a_zipped_and_a_namespace_package_are_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with zipfile.ZipFile(tmp_path / "zipped.zip", "w") as archive:
+        archive.writestr("zipped_package/__init__.py", "raise RuntimeError('imported')")
+        archive.writestr("zipped_package/note.txt", "from a zip")
+    (tmp_path / "bare_package").mkdir()
+    (tmp_path / "bare_package" / "note.txt").write_text("no __init__")
+    monkeypatch.syspath_prepend(tmp_path / "zipped.zip")
+    monkeypatch.syspath_prepend(tmp_path)
+    importlib.invalidate_caches()
+
+    texts = [
+        load_resource(ResourceRef(uri=f"package://{name}/note.txt")).text
+        for name in ("zipped_package", "bare_package")
+    ]
+
+    assert texts == ["from a zip", "no __init__"]
+
+
+def test_a_policy_says_which_packages_may_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _package(tmp_path, "asked_package", monkeypatch)
+    outer = ResourceRef(uri="package://asked_package/note.txt")
+    inner = ResourceRef(uri="package://asked_package.inner/note.txt")
+
+    allowed = ResourcePolicy(allowed_packages=frozenset({"asked_package"}))
+    assert [load_resource(ref, policy=allowed).text for ref in (outer, inner)] == [
+        "asked_package",
+        "inner",
+    ]
+    for packages in ({"asked_package.inner"}, {"asked"}, set[str]()):
+        with pytest.raises(ResourcePolicyError, match="'asked_package' are not allowed"):
+            load_resource(outer, policy=ResourcePolicy(allowed_packages=frozenset(packages)))
+    with pytest.raises(TypeError, match="a set of names, not text"):
+        ResourcePolicy(allowed_packages="asked_package")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="non-empty strings"):
+        ResourcePolicy(allowed_packages=frozenset({""}))
+
+
+def test_an_extension_is_taken_with_or_without_its_dot(tmp_path: Path) -> None:
+    (tmp_path / "a.md").write_text("A")
+    (tmp_path / "b.txt").write_text("B")
+
+    for extensions in ({"md"}, {".md"}, {"MD"}):
+        assert [r.text for r in load_resources(tmp_path, extensions=extensions)] == ["A"]
+
+
+def test_files_without_an_extension_can_be_asked_for(tmp_path: Path) -> None:
+    (tmp_path / "LICENSE").write_text("L")
+    (tmp_path / "b.txt").write_text("B")
+
+    found = load_resources(tmp_path, extensions={""})
+
+    assert [resource.raw for resource in found] == [b"L"]

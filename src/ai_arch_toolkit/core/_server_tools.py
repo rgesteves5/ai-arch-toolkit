@@ -16,10 +16,8 @@ class ServerTool:
     Unlike function tools, server tools are executed by the provider's
     infrastructure (e.g. web search, code interpreter).
 
-    .. todo:: ``config`` is spread into the wire dict by ``prepare_tools()``
-       but currently ignored by all provider implementations. Add
-       provider-specific config forwarding (e.g. Anthropic ``max_uses``,
-       OpenAI ``allowed_domains``) or remove config until the shapes are known.
+    ``config`` holds the options of the tool, which only :func:`image_generation` takes today:
+    every adapter refuses another tool's with ``RequestError`` before anything is sent.
     """
 
     type: str

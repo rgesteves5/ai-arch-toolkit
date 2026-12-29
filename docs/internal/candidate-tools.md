@@ -221,7 +221,7 @@ no API key, stable JSON/CSV/RSS endpoints, bounded outputs, and clear IDs that a
   `youtube_transcript_search`
 - Inputs:
   - `youtube_transcript`: `video_url_or_id`, `languages`, `prefer_manual`,
-    `allow_generated`, `translate_to`, `format`, `max_chars`
+    `allow_generated`, `translate_to`, `output_format`, `max_chars`
   - `youtube_transcript_languages`: `video_url_or_id`
   - `youtube_transcript_search`: `video_url_or_id`, `query`, `languages`,
     `prefer_manual`, `allow_generated`, `max_results`

@@ -150,6 +150,19 @@ def _inspect_section(section: PromptTemplateSection) -> dict[str, Any]:
     return payload
 
 
+def _without_location(description: Mapping[str, Any]) -> dict[str, Any]:
+    """What a source is, not where this machine keeps it: a resource counts by its content."""
+    if description.get("kind") != "resource":
+        return dict(description)
+    return {k: v for k, v in description.items() if k not in ("source", "resolved_source")}
+
+
+def _fingerprint_metadata(metadata: Mapping[str, Any]) -> dict[str, Any]:
+    """The metadata, without the path of the manifest whose fingerprint it holds."""
+    located = "manifest_fingerprint" in metadata
+    return {k: v for k, v in metadata.items() if not (located and k == "manifest")}
+
+
 def _fingerprint_section(section: PromptTemplateSection) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "name": section.name,
@@ -158,7 +171,7 @@ def _fingerprint_section(section: PromptTemplateSection) -> dict[str, Any]:
         "engine": (
             section.engine if isinstance(section.engine, str) else type(section.engine).__name__
         ),
-        "provenance": dict(section.source.describe()),
+        "provenance": _without_location(section.source.describe()),
         "metadata": dict(section.metadata),
     }
     if section.sections:
@@ -357,14 +370,18 @@ class PromptTemplate:
 
     @property
     def fingerprint(self) -> str:
-        """Fingerprint the serializable definition without runtime variable values."""
+        """Fingerprint the serializable definition without runtime variable values.
+
+        The same on every machine: a manifest and a resource count by their content, not by the
+        path they were read from.
+        """
         payload = {
             "name": self.name,
             "description": self.description,
             "separator": self.separator,
             "layout": self.layout if isinstance(self.layout, str) else repr(self.layout),
             "allow_extra_variables": self.allow_extra_variables,
-            "metadata": dict(self.metadata),
+            "metadata": _fingerprint_metadata(self.metadata),
             "sections": [_fingerprint_section(section) for section in self.sections],
             "variables": [
                 {

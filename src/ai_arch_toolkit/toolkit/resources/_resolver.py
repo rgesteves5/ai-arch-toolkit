@@ -149,7 +149,7 @@ class ResourceResolver:
         root = self.policy.check_path(Path(directory))
         paths = root.rglob(pattern) if recursive else root.glob(pattern)
         allowed = (
-            {extension.lower() for extension in extensions}
+            {f".{ext.lower().removeprefix('.')}" if ext else "" for ext in extensions}
             if extensions is not None
             else set(self._extension_media_types)
         )

@@ -140,13 +140,17 @@ never inherits the entry its name starts with: `o3-pro`, `gpt-4o-audio-preview`,
 `match="prefix"` prices every id that starts with the given one, for a family of local models, and
 an id's own entry always wins over a prefix. A TOML file loaded with `pricing.load(path)` takes the
 same options per entry: `aliases = [...]` for other ids billed at the entry's rates, and
-`match = "prefix"`.
+`match = "prefix"`. A key that is neither these nor a rate is refused (`ValueError`), and nothing of
+that file is loaded: a misspelt `output` would price every answer at zero.
 
 `ModelPricing` also supports cache, batch, long-context, and fast-mode rates. Mode-specific
 cache and long-context fields (`batch_cache_*`, `batch_long_context_*`, `fast_cache_*`, and
 `fast_long_context_*`) allow these tariffs to combine correctly; omitted fields fall back to
-the selected mode's base rates, then standard rates. Tokens written to a cache with no
-`cache_write` rate are billed as plain input. The prompt measured against
+the selected mode's base rates, then standard rates. Fast-mode rates are for
+`pricing.estimate_cost(..., is_fast=True)`: no adapter asks for a fast mode, so no call is priced
+at them. Tokens written to or read from a cache with no rate of its own are billed as plain input.
+What Anthropic reports as written for an hour (`Usage.cache_write_1h_tokens`, part of
+`cache_write_tokens`) costs twice the input. The prompt measured against
 `long_context_threshold` is the input with its cache writes and reads. By default a prompt pays
 the long-context rates only over the threshold, as Claude Haiku 5.5 does (a prompt over 100,000
 tokens pays five times every rate, batch included; 100,000 itself pays the standard ones);

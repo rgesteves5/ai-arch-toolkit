@@ -221,3 +221,30 @@ class TestToTInitialState:
         assert init["task"] == "task"
         assert len(init["frontier"]) == 1
         assert init["search_done"] is False
+
+
+@pytest.mark.parametrize("thoughts", ["1) first\n2) second", "**1.** first\n**2.** second"])
+async def test_thoughts_are_read_in_the_shapes_models_write_them(thoughts: str) -> None:
+    llm = AsyncMock()
+    llm.complete = AsyncMock(
+        side_effect=[_make_response(text=t) for t in (thoughts, "0.3", "0.95", "the answer")]
+    )
+    state = State(operational=tot_initial_state("task"))
+
+    await tot_flow(llm, ToolGroup()).run(state)
+
+    assert "second" in str(llm.complete.await_args.args[0])
+    assert state["answer"] == "the answer"
+
+
+async def test_a_reply_with_no_list_is_one_thought() -> None:
+    llm = AsyncMock()
+    llm.complete = AsyncMock(
+        side_effect=[_make_response(text=t) for t in ("think first", "0.95", "the answer")]
+    )
+    state = State(operational=tot_initial_state("task"))
+
+    await tot_flow(llm, ToolGroup()).run(state)
+
+    assert "think first" in str(llm.complete.await_args.args[0])
+    assert state["answer"] == "the answer"

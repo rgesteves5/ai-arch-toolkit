@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from ai_arch_toolkit.core._tools import ToolFailure, ToolGroup
+from typing import Annotated
+
+from ai_arch_toolkit.core._parts import json_text
+from ai_arch_toolkit.core._tools import Range, ToolFailure, ToolGroup
 from ai_arch_toolkit.core._tools._decorator import tool
 from ai_arch_toolkit.toolkit.memory._types import Node
 from ai_arch_toolkit.toolkit.memory.graph._store import GraphStore
@@ -17,11 +20,14 @@ def memory_tools(store: GraphStore) -> ToolGroup:
         - explore_memory: Get a node and its neighbors
         - forget_memory: Remove a memory node
 
+    Each declares the capability ``memory``, and the two that write a medium risk, so a gate can
+    hold them: none asks for approval by itself.
+
     A node that does not exist is a ``not_found`` failure; any error of the store reaches the
     executor, which returns it as a failed result.
     """
 
-    @tool
+    @tool(capability="memory", risk_level="medium")
     async def remember(
         text: str,
         node_type: str = "fact",
@@ -41,11 +47,14 @@ def memory_tools(store: GraphStore) -> ToolGroup:
             content["subject"] = subject
         node = Node(type=node_type, content=content, source=source)
         added = await store.add(node)
-        return f"Remembered [{added.type}] id={added.id}: {text[:80]}"
+        return f"Remembered [{added.type}] id={added.id}: {_shown(added, 80)}"
 
-    @tool
-    async def recall(query: str, k: int = 5, node_type: str = "") -> str:
-        """Search for relevant memories.
+    @tool(capability="memory")
+    async def recall(
+        query: str, k: Annotated[int, Range(1, _MAX_RESULTS)] = 5, node_type: str = ""
+    ) -> str:
+        """Search for relevant memories. A long one shows its start: ``explore_memory`` with its
+        id reads it whole.
 
         Args:
             query: Search text to find related memories.
@@ -56,16 +65,14 @@ def memory_tools(store: GraphStore) -> ToolGroup:
         results = await store.search(query, type=type_filter, k=k)
         if not results:
             return "No matching memories found."
-        lines: list[str] = []
-        for r in results:
-            text_parts = [str(v) for v in r.node.content.values() if isinstance(v, str)]
-            text = " ".join(text_parts)
-            lines.append(f"[{r.node.type}] id={r.node.id} score={r.score:.2f}: {text[:100]}")
-        return "\n".join(lines)
+        return "\n".join(
+            f"[{r.node.type}] id={r.node.id} score={r.score:.2f}: {_shown(r.node, _PREVIEW)}"
+            for r in results
+        )
 
-    @tool
-    async def explore_memory(node_id: str, depth: int = 1) -> str:
-        """Explore a memory node and its neighbors in the graph.
+    @tool(capability="memory")
+    async def explore_memory(node_id: str, depth: Annotated[int, Range(1, _MAX_DEPTH)] = 1) -> str:
+        """Read a whole memory node, and the start of its neighbors in the graph.
 
         Args:
             node_id: The ID of the node to explore.
@@ -74,20 +81,16 @@ def memory_tools(store: GraphStore) -> ToolGroup:
         node = await store.get(node_id)
         if node is None:
             raise _missing(node_id)
-        text_parts = [str(v) for v in node.content.values() if isinstance(v, str)]
-        text = " ".join(text_parts)
-        lines = [f"Node [{node.type}] id={node.id}: {text[:100]}"]
+        lines = [f"Node [{node.type}] id={node.id}: {_written(node)}"]
         lines.append(f"  source={node.source}, confidence={node.confidence}")
         lines.append(f"  accessed={node.access_count}x")
         neighbors = await store.neighbors(node_id, depth=depth)
         if neighbors:
             lines.append(f"Neighbors ({len(neighbors)}):")
-            for n in neighbors:
-                ntext = " ".join(str(v) for v in n.content.values() if isinstance(v, str))
-                lines.append(f"  [{n.type}] id={n.id}: {ntext[:80]}")
+            lines += [f"  [{n.type}] id={n.id}: {_shown(n, _PREVIEW)}" for n in neighbors]
         return "\n".join(lines)
 
-    @tool
+    @tool(capability="memory", risk_level="medium")
     async def forget_memory(node_id: str) -> str:
         """Remove a memory node from the graph.
 
@@ -99,6 +102,27 @@ def memory_tools(store: GraphStore) -> ToolGroup:
         return f"Removed node {node_id}"
 
     return ToolGroup(remember, recall, explore_memory, forget_memory)
+
+
+# The characters of a memory a list shows: a note of a paragraph fits.
+_PREVIEW = 500
+_MAX_RESULTS = 50
+_MAX_DEPTH = 5
+
+
+def _written(node: Node) -> str:
+    """A node's content as text: its texts, then any other value by its name."""
+    texts = [value for value in node.content.values() if isinstance(value, str)]
+    others = {name: value for name, value in node.content.items() if not isinstance(value, str)}
+    return " ".join([*texts, *(f"{name}={json_text(value)}" for name, value in others.items())])
+
+
+def _shown(node: Node, most: int) -> str:
+    """The start of a node's text, and how much of it is left out."""
+    text = _written(node)
+    if len(text) <= most:
+        return text
+    return f"{text[:most]}… [{len(text) - most} more characters: explore_memory reads them]"
 
 
 def _missing(node_id: str) -> ToolFailure:

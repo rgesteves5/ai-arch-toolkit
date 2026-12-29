@@ -101,21 +101,17 @@ await graph.add_many([node_a, node_b, node_c])
 await graph.remove_many([id_a, id_b])
 ```
 
-### Type Indexing
-
-`Graph` maintains an in-memory type index. Listing nodes by type is **O(k)** where k is the number of nodes of that type, rather than scanning all nodes.
+### Nodes of one type
 
 ```python
-# These use the type index — fast even for large graphs
-people = await graph.list(type="person")
+people = await graph.list(type="person")            # in the order they were added
+first = await graph.list(type="person", limit=10)   # the first ten
 count = await graph.count(type="person")
 ```
 
-The index belongs to the `Graph` object and holds the nodes added through it (`add`, `add_many`,
-`from_dict`, `load`) or retyped by its `update`. A type it has never seen is listed and counted by
-the backend; once it has seen a type, a node of that type that reached the backend another way
-(another facade on the same backend, a backend that already held nodes) is left out of
-`list(type=...)` and `count(type=...)`.
+The backend answers both, so two graphs over one backend see each other's nodes. `NetworkXBackend`
+looks at every node to find those of a type; a backend over a database can keep an index of its
+own.
 
 ### Edge Operations
 
@@ -244,6 +240,12 @@ data = await graph.to_dict()
 graph = await Graph.from_dict(data, NetworkXBackend())
 ```
 
+A save replaces the file in one step, so a failure leaves the one that was there. A file that is
+replaced keeps its permissions, and a new one only its owner reads; a link keeps pointing to the
+file it names, which is the one written. A date is saved as its ISO text, and comes back as text
+(see [Content Loader](#content-loader)); a value JSON has no form for, such as bytes, raises a
+`ValueError` that names it.
+
 ### Content Loader
 
 When deserializing, use `content_loader` to reconstruct typed content from JSON (a dataclass content is saved as a dict of its fields):
@@ -264,9 +266,8 @@ copy = await graph.copy()
 copy = await graph.copy(backend=NetworkXBackend())
 ```
 
-`copy()` rebuilds the graph in a new backend through `to_dict()` and `from_dict()`, with no
-`content_loader`: a dataclass content comes back as a dict of its fields, and other values (a dict
-content, `metadata`) are shared with the original, not copied. Without `backend`, it creates one of
+`copy()` writes a deep copy of every node and edge to a new backend: a content keeps its type, and
+changing it, or a `metadata`, in one graph changes nothing in the other. Without `backend`, it creates one of
 the same type, which needs a constructor that takes no arguments.
 
 ---

@@ -13,6 +13,7 @@ import pytest
 
 from ai_arch_toolkit.core import ToolCall, ToolGroup, ToolResult
 from ai_arch_toolkit.core._tools._result import ToolFailure
+from ai_arch_toolkit.toolkit.tools import _youtube
 from ai_arch_toolkit.toolkit.tools._youtube import (
     youtube_transcript,
     youtube_transcript_languages,
@@ -417,3 +418,20 @@ def test_only_a_server_error_from_youtube_is_retryable(status, retryable):
         failure = _failure(lambda: youtube_transcript("dQw4w9WgXcQ"))
 
     assert (failure.type, failure.retryable) == ("upstream", retryable)
+
+
+def test_the_library_s_requests_give_up() -> None:
+    requests = pytest.importorskip("requests")
+    pytest.importorskip("youtube_transcript_api")
+    api_cls, _ = _youtube._load_youtube_transcript_api()
+    assert api_cls is not None
+    session = api_cls()._fetcher._http_client
+
+    adapter = requests.adapters.HTTPAdapter
+    with (
+        patch.object(adapter, "send", side_effect=requests.Timeout) as send,
+        pytest.raises(requests.Timeout),
+    ):
+        session.get("https://www.youtube.com/watch?v=x")
+
+    assert send.call_args.kwargs["timeout"] == _youtube._TIMEOUT_S

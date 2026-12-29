@@ -315,3 +315,46 @@ class TestBulk:
         count = await backend.clear(type="person")
         assert count == 1
         assert await backend.count_nodes() == 1
+
+
+class TestParallelEdges:
+    """Two relations between the same nodes are two edges of one pair."""
+
+    async def _doubled(self) -> NetworkXBackend:
+        backend = NetworkXBackend()
+        for name in "abc":
+            await backend.add_node(Node(id=name, content=None))
+        for source, target, relation in (
+            ("a", "b", "KNOWS"),
+            ("a", "b", "LIKES"),
+            ("a", "c", "KNOWS"),
+            ("b", "c", "KNOWS"),
+            ("c", "a", "KNOWS"),
+        ):
+            await backend.add_edge(Edge(source=source, target=target, relation=relation))
+        return backend
+
+    async def test_ranks_add_up_to_one_and_agree_with_networkx(self) -> None:
+        backend = await self._doubled()
+        ranks = await backend.pagerank()
+
+        assert sum(ranks.values()) == pytest.approx(1, abs=1e-4)
+        # Of the three edges of "a", two go to "b".
+        by_hand = _power_iteration({"a": "bbc", "b": "c", "c": "a"})
+        assert ranks == pytest.approx(by_hand, abs=1e-4)
+
+    async def test_a_path_is_found_once(self) -> None:
+        backend = await self._doubled()
+
+        assert sorted(await backend.find_all_paths("a", "c")) == [["a", "b", "c"], ["a", "c"]]
+
+
+def _power_iteration(links: dict[str, str]) -> dict[str, float]:
+    ranks = dict.fromkeys(links, 1 / len(links))
+    for _ in range(200):
+        received = dict.fromkeys(links, 0.15 / len(links))
+        for source, targets in links.items():
+            for target in targets:
+                received[target] += 0.85 * ranks[source] / len(targets)
+        ranks = received
+    return ranks

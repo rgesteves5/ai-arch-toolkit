@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import tomllib
 from dataclasses import dataclass, fields
 from datetime import UTC, date, datetime
@@ -83,6 +84,17 @@ class ModelPricing:
 
 
 _RATE_FIELDS = frozenset(field.name for field in fields(ModelPricing)) - {"until", "then"}
+_PRICE_KEYS = _RATE_FIELDS | {"until", "then"}
+
+# A cache kept for an hour is written at twice the input price of the mode the call is billed in:
+# https://platform.claude.com/docs/en/about-claude/pricing#prompt-caching
+_LONG_CACHE_WRITE = 2
+
+
+def _refuse_unknown(name: str, values: dict[str, Any], known: frozenset[str]) -> None:
+    """A misspelt rate would be left out, and what it prices would cost nothing."""
+    if unknown := sorted(set(values) - known):
+        raise ValueError(f"{name}: unknown key(s) {unknown}; known: {sorted(known)}")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -106,8 +118,9 @@ class ToolPricing:
         return price
 
 
-def _tool_price_of(values: dict[str, Any]) -> ToolPricing:
+def _tool_price_of(name: str, values: dict[str, Any]) -> ToolPricing:
     """A ``[tools.<name>]`` entry's price, and the one after its ``until`` (a ``then`` table)."""
+    _refuse_unknown(name, values, frozenset({"per_unit", "until", "then"}))
     then = values.get("then")
     until = values.get("until")
     if until is not None and not isinstance(until, date):
@@ -115,7 +128,7 @@ def _tool_price_of(values: dict[str, Any]) -> ToolPricing:
     return ToolPricing(
         per_unit=float(values["per_unit"]),
         until=until,
-        then=_tool_price_of(then) if isinstance(then, dict) else None,
+        then=_tool_price_of(f"{name}.then", then) if isinstance(then, dict) else None,
     )
 
 
@@ -124,8 +137,11 @@ def _today() -> date:
     return datetime.now(UTC).date()
 
 
-def _price_of(values: dict[str, Any]) -> ModelPricing:
+def _price_of(
+    name: str, values: dict[str, Any], known: frozenset[str] = _PRICE_KEYS
+) -> ModelPricing:
     """A TOML entry's price: its rates, and the price after its ``until`` (a ``then`` table)."""
+    _refuse_unknown(name, values, known)
     then = values.get("then")
     until = values.get("until")
     if until is not None and not isinstance(until, date):
@@ -133,13 +149,18 @@ def _price_of(values: dict[str, Any]) -> ModelPricing:
     return ModelPricing(
         **{key: value for key, value in values.items() if key in _RATE_FIELDS},
         until=until,
-        then=_price_of(then) if isinstance(then, dict) else None,
+        then=_price_of(f"{name}.then", then) if isinstance(then, dict) else None,
     )
 
 
 def _first_rate(*rates: float | None) -> float | None:
     """Return the first explicitly configured rate, preserving valid zeroes."""
     return next((rate for rate in rates if rate is not None), None)
+
+
+# Held by whoever changes a registry; those who read one never wait.
+_WRITING = threading.Lock()
+_MATCHES: tuple[PriceMatch, ...] = ("exact", "prefix")
 
 
 class PricingRegistry:
@@ -165,7 +186,8 @@ class PricingRegistry:
         self._tools: dict[str, ToolPricing] = {}  # paid tools, by tool name (D56)
         self._prefixes: dict[str, ModelPricing] = {}  # registered with match="prefix"
         # Memoize lookups: get() is on the settle hot path (once per LLM attempt), and a run
-        # reuses the same model string thousands of times. Cleared on any mutation.
+        # reuses the same model string thousands of times. Replaced on any mutation, as the tables
+        # are: a thread that reads a price meets the table before the change or after it.
         self._cache: dict[str, ModelPricing | None] = {}
         self._load_defaults()
 
@@ -186,23 +208,26 @@ class PricingRegistry:
         With ``match="prefix"`` the price covers every id that starts with ``model`` — meant for
         a family of local models. An id's own entry always wins over a prefix.
         """
-        self._table(match)[model] = pricing
-        self._cache.clear()
+        with _WRITING:
+            self._swap(match, {**self._table(match), model: pricing})
 
     def unregister(self, model: str) -> None:
         """Remove the entry for ``model``, exact or prefix."""
-        self._models.pop(model, None)
-        self._prefixes.pop(model, None)
-        self._cache.clear()
+        with _WRITING:
+            for match in _MATCHES:
+                table = self._table(match)
+                self._swap(match, {name: price for name, price in table.items() if name != model})
 
     def register_tool(self, name: str, price: ToolPricing) -> None:
         """Register or override the price of the paid tool ``name``, per unit it bills (D56):
         the price of one's own plan, say."""
-        self._tools[name] = price
+        with _WRITING:
+            self._tools = {**self._tools, name: price}
 
     def unregister_tool(self, name: str) -> None:
         """Remove the price of the tool ``name``: the meter then counts it free."""
-        self._tools.pop(name, None)
+        with _WRITING:
+            self._tools = {known: price for known, price in self._tools.items() if known != name}
 
     def _table(self, match: PriceMatch) -> dict[str, ModelPricing]:
         if match == "exact":
@@ -211,15 +236,24 @@ class PricingRegistry:
             return self._prefixes
         raise ValueError(f"match must be 'exact' or 'prefix', got {match!r}")
 
+    def _swap(self, match: PriceMatch, table: dict[str, ModelPricing]) -> None:
+        """Put a whole new table in place of one, which no thread then sees half written."""
+        if match == "exact":
+            self._models = table
+        else:
+            self._prefixes = table
+        self._cache = {}
+
     # ── Query ──
 
     def get(self, model: str, *, on: date | None = None) -> ModelPricing | None:
         """The price of ``model`` on day ``on`` (today, UTC, by default), or ``None`` when it has
         none. The lookup is memoized; the day is applied on every call."""
-        if model not in self._cache:
+        cache = self._cache  # before the tables: what an older table says goes to its own cache
+        if model not in cache:
             found = lookup(model, self._models, self._prefixes)
-            self._cache[model] = found.value if found is not None else None
-        price = self._cache[model]
+            cache[model] = found.value if found is not None else None
+        price = cache[model]
         return price.on(on or _today()) if price is not None else None
 
     def has(self, model: str) -> bool:
@@ -250,6 +284,7 @@ class PricingRegistry:
         cache_write_tokens: int = 0,
         cache_read_tokens: int = 0,
         *,
+        cache_write_1h_tokens: int = 0,
         is_batch: bool = False,
         is_fast: bool = False,
         image_input_tokens: int = 0,
@@ -260,7 +295,8 @@ class PricingRegistry:
 
         Priority: ``is_fast`` > ``is_batch`` > standard. Long-context variants
         combine with the selected mode when the corresponding rates are configured.
-        Image tokens and images are priced apart (see :meth:`_image_cost`).
+        Image tokens and images are priced apart (see :meth:`_image_cost`). Of the
+        ``cache_write_tokens``, the ``cache_write_1h_tokens`` cost twice the input.
 
         Returns:
             Cost in USD, or ``None`` if no pricing data exists for the model.
@@ -340,12 +376,11 @@ class PricingRegistry:
 
         total = inp * input_tokens / per_m + out * output_tokens / per_m + images
 
-        if cache_write_tokens > 0:  # with no rate of their own, written tokens are plain input
-            total += (inp if cache_write is None else cache_write) * cache_write_tokens / per_m
-        if cache_read_tokens > 0 and cache_read is not None:
-            total += cache_read * cache_read_tokens / per_m
-
-        return total
+        # With no rate of their own, cached tokens are plain input: never free.
+        write, read = (inp if rate is None else rate for rate in (cache_write, cache_read))
+        total += write * (cache_write_tokens - cache_write_1h_tokens) / per_m
+        total += _LONG_CACHE_WRITE * inp * cache_write_1h_tokens / per_m
+        return total + read * cache_read_tokens / per_m
 
     @staticmethod
     def _image_cost(
@@ -403,6 +438,7 @@ class PricingRegistry:
             output_tokens=usage.output_tokens,
             cache_write_tokens=usage.cache_write_tokens,
             cache_read_tokens=usage.cache_read_tokens,
+            cache_write_1h_tokens=usage.cache_write_1h_tokens,
             image_input_tokens=usage.image_input_tokens,
             image_output_tokens=usage.image_output_tokens,
             image_count=usage.image_count,
@@ -421,29 +457,46 @@ class PricingRegistry:
         """Parse a pricing TOML file and register all entries.
 
         An entry may list ``aliases`` (other ids with the same price) and ``match = "prefix"``.
+
+        Raises:
+            ValueError: An entry has a key that is none of these, nor a rate.
         """
         with open(path, "rb") as f:
             data: dict[str, Any] = tomllib.load(f)
 
-        for name, values in data.get("tools", {}).items():
-            self._tools[name] = _tool_price_of(values)
-        for model, values in data.items():
-            if model == "tools":
-                continue
-            if isinstance(values, dict):
-                price = _price_of(values)
-                table = self._table(values.get("match", "exact"))
-                for name in (model, *values.get("aliases", ())):
-                    table[name] = price
-        self._cache.clear()
+        tools = {
+            name: _tool_price_of(f"tools.{name}", values)
+            for name, values in data.pop("tools", {}).items()
+        }
+        models = [
+            (
+                _price_of(model, values, _PRICE_KEYS | {"aliases", "match"}),
+                values.get("match", "exact"),
+                (model, *values.get("aliases", ())),
+            )
+            for model, values in data.items()
+            if isinstance(values, dict)
+        ]
+        # Every entry is read before any is registered: a file that is refused changes nothing.
+        for _, match, _ in models:
+            self._table(match)
+        with _WRITING:
+            self._tools = {**self._tools, **tools}
+            tables: dict[PriceMatch, dict[str, ModelPricing]] = {
+                match: dict(self._table(match)) for match in _MATCHES
+            }
+            for price, match, names in models:
+                tables[match].update(dict.fromkeys(names, price))
+            for match, table in tables.items():
+                self._swap(match, table)
 
     def reset(self) -> None:
         """Reset to shipped defaults, discarding all custom registrations."""
-        self._models.clear()
-        self._prefixes.clear()
-        self._tools.clear()
-        self._cache.clear()
-        self._load_defaults()
+        shipped = PricingRegistry()
+        with _WRITING:
+            self._tools = shipped._tools
+            for match in _MATCHES:
+                self._swap(match, shipped._table(match))
 
 
 # ── Module-level singleton ──
@@ -458,6 +511,7 @@ def _estimate_response_cost(model: str, usage: Any, *, is_batch: bool = False) -
         output_tokens=getattr(usage, "output_tokens", 0),
         cache_write_tokens=getattr(usage, "cache_write_tokens", 0),
         cache_read_tokens=getattr(usage, "cache_read_tokens", 0),
+        cache_write_1h_tokens=getattr(usage, "cache_write_1h_tokens", 0),
         is_batch=is_batch,
         image_input_tokens=getattr(usage, "image_input_tokens", 0),
         image_output_tokens=getattr(usage, "image_output_tokens", 0),
@@ -472,6 +526,7 @@ def estimate_cost(
     cache_write_tokens: int = 0,
     cache_read_tokens: int = 0,
     *,
+    cache_write_1h_tokens: int = 0,
     is_batch: bool = False,
     is_fast: bool = False,
     image_input_tokens: int = 0,
@@ -485,6 +540,7 @@ def estimate_cost(
         output_tokens,
         cache_write_tokens,
         cache_read_tokens,
+        cache_write_1h_tokens=cache_write_1h_tokens,
         is_batch=is_batch,
         is_fast=is_fast,
         image_input_tokens=image_input_tokens,

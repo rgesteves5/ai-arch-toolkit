@@ -14,9 +14,12 @@ actually run and an invalid call never reaches a human:
   ``"1"`` as a string). A branch is read with its parent's other keywords, so the branches of
   ``{"type": "integer", "oneOf": [{"minimum": 1}, ...]}`` take integers; a value with more than
   1,000 alternatives once the branches are flattened passes as it came, like an untyped one;
-* ``string``, ``array``, ``object`` and untyped schemas (``Any``) are left as they are — the schema
-  generator maps unknown Python types to ``string``, so rejecting non-strings would refuse valid
-  calls — and so is everything nested in an array or an object (D7);
+* ``array`` and ``object`` take a list and an object, and either written as JSON text
+  (``"[1, 2]"``); any other JSON value is refused;
+* ``string`` and untyped schemas (``Any``) are left as they are — the schema generator maps
+  unknown Python types to ``string``, so rejecting non-strings would refuse valid calls — and so
+  is everything nested in an array or an object (D7). What is nested in a parameter annotated with
+  its items' or fields' types is checked when it is converted to them (``_convert.py``);
 * ``None`` passes only where the parameter admits it — a ``None`` default, an annotation that
   includes ``None``, or no usable annotation (``Any``, untyped). The schema of a ``@tool`` does not
   record this, so it is read from the signature; a keyword that arrives through ``**kwargs`` (every
@@ -35,12 +38,13 @@ from __future__ import annotations
 
 import inspect
 import itertools
+import json
 import math
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any, get_type_hints
 
-from ai_arch_toolkit.core._tools._schema import _hint_to_json_schema
+from ai_arch_toolkit.core._tools._schema import _described_function, _hint_to_json_schema
 
 _INTEGER_TEXT = re.compile(r"^[+-]?\d+$")
 _VARIADIC = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
@@ -186,7 +190,7 @@ def _none_allowed(fn: Callable[..., Any]) -> dict[str, bool] | None:
     """
     try:
         parameters = inspect.signature(fn).parameters
-        hints = get_type_hints(fn)
+        hints = get_type_hints(_described_function(fn))
     except Exception:
         return None
     allowed: dict[str, bool] = {}
@@ -398,7 +402,7 @@ def _enum(schema: Mapping[str, Any]) -> Sequence[Any] | None:
     return None
 
 
-def _to_integer(value: Any) -> tuple[bool, Any]:
+def to_integer(value: Any) -> tuple[bool, Any]:
     if isinstance(value, bool):
         return False, value
     if isinstance(value, int):
@@ -416,7 +420,7 @@ def _to_integer(value: Any) -> tuple[bool, Any]:
     return False, value
 
 
-def _to_number(value: Any) -> tuple[bool, Any]:
+def to_number(value: Any) -> tuple[bool, Any]:
     if isinstance(value, bool):
         return False, value
     if isinstance(value, int):
@@ -434,7 +438,7 @@ def _to_number(value: Any) -> tuple[bool, Any]:
     return False, value
 
 
-def _to_boolean(value: Any) -> tuple[bool, Any]:
+def to_boolean(value: Any) -> tuple[bool, Any]:
     if isinstance(value, bool):
         return True, value
     if isinstance(value, str) and value.strip().lower() in ("true", "false"):
@@ -446,15 +450,41 @@ def _to_null(value: Any) -> tuple[bool, Any]:
     return False, value  # ``None`` itself never gets here
 
 
+def to_array(value: Any) -> tuple[bool, Any]:
+    """A list, also one written as JSON text (``"[1, 2]"``), as weaker models send it. What JSON
+    never holds (a generator, a set the app passes) goes through."""
+    if isinstance(value, str):
+        value = _from_json(value)
+        return isinstance(value, list), value
+    return not isinstance(value, bool | int | float | Mapping), value
+
+
+def to_object(value: Any) -> tuple[bool, Any]:
+    """An object, also one written as JSON text (``'{"a": 1}'``)."""
+    if isinstance(value, str):
+        value = _from_json(value)
+        return isinstance(value, dict), value
+    return not isinstance(value, bool | int | float | list | tuple), value
+
+
+def _from_json(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):  # not JSON, or thousands of brackets
+        return None
+
+
 def _as_it_is(value: Any) -> tuple[bool, Any]:
     return True, value
 
 
 _CONVERTERS: dict[str, Callable[[Any], tuple[bool, Any]]] = {
-    "integer": _to_integer,
-    "number": _to_number,
-    "boolean": _to_boolean,
+    "integer": to_integer,
+    "number": to_number,
+    "boolean": to_boolean,
     "null": _to_null,
+    "array": to_array,
+    "object": to_object,
 }
 
 

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from ai_arch_toolkit.core import (
     AdmissionDenied,
+    Cost,
     MeterScope,
     Money,
     RunConfig,
@@ -110,3 +113,45 @@ def test_a_strict_budget_below_one_unit_refuses_before_the_tool_runs() -> None:
 
 def test_outside_a_meter_nothing_is_charged_and_nothing_breaks() -> None:
     assert ToolGroup(paid).execute(_call("paid", 1)).ok
+
+
+@tool(timeout_s=0.02)
+def slow(units: int) -> str:
+    """Ask a service that answers, and bills, after the time is up."""
+    time.sleep(0.1)
+    bill("slow", units)
+    return "done"
+
+
+def test_a_paid_tool_that_ran_out_of_time_may_still_be_billed() -> None:
+    pricing.register_tool("slow", ToolPricing(per_unit=0.01))
+    try:
+        with MeterScope() as scope:
+            result = ToolGroup(slow).execute(_call("slow", 1))
+    finally:
+        pricing.unregister_tool("slow")
+
+    assert result.error is not None and result.error.type == "timeout"
+    snapshot = scope.snapshot()
+    assert snapshot.cost == Money.zero()
+    assert snapshot.uncertain_cost == Money.from_usd(0.01)  # the unit its call held
+    assert snapshot.unknown_cost_count == 0
+
+
+def test_a_free_tool_that_ran_out_of_time_costs_nothing() -> None:
+    with MeterScope() as scope:
+        ToolGroup(slow).execute(_call("slow", 1))
+
+    assert scope.snapshot().uncertain_cost_count == 0
+
+
+class _ModelsOnly:
+    def price(self, request: object, usage: object) -> Cost:
+        raise KeyError("a tool is not a model")
+
+
+def test_a_pricer_that_knows_no_tools_leaves_them_at_the_tables_price() -> None:
+    with MeterScope(RunConfig(pricer=_ModelsOnly())) as scope:
+        ToolGroup(paid).execute(_call("paid", 2))
+
+    assert scope.snapshot().cost == Money.from_usd(0.02)

@@ -201,3 +201,20 @@ class TestRange:
 
         assert caught.value.error.type == "validation_error"
         assert "outside the calendar" in caught.value.error.message
+
+
+class TestClockChanges:
+    def test_a_time_the_clocks_jumped_over_is_refused_with_the_one_after_it(self):
+        with pytest.raises(ToolFailure, match="did not exist in America/New_York") as caught:
+            timezone_convert("2026-03-08 02:30", "America/New_York", "UTC")
+
+        assert "2026-03-08 03:30 EDT" in str(caught.value)
+
+    def test_a_time_the_clocks_showed_twice_gives_both_answers(self):
+        first, second, note = timezone_convert(
+            "2026-11-01 01:30", "America/New_York", "UTC"
+        ).splitlines()
+
+        assert first == "2026-11-01 01:30 EDT → 2026-11-01 05:30 UTC"
+        assert second == "2026-11-01 01:30 EST → 2026-11-01 06:30 UTC"
+        assert "twice" in note

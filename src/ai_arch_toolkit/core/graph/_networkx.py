@@ -7,12 +7,13 @@ from collections import deque
 from collections.abc import Sequence
 from typing import Any
 
+from ai_arch_toolkit.core._extras import install_command
 from ai_arch_toolkit.core.graph._types import Direction, Edge, Node, NodeID, NodeType
 
 try:
     import networkx as nx  # type: ignore[import-untyped]
 except ImportError as e:
-    msg = "NetworkXBackend requires networkx. Install it with: pip install ai-arch-toolkit[graph]"
+    msg = f"NetworkXBackend requires networkx. Install it with: {install_command('graph')}"
     raise ImportError(msg) from e
 
 
@@ -276,7 +277,8 @@ class NetworkXBackend[N: Node[Any] = Node[Any]]:
         if source not in self._graph or target not in self._graph:
             return []
         cutoff = max_depth if max_depth is not None else len(self._graph)
-        return list(nx.all_simple_paths(self._graph, source, target, cutoff=cutoff))
+        # Without the parallel edges, each of which would give the same path again.
+        return list(nx.all_simple_paths(nx.DiGraph(self._graph), source, target, cutoff=cutoff))
 
     async def ancestors(self, node_id: NodeID) -> set[NodeID]:
         if node_id not in self._graph:
@@ -312,7 +314,7 @@ class NetworkXBackend[N: Node[Any] = Node[Any]]:
             new_rank: dict[NodeID, float] = {}
             for node in nodes:
                 incoming = sum(
-                    rank[pred] / out_deg[pred]
+                    rank[pred] * self._graph.number_of_edges(pred, node) / out_deg[pred]
                     for pred in self._graph.predecessors(node)
                     if out_deg[pred] > 0
                 )

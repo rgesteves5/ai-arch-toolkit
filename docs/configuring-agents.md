@@ -328,8 +328,9 @@ agent = Agent.from_flow(my_flow, init_state=lambda task: {"messages": [user(task
 ```
 
 **Custom strategies** — register a builder under a stable name and it becomes
-usable from specs *and* manifests in the process that registers it;
-`ai-arch agent validate` runs in its own process, where the name is unknown, and
+usable from specs *and* manifests in the process that registers it. The
+command line runs in its own process: name the module that registers it
+(`ai-arch agent validate my.agent.yaml --import my_app.strategies`), or it
 reports `unknown strategy`. Declare `allowed_knobs`/`allowed_deps` so typos fail
 at build time, like the built-ins:
 
@@ -369,11 +370,10 @@ model, these are the moves — each is independent:
 5. **Prompt files read ad hoc → `system_file` (static) or `toolkit.prompts`
    (templated).** Either way the framework performs no substitution beyond
    `{tools}`.
-6. **Add `ai-arch agent validate` to CI** for every manifest of a built-in
-   strategy, on its base config and on each profile (`--profile NAME`), so a
-   typo'd phase or knob fails the build, not the runtime. For a strategy your
-   application registers, build the agent with `agent_from_manifest` in a test
-   that registers it first.
+6. **Add `ai-arch agent validate` to CI** for every manifest, on its base
+   config and on each profile (`--profile NAME`), so a typo'd phase or knob
+   fails the build, not the runtime. For a strategy your application registers,
+   add `--import MODULE` with the module that registers it.
 7. **Budgets at call time.** Replace any bespoke token counting with
    `BudgetPolicy` per run (or `limits` in the manifest); read spend from
    `result.report` — never sum costs yourself.

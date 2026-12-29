@@ -102,7 +102,7 @@ resources = load_resources("knowledge/", recursive=True)
 
 Only files with a known extension are loaded (`.txt`, `.md`, `.markdown`, `.json`, `.toml`,
 `.yaml`, `.yml`, and any registered with a codec); `extensions={".md", ...}` sets the list
-instead. Results are sorted by full relative path.
+instead, each with or without its dot. Results are sorted by full relative path.
 
 ## Policies
 
@@ -121,6 +121,11 @@ resource = load_resource("prompts/system.md", policy=policy)
 
 Prompt manifests restrict relative resources to the manifest directory by default. Remote
 resources are disabled; custom loaders must be registered explicitly.
+
+`package://name/path` reads a file of an installed package, or one beside a module. It is found,
+not imported: none of its code runs. `allowed_roots` bounds the files on disk, and
+`allowed_packages` those of packages: any by default, only the ones named (and the packages inside
+them) when it is set, none when it is empty.
 
 ### Bounded parsing
 

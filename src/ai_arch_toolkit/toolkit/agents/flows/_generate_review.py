@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any, Unpack
 
 from ai_arch_toolkit.core._content import Content, user
@@ -10,12 +9,15 @@ from ai_arch_toolkit.core._llm import LLM
 from ai_arch_toolkit.core._state import StateSnapshot
 from ai_arch_toolkit.core._step import Result, Step
 from ai_arch_toolkit.core._tools._group import ToolGroup
-from ai_arch_toolkit.toolkit.agents.flows._common import FlowOptions, check_llm_kwargs
+from ai_arch_toolkit.toolkit.agents.flows._common import (
+    FlowOptions,
+    check_llm_kwargs,
+    first_word,
+    task_text,
+)
 from ai_arch_toolkit.toolkit.agents.flows._keys import ANSWER, RESPONSE, TASK
 from ai_arch_toolkit.toolkit.agents.flows._react import run_react
 from ai_arch_toolkit.toolkit.flow._flow import Flow, FlowStep
-
-_FIRST_WORD_RE = re.compile(r"\W*(\w+)")
 
 
 def generate_review_flow(
@@ -81,6 +83,8 @@ def generate_review_flow(
                 llm_kwargs=gen_extra or None,
                 **options,
             )
+            if run.error is not None:
+                return Result(error=run.error)
             return Result(
                 value=run.answer,
                 artifacts={"last_answer": run.answer, "last_response": run.response},
@@ -110,6 +114,8 @@ def generate_review_flow(
                 llm_kwargs=review_extra or None,
                 **options,
             )
+            if run.error is not None:
+                return Result(error=run.error)
             verdict_text = run.answer
         else:
             response = await review_llm.complete(
@@ -118,8 +124,7 @@ def generate_review_flow(
             verdict_text = response.text
 
         # The verdict is the review's first word: ACCEPT accepts; RETRY or anything else does not.
-        verdict = _FIRST_WORD_RE.match(verdict_text)
-        accepted = verdict is not None and verdict.group(1).upper() == "ACCEPT"
+        accepted = first_word(verdict_text) == "ACCEPT"
 
         # The draft just reviewed is the answer so far, accepted or not: out of cycles, it stands.
         artifacts: dict[str, Any] = {
@@ -147,5 +152,4 @@ def generate_review_flow(
 
 def generate_review_initial_state(task: Content) -> dict[str, Any]:
     """Create the initial operational state for a generate_review_flow."""
-    task_str = task if isinstance(task, str) else str(task)
-    return {TASK: task_str, "feedback": [], "accepted": False}
+    return {TASK: task_text(task), "feedback": [], "accepted": False}

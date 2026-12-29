@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
@@ -18,6 +19,10 @@ class Request:
 
     ``image`` is set on an image generation (``LLM.generate_image``): the prompt and the input
     images are then the one user message, and ``kwargs`` stays empty.
+
+    A hook that changes a request returns ``dataclasses.replace(request, ...)``, which keeps the
+    fields it does not name. ``state`` is the hooks' own: what one notes there in ``before`` it
+    finds in ``after``, and nothing of it is sent.
     """
 
     messages: list[dict[str, Any]]
@@ -26,6 +31,7 @@ class Request:
     model: str
     kwargs: dict[str, Any] = field(default_factory=dict)
     image: ImageRequest | None = None
+    state: dict[str, Any] = field(default_factory=dict, compare=False)
 
 
 @runtime_checkable
@@ -36,6 +42,8 @@ class Middleware(Protocol):
     ``abefore`` / ``aafter`` for async hooks (detected via hasattr), which take
     precedence. Every call (``complete()``, streams, and their sync wrappers)
     runs the hooks through the async runners, which fall back to the sync ones.
+    ``after`` runs for a call that answers; an optional ``on_error(request, error)``
+    for one that fails or is abandoned.
     """
 
     def before(self, request: Request) -> Request:
@@ -52,10 +60,33 @@ async def _run_abefore(middleware: list[Any], request: Request) -> Request:
     for mw in middleware:
         logger.debug("middleware abefore: %s", type(mw).__name__)
         if hasattr(mw, "abefore"):
-            request = await mw.abefore(request)
+            rewritten = await mw.abefore(request)
         else:
-            request = mw.before(request)
+            rewritten = mw.before(request)
+        request = _kept(request, rewritten)
     return request
+
+
+def _kept(request: Request, rewritten: Request) -> Request:
+    """``rewritten`` with what a hook that builds a new ``Request`` field by field leaves out: the
+    image generation (the call would go out as a chat) and the hooks' state."""
+    image = rewritten.image or request.image
+    if rewritten.state is request.state and rewritten.image is image:
+        return rewritten
+    request.state.update(rewritten.state)
+    return dataclasses.replace(rewritten, image=image, state=request.state)
+
+
+def _run_on_error(middleware: list[Any], request: Request, error: BaseException) -> None:
+    """Tell each middleware that has an ``on_error`` that the call failed; one that raises is
+    logged, and the call's own error stands."""
+    for mw in reversed(middleware):
+        if (hook := getattr(mw, "on_error", None)) is None:
+            continue
+        try:
+            hook(request, error)
+        except Exception:
+            logger.exception("middleware on_error: %s", type(mw).__name__)
 
 
 async def _run_aafter(middleware: list[Any], request: Request, response: Response) -> Response:

@@ -7,6 +7,7 @@ import tomllib
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from ai_arch_toolkit.core._extras import install_command
 from ai_arch_toolkit.toolkit._safe_data import UnsafeDataError, load_json, load_toml, load_yaml
 from ai_arch_toolkit.toolkit.resources._errors import ResourceDecodeError
 from ai_arch_toolkit.toolkit.resources._types import ResourceRef
@@ -88,7 +89,7 @@ class YamlCodec:
             import yaml
         except ImportError:
             raise ImportError(
-                "pyyaml is required for YAML resources: pip install 'ai-arch-toolkit[yaml]'"
+                f"pyyaml is required for YAML resources: {install_command('yaml')}"
             ) from None
         text = _decode_text(raw, ref)
         try:

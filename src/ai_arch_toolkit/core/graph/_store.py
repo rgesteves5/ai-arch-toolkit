@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -11,13 +12,13 @@ from ai_arch_toolkit.core._persistence import load_json_object
 from ai_arch_toolkit.core._sync import _run_sync
 from ai_arch_toolkit.core.graph._backends import GraphAlgorithms, GraphBackend
 from ai_arch_toolkit.core.graph._facade import GraphFacade, check_payload, edges_from
-from ai_arch_toolkit.core.graph._types import Direction, Edge, Node, NodeID, NodeType
+from ai_arch_toolkit.core.graph._types import Edge, Node, NodeID
 
 _GRAPH_SCHEMA_VERSION = 1
 
 
 class Graph(GraphFacade[Node[Any]]):
-    """General-purpose graph facade with type indexing, persistence, and sync wrappers.
+    """General-purpose graph facade with persistence and sync wrappers.
 
     Delegates storage to a ``GraphBackend`` and optionally exposes graph
     algorithms when the backend implements ``GraphAlgorithms``. The node and edge surface is
@@ -208,19 +209,20 @@ class Graph(GraphFacade[Node[Any]]):
         return [e for e in edges if predicate(e)]
 
     async def copy(self, backend: GraphBackend | None = None) -> Graph:
-        """Create a deep copy of the graph.
+        """Create a deep copy of the graph: changing the content or the metadata of either
+        changes nothing in the other.
 
         Args:
             backend: Backend for the copy. Required for backends with constructor
                 arguments. Defaults to creating a new instance of the same type
                 (only works for zero-arg constructors).
         """
-        data = await self.to_dict()
-        if backend is None:
-            backend = type(self._backend)()
-        return await Graph.from_dict(data, backend)
-
-    # --- Async bulk ---
+        graph = Graph(type(self._backend)() if backend is None else backend)
+        for node in await self._backend.list_nodes():
+            await graph.add(copy.deepcopy(node))
+        for edge in await self._list_all_edges():
+            await graph.backend.add_edge(copy.deepcopy(edge))
+        return graph
 
     # --- Async persistence ---
 
@@ -270,54 +272,6 @@ class Graph(GraphFacade[Node[Any]]):
         return await cls.from_dict(data, backend, content_loader=content_loader)
 
     # --- Sync wrappers ---
-
-    def add_sync(self, node: Node[Any]) -> Node[Any]:
-        return _run_sync(self.add(node))
-
-    def get_sync(self, node_id: NodeID) -> Node[Any] | None:
-        return _run_sync(self.get(node_id))
-
-    def update_sync(self, node_id: NodeID, **attrs: Any) -> Node[Any] | None:
-        return _run_sync(self.update(node_id, **attrs))
-
-    def remove_sync(self, node_id: NodeID) -> bool:
-        return _run_sync(self.remove(node_id))
-
-    def list_sync(
-        self, *, type: NodeType | None = None, limit: int | None = None
-    ) -> Sequence[Node[Any]]:
-        return _run_sync(self.list(type=type, limit=limit))
-
-    def count_sync(self, *, type: NodeType | None = None) -> int:
-        return _run_sync(self.count(type=type))
-
-    def connect_sync(
-        self,
-        source: NodeID,
-        target: NodeID,
-        relation: str,
-        *,
-        weight: float = 1.0,
-        metadata: dict[str, Any] | None = None,
-    ) -> Edge:
-        return _run_sync(self.connect(source, target, relation, weight=weight, metadata=metadata))
-
-    def edges_sync(
-        self,
-        node_id: NodeID,
-        *,
-        direction: Direction = "out",
-        relation: str | None = None,
-    ) -> Sequence[Edge]:
-        return _run_sync(self.edges(node_id, direction=direction, relation=relation))
-
-    def disconnect_sync(self, source: NodeID, target: NodeID, relation: str) -> bool:
-        return _run_sync(self.disconnect(source, target, relation))
-
-    def neighbors_sync(
-        self, node_id: NodeID, *, depth: int = 1, relation: str | None = None
-    ) -> Sequence[Node[Any]]:
-        return _run_sync(self.neighbors(node_id, depth=depth, relation=relation))
 
     def bfs_sync(self, start: NodeID, *, relation: str | None = None) -> Sequence[Node[Any]]:
         return _run_sync(self.bfs(start, relation=relation))
@@ -395,18 +349,6 @@ class Graph(GraphFacade[Node[Any]]):
 
     def pagerank_sync(self, *, alpha: float = 0.85) -> dict[NodeID, float]:
         return _run_sync(self.pagerank(alpha=alpha))
-
-    def clear_sync(self, *, type: NodeType | None = None) -> int:
-        return _run_sync(self.clear(type=type))
-
-    def add_many_sync(self, nodes: Sequence[Node[Any]]) -> int:
-        return _run_sync(self.add_many(nodes))
-
-    def remove_many_sync(self, node_ids: Sequence[NodeID]) -> int:
-        return _run_sync(self.remove_many(node_ids))
-
-    def save_sync(self, path: str | Path) -> None:
-        return _run_sync(self.save(path))
 
     @classmethod
     def from_dict_sync(

@@ -13,8 +13,8 @@ LLM call and the tool executor), and it admits each call before the call is sent
 
 - **The cost of everything, with no bookkeeping.** `response.cost` for a call, `result.cost` and
   `result.report` for a run, `StepTrace.metered` for each step. Retries, fallbacks, tools and
-  nested agents are included. Prices cover cache reads and writes, long-context tiers, batch and
-  fast modes, and image tokens.
+  nested agents are included. Prices cover cache reads and writes, long-context tiers, batches and
+  image tokens.
 - **No silent zero.** Inside a run, a call to a model with no price is refused before anything is
   sent (`UnpricedModelError`). A cost that can't be known, such as a provider-hosted tool's, is
   reported as unknown (`cost_uncertain`) rather than as $0.
@@ -129,8 +129,19 @@ call's hold does not fit, so the run ends at $0.03.
 BudgetPolicy(max_cost=0.05, reserve="strict")
 ```
 
-A call's hold is its worst case at the run's prices. The input side is the request's size at four
-characters per token, plus an allowance for each image or document. The output side is the
+A call's hold is its worst case at the run's prices. The input side is the most tokens the content
+can take, read from the content itself:
+
+| Content | Held as | Example |
+|---|---|---|
+| Text | Three lowercase letters or spaces to a token; every other character is one, or two or three beyond ASCII | A page of English holds about 1.5 times what it takes, 1,440 characters of JSON numbers hold 1,200 tokens |
+| Image | 2.5 tokens per 32×32 patch, from 1,200 to 12,000 | 1024×1024 holds 2,560 |
+| PDF | 6,000 tokens a page | 100 pages hold 600,000 |
+| Text document | As text | |
+| Image or document given by its URL, or that cannot be read | 12,000 tokens; half its bytes for a document that is there | |
+
+It is held at the dearest price the model may bill it at: a model with a cache may bill a prompt as
+written there, at 1.25 times the input (twice, for a part with `ttl="1h"`). The output side is the
 limit the request is sent with (`max_tokens`, 4096 by default), plus, for each image requested, the
 tokens its provider publishes for that model, quality and size (or a generous allowance). The hold
 is released and replaced by the real cost when the call settles.
@@ -144,9 +155,11 @@ is released and replaced by the real cost when the call settles.
 - **A call with no output limit is refused**, unless its model's output is free: nothing bounds
   what it may cost. The multi-agent Grok takes no limit, so it does not run under a strict budget
   or a shared ceiling.
-- **The input side is an estimate.** Text that splits into more tokens than one per four
-  characters (digits, code, non-Latin scripts) can use more input than its hold. The call is
-  still charged in full.
+- **What is not in the request cannot be measured.** A document given by its URL holds 12,000 tokens
+  whatever its length: send its bytes when the ceiling must hold. The call is still charged in
+  full. For another opinion of what a call may cost, pass your own `Estimator`.
+- **A stream let go frees its hold.** One that nobody reads releases it as soon as the object is
+  gone.
 - **A call that cannot be priced is refused.**
 
 ### Cap a single step

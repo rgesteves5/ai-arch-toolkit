@@ -102,7 +102,7 @@ ToolResult.failure("network_error", "backend unreachable", retryable=True)
 
 ### Argument validation
 
-Before any gate runs, the arguments are checked against the tool's input schema and coerced where the intent is unambiguous — local models in particular often send `"3"` for an integer. Gates and approval handlers therefore see the values that will actually run, and a call that fails validation never reaches a human, a `max_calls` budget, or the meter.
+Before any gate runs, the arguments are checked against the tool's input schema and coerced where the intent is unambiguous — local models in particular often send `"3"` for an integer. A string, number or boolean of the wrong type that says something else (`"abc"` for an integer, a number for a list) is refused, and so is a value the function's annotation cannot take (`"2026-13-01"` for a `date`). Gates and approval handlers therefore see the values that will actually run, and a call that fails validation never reaches a human, a `max_calls` budget, or the meter.
 
 | Schema | Accepted | Coerced |
 |--------|----------|---------|
@@ -128,7 +128,7 @@ A gate runs *before* a tool executes and can **pass** (return `None`), **block**
 
 > Don't pass your own `ApprovalGate` in `gates=`; use `approval_handler=`. The group appends its own approval gate, so a hand-placed one would be double-gated and denied.
 
-Beyond gates, `ToolGroup(max_calls=N)` caps how many tools the group runs in one pass — the call past the cap is blocked with `max_calls_exceeded`. The counter is not a gate: it is taken once the call has passed validation and the gates, under an `asyncio` lock on the async path, so concurrent `async_execute()` calls on one event loop never exceed it; the sync path (`execute()`, `run_tools_sync()`) counts without a lock, so calls made from several threads at once are not guarded. Call `group.reset()` to reuse the group for a fresh run.
+Beyond gates, `ToolGroup(max_calls=N)` caps how many tools the group runs in one pass — the call past the cap is blocked with `max_calls_exceeded`. The counter is not a gate: it is taken once the call has passed validation and the gates, in one step, so calls made at the same time, from several threads or event loops, never exceed it. Call `group.reset()` to reuse the group for a fresh run.
 
 ### Dangerous tools
 
@@ -204,7 +204,7 @@ The `PathScopeGate` runs the check before anyone is asked. A refused call is a `
 
 The tool runs the same check again right before it acts. That closes what the gate cannot see: a path the approver changed (`modified_args`), a folder swapped for a link while a person decided, and a run without the gate (`execute_tool()` and `run_tools()` with a list of tools add only the approval gate). The tool's refusal is the same word, `ToolFailure("permission_denied", …)`, and it counts as a call that ran. The gate and the tool read the check's answer the same way, so one path gets one failure, in the same words, with or without the gate: an argument that is not a path at all (a number, a null character, a path through a file) is left by the gate to a tool of `filesystem_tools` bound to the same policy, which fails it with `validation_error` after the approval, the preview saying so; any other tool, which may not check it, gets a `permission_denied` block.
 
-The gate knows each tool's path arguments from a map. By default it holds the seven tools: `path`, `directory` for `search_files`, and `source` and `destination` for `move_path`. `PathScopeGate(policy, paths={"my_tool": {"target": "write"}})` adds a tool, or replaces one tool's map. An omitted argument takes its schema default (`list_directory()` lists the policy's `cwd`); one without a default is refused. The gate also refuses a `list_directory` pattern with a `..` part, as the bound tool does, and a `move_path` the move rule below refuses. A tool of `capability="filesystem"` that the map does not name, `csv_read` for one, is blocked, and the block names its arguments to map. `tool_from_schema` sets no capability, so an MCP server's file tool is blocked only when the app declares it, `policy=ToolRuntimePolicy(capability="filesystem", ...)`; otherwise the gate does not know it touches files, and lets it pass untouched.
+The gate knows each tool's path arguments from a map. By default it holds the eight tools: `path`, `directory` for `search_files`, and `source` and `destination` for `move_path`. `PathScopeGate(policy, paths={"my_tool": {"target": "write"}})` adds a tool, or replaces one tool's map. An omitted argument takes its schema default (`list_directory()` lists the policy's `cwd`); one without a default is refused. The gate also refuses a `list_directory` pattern with a `..` part, as the bound tool does, and a `move_path` the move rule below refuses. A tool of `capability="filesystem"` that the map does not name is blocked, and the block names its arguments to map. `tool_from_schema` sets no capability, so an MCP server's file tool is blocked only when the app declares it, `policy=ToolRuntimePolicy(capability="filesystem", ...)`; otherwise the gate does not know it touches files, and lets it pass untouched.
 
 **How the tools touch files.** After the check, a tool opens what it touches from its root down, one folder at a time with `O_DIRECTORY | O_NOFOLLOW`, and acts inside the folder it opened. A link put in the place of a folder, or of the file, after the check fails a write or a file read with `permission_denied` instead of leading outside. A listing or a search through a folder swapped that way answers without what is outside: an empty listing, or a search that names the files it could not read, not a failure.
 
@@ -285,6 +285,8 @@ ApprovalDecision.deny(*, reviewer=None, reason="", metadata=None)
 
 Returning `modified_args` from `approve(...)` runs the tool with **substituted arguments** — useful for narrowing a request (e.g. forcing a safe target) before letting it through. `modified_args={}` runs it with no arguments; only `None` keeps the model's. The full request/decision is recorded under `result.metadata["audit"]["approval"]` (not when the approved call then raises or times out: that result carries no audit).
 
+Only the status `"approved"` runs the tool. An `ApprovalDecision` built with any other one, such as `"rejected"` or `"pending"` read from a form or a queue, is a denial, and so is an answer that is not an `ApprovalDecision`, a plain `True` included. Both are logged as a warning.
+
 The handler may be sync or async — with one caveat: on the **synchronous** execution path (`group.execute()`, `execute_tool()`) an async handler cannot be awaited, so it is **auto-denied** with reason `"Synchronous execution cannot await approval handler"`. Use the async path (`async_execute()` / `async_execute_tool()`) whenever your handler is a coroutine.
 
 ### Dry run
@@ -343,8 +345,8 @@ result = await async_execute_tool(tool_call, [get_weather], approval_handler=Non
 
 Traces and tool results can carry secrets. The redactor walks a payload recursively — through dicts, lists, tuples, and dataclasses — masking them by **key name** and by **value pattern**:
 
-- **Sensitive key fragments** (case-insensitive, `-`/`_` normalized — any key *containing* one is masked wholesale): `api_key`/`apikey`, `authorization`, `bearer`, `client_secret`, `connection_string`, `database_url`, `password`, `private_key`, `secret`, `token`.
-- **Value patterns**: PEM private-key blocks, `Bearer <token>`, `sk-…` keys (ten or more characters after `sk-`), xAI `xai-…` and Groq `gsk_…` keys (twenty or more letters and digits after the prefix), Google `AIza…` keys (39 characters), database URLs (`postgres`/`postgresql`/`mysql`/`mongodb`/`redis://…`), env-style assignments that start a line, in any case, with a name containing `API_KEY`, `TOKEN`, `SECRET`, `PASSWORD` or `PRIVATE_KEY` (`OPENAI_API_KEY=…`; not after `export `), and inline `key: value` / `key=value` pairs whose key ends in api-key/token/secret/password/private-key as a whole word (`token: …` or `X-Api-Key: …`; `access_token: …` is not matched).
+- **Sensitive key fragments** (in any case, `-`, `_` and camelCase alike — any key *containing* one is masked wholesale): `api_key`/`apikey`, `authorization`, `bearer`, `client_secret`, `connection_string`, `cookie`, `credential`, `database_url`, `passwd`, `password`, `private_key`, `pwd`, `secret`, `token`. A count of tokens (`input_tokens`, `max_tokens: 500`) is left as it is.
+- **Value patterns**: PEM private-key blocks (one cut short included), an `Authorization:` header of any scheme, `Bearer <token>`, the keys and tokens of OpenAI and Anthropic (`sk-…`), xAI, Groq, Google, GitHub, GitLab, Hugging Face, npm, Stripe, AWS and Slack by their prefixes, JWTs, database and queue URLs (`postgres://…`, `mongodb+srv://…`, `rediss://…`), the `user:password@` of any other URL, env-style assignments that start a line, `export` included (`OPENAI_API_KEY=…`), and `key: value` / `key=value` pairs whose key ends in api-key, access-key, private-key, token, secret, password, passwd, passphrase, pwd or credential (`access_token: …`, `X-Api-Key: …`, `"password": "two words"`).
 
 ```python
 from ai_arch_toolkit import redact, redact_text, RedactionPolicy
@@ -378,7 +380,7 @@ Redaction works on what the trace recorded. What a flow records in the first pla
 
 `trace_mode` accepts the string literals above or the equivalent `RedactionMode` enum (`RedactionMode.REDACTED`, `.METADATA_ONLY`, `.FULL_DEBUG`). `Redactor(policy)` is the reusable object behind `redact()`; `redact()` / `redact_text()` are the one-shot helpers (a `None` policy uses the safe default).
 
-Type handling to know about: `bytes` values are replaced wholesale; dataclasses are converted (`asdict`) then redacted; dicts, lists and tuples are walked element by element, and any other object (a set included) is redacted as its `repr()` text. One caveat — plain non-string scalars (`int`, `float`, `bool`, `None`) pass through **unredacted**, so a numeric secret is only caught when it sits under a sensitive *key* (e.g. `{"token": 12345}` is masked; a bare `12345` is not).
+Type handling to know about: `bytes` values are replaced wholesale; dataclasses are converted (`asdict`) then redacted; dicts, lists and tuples are walked element by element, and any other object (a set included) is redacted as its `repr()` text. Patterns only find secrets of a known shape: a password alone in a sentence stays. Another caveat — plain non-string scalars (`int`, `float`, `bool`, `None`) pass through **unredacted**, so a numeric secret is only caught when it sits under a sensitive *key* (e.g. `{"token": 12345}` is masked; a bare `12345` is not).
 
 ---
 
@@ -411,7 +413,7 @@ Enforcement happens **at the charge site**: the meter denies the operation that 
 How *tight* the cap is depends on the dimension:
 
 - **Call caps are hard** — `max_llm_calls` / `max_tool_calls` are checked against committed + outstanding *counts* under the meter's lock, so they are exact even under concurrent (parallel-DAG) execution: a run can never overshoot them.
-- **Token and cost caps under `reserve="none"` (the default) are soft** — a call is admitted while its token usage / cost is still unknown, and the cap denies only the calls that come after the settled total has passed it, so the total can overshoot `max_input_tokens` / `max_output_tokens` / `max_total_tokens` / `max_cost` by the combined in-flight calls. Use `reserve="strict"` to reserve a worst-case token/cost hold up front and make them hard as far as that hold is right: it is an estimate (input at four characters a token of the request written out as text, image and document parts included, output at the call's `max_tokens`), and a call that uses more than its hold still settles in full. It fails closed on unknown prices. An unbounded (unknown) cost fails closed regardless — see `unpriced` above.
+- **Token and cost caps under `reserve="none"` (the default) are soft** — a call is admitted while its token usage / cost is still unknown, and the cap denies only the calls that come after the settled total has passed it, so the total can overshoot `max_input_tokens` / `max_output_tokens` / `max_total_tokens` / `max_cost` by the combined in-flight calls. Use `reserve="strict"` to reserve a worst-case token/cost hold up front and make them hard as far as that hold is right: the input is held as the most tokens its content can take ([how](cost-control.md#strict-reservations)), the output at the limit sent, and a call that uses more than its hold (a long document given by its URL) still settles in full. It fails closed on unknown prices. An unbounded (unknown) cost fails closed regardless — see `unpriced` above.
 - **Wall-time is checked between steps and whenever an LLM or tool call is admitted**, so work already running is not interrupted mid-flight (use `Policy(timeout=...)` for that).
 
 The **meter is the single source of truth** for what a run consumed — read it off the result, never by summing anything yourself:
@@ -480,8 +482,8 @@ or without tokens.
 
 Under `reserve="strict"`, an indeterminate failure retains its own reservation as its bound.
 Otherwise, with a soft budget or none at all, the meter bounds it by the worst case of the
-request's facts at the run's prices (input at four characters a token plus an allowance per media
-part, output at the limit the request was sent with plus an allowance per image asked for), computing the request size
+request's facts at the run's prices (input as a [strict budget holds
+it](cost-control.md#strict-reservations), output at the limit the request was sent with plus an allowance per image asked for), computing the request size
 only then (D49). A step with `Policy(max_cost=...)` therefore passes after a failed attempt that
 its retry recovered, as long as the bound fits the cap. Two failures stay
 unbounded: a provider-hosted tool's, whose charge is not in the token counts, and that of a call

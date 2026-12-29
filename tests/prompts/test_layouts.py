@@ -352,3 +352,47 @@ def test_layout_result_validation_and_tuple_normalization() -> None:
 def test_missing_rendered_section_text_raises() -> None:
     with pytest.raises(KeyError, match="no section"):
         Prompt.from_text("x").render().section_text("missing")
+
+
+def _grouped() -> Prompt:
+    children = (PromptSection(name="a", content="A"), PromptSection(name="b", content="B"))
+    return Prompt(
+        sections=(
+            PromptSection(name="role", content="ROLE"),
+            PromptSection(name="group", content="", sections=children),
+            PromptSection(name="end", content="END"),
+        )
+    )
+
+
+def test_a_section_that_only_groups_others_adds_no_blank_lines() -> None:
+    plain = render_prompt(_grouped(), layout="text")
+    titled = render_prompt(_grouped(), layout="markdown")
+
+    assert plain.text == "ROLE\n\nA\n\nB\n\nEND"
+    assert "## group\n\n### a\n\nA" in titled.text and "\n\n\n" not in titled.text
+    for rendered in (plain, titled):
+        spans = {
+            span.name: rendered.text[span.start : span.end] for span in rendered.section_spans
+        }
+        assert spans["b"].endswith("B") and spans["end"].endswith("END")
+
+
+def test_a_separator_written_for_the_two_is_kept() -> None:
+    policy = SeparatorPolicy(default="|", between={("group", "a"): "<first>"})
+
+    rendered = render_prompt(_grouped(), layout=TextLayout(separator=policy))
+
+    assert rendered.text == "ROLE|<first>A|B|END"
+
+
+def test_the_text_a_policy_puts_round_a_group_keeps_its_separator() -> None:
+    policy = SeparatorPolicy(default="\n", after={"group": "Use these:"})
+
+    plain = render_prompt(_grouped(), layout=TextLayout(separator=policy))
+    titled = render_prompt(_grouped(), layout=MarkdownLayout(separator=policy))
+    spaced = render_prompt(_grouped(), layout=MarkdownLayout(separator=" | "))
+
+    assert plain.text == "ROLE\nUse these:\nA\nB\nEND"
+    assert "## group\n\nUse these:\n### a" in titled.text
+    assert "## group\n\n | ### a" in spaced.text

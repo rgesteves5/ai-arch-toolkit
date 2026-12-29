@@ -2,20 +2,36 @@
 
 from __future__ import annotations
 
-import base64
 import dataclasses
 import json
 import logging
+import math
 import warnings
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from typing import Any, TypedDict, cast
 
-from ai_arch_toolkit.core._content import CachePart, DocumentPart, ImagePart
-from ai_arch_toolkit.core._exceptions import APIError, ProviderError, RateLimitError, RequestError
+from ai_arch_toolkit.core._content import DocumentPart, ImagePart
+from ai_arch_toolkit.core._exceptions import (
+    APIError,
+    ProviderError,
+    RateLimitError,
+    RequestError,
+    ResponseError,
+)
 from ai_arch_toolkit.core._images import ImageRequest
 from ai_arch_toolkit.core._middleware import Request
 from ai_arch_toolkit.core._model_id import lookup
+from ai_arch_toolkit.core._parts import (
+    content_parts,
+    image_media_type,
+    json_text,
+    media_bytes,
+    media_type,
+    part_text,
+    result_parts,
+    web_url,
+)
 from ai_arch_toolkit.core._providers import OWN_BASE_URLS
 from ai_arch_toolkit.core._providers._base import (
     CONTENT_PARTS,
@@ -31,7 +47,6 @@ from ai_arch_toolkit.core._providers._base import (
     Options,
     Prepared,
     _parse_retry_after,
-    image_media_type,
     image_prompt,
     merge_system_prompts,
     on_request,
@@ -226,93 +241,164 @@ def _image_profile_of(model: str) -> _ImageProfile | None:
 # ---------------------------------------------------------------------------
 
 
-def _is_web_url(source: str) -> bool:
-    return source.startswith(("https://", "http://"))
-
-
 def _content_parts_to_gemini(content: Any) -> list[types.Part]:
     """Convert multimodal content to Gemini Part objects."""
-    if isinstance(content, str):
-        return [types.Part(text=content)]
-    if not isinstance(content, list):
-        return [types.Part(text=str(content))]
-    return [_part(part) for part in content]
+    parts = content_parts(content)
+    if isinstance(parts, str):
+        return [types.Part(text=parts)]
+    return [_part(part) for part in parts]
 
 
 def _part(part: Any) -> types.Part:
-    source = part.source if isinstance(part, ImagePart | DocumentPart) else None
-    if isinstance(part, ImagePart) and isinstance(source, str) and _is_web_url(source):
-        return types.Part(file_data=types.FileData(file_uri=source, mime_type=part.media_type))
-    if isinstance(part, ImagePart | DocumentPart) and source is not None:
-        if isinstance(source, bytes):
-            data = source
-        else:  # base64 text, or a data: URL (inline bytes, never a file_uri)
-            data = base64.b64decode(
-                source.split(",", 1)[1] if source.startswith("data:") else source
-            )
-        return types.Part(inline_data=types.Blob(data=data, mime_type=part.media_type))
-    if isinstance(part, CachePart):
-        return types.Part(text=part.content)
-    return types.Part(text=part if isinstance(part, str) else str(part))
+    if not isinstance(part, ImagePart | DocumentPart):
+        return types.Part(text=part_text(part))
+    if (url := web_url(part)) is not None:
+        return types.Part(file_data=types.FileData(file_uri=url, mime_type=part.media_type))
+    return types.Part(inline_data=types.Blob(data=media_bytes(part), mime_type=media_type(part)))
 
 
-def _model_turn(msg: dict[str, Any]) -> types.Content:
-    """An assistant turn: with tool calls, Gemini's own content when the message carries it (every
-    part and thought signature, required for function calling), else rebuilt."""
-    raw = msg.get("_raw")
+# The signature the documents give for a call Gemini did not write (another model's, in a
+# conversation that moved here), which would otherwise be a 400
+# (https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures).
+_NO_SIGNATURE = b"skip_thought_signature_validator"
+
+
+def _model_turn(msg: dict[str, Any], *, signed: bool) -> types.Content:
+    """An assistant turn: with tool calls, Gemini's own content while the message still matches it
+    (every part and thought signature, required for function calling), else rebuilt from its
+    fields; ``signed`` when the model wants a signature on the first call of a turn."""
     calls = msg.get("tool_calls") or []
-    if calls and isinstance(raw, types.GenerateContentResponse) and raw.candidates:
-        content = raw.candidates[0].content
-        if content is not None:
-            return content
     if not calls:
-        return types.Content(role="model", parts=_content_parts_to_gemini(msg.get("content", "")))
-    text = msg.get("content")
-    parts = [types.Part(text=text)] if text else []
+        return types.Content(role="model", parts=_content_parts_to_gemini(msg.get("content")))
+    parts = _content_parts_to_gemini(msg["content"]) if msg.get("content") else []
+    text = "".join(part.text or "" for part in parts)
+    if (content := _replayable(msg.get("_raw"), text, calls)) is not None:
+        return content
     parts += [
         types.Part(
-            function_call=types.FunctionCall(name=call.get("name", ""), args=call.get("input", {}))
+            function_call=types.FunctionCall(
+                name=call.get("name", ""), args=call.get("input", {})
+            ),
+            thought_signature=_NO_SIGNATURE if signed and first else None,
         )
-        for call in calls
+        for first, call in zip([True] + [False] * len(calls), calls, strict=False)
     ]
     return types.Content(role="model", parts=parts)
 
 
+def _replayable(raw: object, text: str, calls: list[dict[str, Any]]) -> types.Content | None:
+    """The content Gemini sent for a turn, while its text and calls are still the message's: a
+    message changed since, or another provider's, is rebuilt instead."""
+    if not isinstance(raw, types.GenerateContentResponse) or not raw.candidates:
+        return None
+    content = raw.candidates[0].content
+    parts = (content.parts if content else None) or []
+    said = "".join(part.text for part in parts if part.text is not None and not part.thought)
+    sent = [
+        (part.function_call.name, dict(part.function_call.args or {}))
+        for part in parts
+        if part.function_call
+    ]
+    kept = [(call.get("name", ""), dict(call.get("input", {}))) for call in calls]
+    return content if said.strip() == text.strip() and sent == kept else None
+
+
 def _function_response(msg: dict[str, Any], call_ids: set[str]) -> types.Part:
     """A tool result, with its call's id when Gemini gave the call one (Gemini 3 maps results
-    to calls by id; an id the toolkit made up was never Gemini's)."""
-    content = msg.get("content", "")
-    try:
-        data = json.loads(content) if isinstance(content, str) else content
-    except json.JSONDecodeError:
-        data = content
+    to calls by id; an id the toolkit made up was never Gemini's). Its images and documents go
+    beside its text, which Gemini 3 reads
+    (https://ai.google.dev/gemini-api/docs/generate-content/function-calling)."""
     name = msg.get("name", "")
     if not name:
         warnings.warn(
             "Gemini requires 'name' in tool results. Pass name= to tool_result().", stacklevel=4
         )
+    parts = result_parts(msg.get("content", ""))
+    media = [part for part in parts if isinstance(part, ImagePart | DocumentPart)]
+    text = (
+        parts
+        if isinstance(parts, str)
+        else "\n".join(
+            part_text(part) for part in parts if not isinstance(part, ImagePart | DocumentPart)
+        )
+    )
     call_id = msg["tool_use_id"]
     return types.Part(
         function_response=types.FunctionResponse(
             id=call_id if call_id in call_ids else None,
             name=name,
-            response=_response_object(data, failed=bool(msg.get("is_error"))),
+            response=_response_object(text, failed=bool(msg.get("is_error"))),
+            parts=[_response_media(part) for part in media] or None,
         )
     )
 
 
-def _response_object(data: Any, *, failed: bool) -> dict[str, Any]:
+def _response_media(part: ImagePart | DocumentPart) -> types.FunctionResponsePart:
+    if (url := web_url(part)) is not None:
+        file = types.FunctionResponseFileData(file_uri=url, mime_type=part.media_type)
+        return types.FunctionResponsePart(file_data=file)
+    blob = types.FunctionResponseBlob(data=media_bytes(part), mime_type=media_type(part))
+    return types.FunctionResponsePart(inline_data=blob)
+
+
+def _response_object(text: str, *, failed: bool) -> dict[str, Any]:
     """A tool's result as the response object: a failed call's under ``error``, the key the API
     reads as "error details" (``google-genai``'s ``FunctionResponse.response``)."""
+    data = _json_value(text)
     if failed:
         return {"error": data}
     return data if isinstance(data, dict) else {"result": data}
 
 
+# The largest whole number a JSON number of the API (a double) holds exactly.
+_EXACT = 2**53
+
+
+def _json_value(text: str) -> Any:
+    """The JSON object or list a tool's text is, which reads better to the model than the same
+    text quoted; the text itself when it is anything else (``3.10`` is a version, not 3.1), or when
+    the API would not keep it as written: a repeated key, ``NaN``, a number too long."""
+    if not text.lstrip().startswith(("{", "[")):
+        return text
+    try:
+        return json.loads(
+            text,
+            object_pairs_hook=_unrepeated,
+            parse_constant=_refused,
+            parse_int=_exact,
+            parse_float=_finite,
+        )
+    except (ValueError, RecursionError):
+        return text
+
+
+def _unrepeated(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("a repeated key")
+    return found
+
+
+def _refused(constant: str) -> Any:
+    raise ValueError(f"{constant} is not JSON")
+
+
+def _exact(digits: str) -> int:
+    if abs(number := int(digits)) > _EXACT:
+        raise ValueError(f"{digits} is not exact as a double")
+    return number
+
+
+def _finite(digits: str) -> float:
+    if not math.isfinite(number := float(digits)):
+        raise ValueError(f"{digits} is not finite")
+    return number
+
+
 def _messages_to_sdk(
-    messages: list[dict[str, Any]],
+    messages: list[dict[str, Any]], *, signed: bool = False
 ) -> tuple[str | None, list[types.ContentUnion]]:
-    """The text of the ``system()`` messages, and the contents.
+    """The text of the ``system()`` messages, and the contents (``signed``: :func:`_model_turn`).
 
     The results of a turn's tool calls (marked by ``tool_use_id``) go back together, in one
     ``user`` content (https://ai.google.dev/gemini-api/docs/generate-content/function-calling).
@@ -332,7 +418,7 @@ def _messages_to_sdk(
         if role == "system":
             system.append(system_content_text(msg.get("content", "")))
         elif role == "assistant":
-            turn = _model_turn(msg)
+            turn = _model_turn(msg, signed=signed)
             calls = [part.function_call for part in turn.parts or [] if part.function_call]
             call_ids = {call.id for call in calls if call.id}
             contents.append(turn)
@@ -442,6 +528,24 @@ def _citations(candidate: types.Candidate) -> tuple[Citation, ...]:
     )
 
 
+def _unanswered(response: types.GenerateContentResponse, model: str) -> Response:
+    """The empty ``Response`` for a prompt Gemini blocked, whose ``stop_reason`` is the reason it
+    gives; an answer with neither a candidate nor a reason is an error."""
+    feedback = response.prompt_feedback
+    if feedback is None or feedback.block_reason is None:
+        usage = response.usage_metadata
+        raise ResponseError(
+            "the answer has no candidates",
+            usage=_extract_usage(usage) if usage is not None and _reported(usage) else None,
+        )
+    return Response(
+        stop_reason=feedback.block_reason.value,
+        model=response.model_version or model,
+        raw=response,
+        response_id=response.response_id or "",
+    )
+
+
 def _parse_sdk_response(
     response: types.GenerateContentResponse,
     model: str,
@@ -450,7 +554,7 @@ def _parse_sdk_response(
 ) -> Response:
     """The ``Response`` for a ``GenerateContentResponse`` (the base adds usage and cost)."""
     if not response.candidates:
-        return Response(raw=response, model=model)
+        return _unanswered(response, model)
     candidate = response.candidates[0]
     # A candidate cut off by max_tokens while still thinking carries content with no parts.
     parts = (candidate.content.parts if candidate.content else None) or []
@@ -537,6 +641,9 @@ def _joined(chunks: list[types.GenerateContentResponse]) -> types.GenerateConten
         for part in candidate.content.parts or []
     ]
     last = chunks[-1]
+    feedback = next((chunk.prompt_feedback for chunk in chunks if chunk.prompt_feedback), None)
+    if not candidates and feedback is not None:  # a blocked prompt
+        return last.model_copy(update={"prompt_feedback": feedback})
     return types.GenerateContentResponse(
         candidates=[
             types.Candidate(
@@ -609,6 +716,8 @@ class GeminiProvider(
 ):
     """Google Gemini provider via the official ``google-genai`` SDK."""
 
+    _answers_in_parts = True  # the long decode of :meth:`send`
+
     def __init__(
         self,
         model: str,
@@ -658,13 +767,15 @@ class GeminiProvider(
         system: str | None = None,
         tools: list[dict[str, Any]] | None = None,
     ) -> int:
-        """Count tokens using Gemini's countTokens API."""
+        """Count tokens using Gemini's countTokens API, which on the Gemini API takes contents
+        only: the system prompt and the tools are counted as text."""
         msg_system, contents = _messages_to_sdk(messages)
-        effective_system = merge_system_prompts(system, msg_system)
-        config = types.CountTokensConfig(system_instruction=effective_system)
+        beside = [merge_system_prompts(system, msg_system), json_text(tools) if tools else None]
+        parts = [types.Part(text=text) for text in beside if text]
+        head = [types.Content(role="user", parts=parts)] if parts else []
         with self._mapped():
             result = await self._models().count_tokens(
-                model=self._model, contents=contents, config=config
+                model=self._model, contents=[*head, *contents]
             )
         return result.total_tokens or 0
 
@@ -694,11 +805,14 @@ class GeminiProvider(
         if request.tools and self._image_profile() is not None:
             raise RequestError(f"{self._model} draws images and takes no tools")
         options = parse_options(request.kwargs, _FORWARDED, "Gemini")
-        msg_system, contents = _messages_to_sdk(request.messages)
+        signed = _profile_of(self._model).budget is None  # Gemini 3 and later
+        msg_system, contents = _messages_to_sdk(request.messages, signed=signed)
         forwarded = dict(options.params)
-        if "max_tokens" in forwarded:
-            forwarded["max_output_tokens"] = forwarded.pop("max_tokens")
+        if "max_tokens" in forwarded:  # the LLM's default: the API's own name wins over it
+            forwarded.setdefault("max_output_tokens", forwarded.pop("max_tokens"))
         tools = request.tools or []
+        # A calling config without a function to call is a 400.
+        choice = options.tool_choice if any(not t.get("_server_tool") for t in tools) else None
         response_json = options.output_schema is not None or options.json_mode
         try:
             config = types.GenerateContentConfig(
@@ -706,7 +820,7 @@ class GeminiProvider(
                 system_instruction=merge_system_prompts(request.system, msg_system),
                 thinking_config=self._thinking(options),
                 tools=_tools(tools) if tools else None,
-                tool_config=_tool_config(options.tool_choice) if options.tool_choice else None,
+                tool_config=_tool_config(choice) if choice else None,
                 response_mime_type="application/json" if response_json else None,
                 response_json_schema=options.output_schema.schema
                 if options.output_schema

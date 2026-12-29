@@ -409,6 +409,7 @@ class TestOpenAIBatchResults:
         batch_obj = MagicMock()
         batch_obj.endpoint = CHAT_COMPLETIONS
         batch_obj.output_file_id = "file-output-1"
+        batch_obj.error_file_id = batch_obj.errors = None
         provider._client.batches.retrieve.return_value = batch_obj
 
         jsonl = "\n".join(
@@ -438,6 +439,7 @@ class TestOpenAIBatchResults:
         batch_obj = MagicMock()
         batch_obj.endpoint = CHAT_COMPLETIONS
         batch_obj.output_file_id = "file-output-2"
+        batch_obj.error_file_id = batch_obj.errors = None
         provider._client.batches.retrieve.return_value = batch_obj
 
         jsonl = "\n".join(
@@ -463,6 +465,7 @@ class TestOpenAIBatchResults:
 
         batch_obj = MagicMock()
         batch_obj.output_file_id = None
+        batch_obj.error_file_id = batch_obj.errors = None
         provider._client.batches.retrieve.return_value = batch_obj
 
         results = await provider.batch_results("batch-pending")
@@ -477,6 +480,7 @@ class TestOpenAIBatchResults:
         batch_obj = MagicMock()
         batch_obj.endpoint = CHAT_COMPLETIONS
         batch_obj.output_file_id = "file-out"
+        batch_obj.error_file_id = batch_obj.errors = None
         provider._client.batches.retrieve.return_value = batch_obj
 
         file_content = MagicMock()

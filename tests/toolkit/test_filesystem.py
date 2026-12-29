@@ -647,3 +647,32 @@ class TestUnreadableFolders:
 def _offset_of(line: int) -> int:
     """Where line ``line`` (0-based) of ``needle 0\\nneedle 1\\n...`` starts."""
     return sum(len(f"needle {n}\n") for n in range(line))
+
+
+@pytest.mark.parametrize(
+    ("size", "shown"),
+    [
+        (1023, "1023 B"),
+        (1536, "1.5 KB"),
+        (1_900_000_000, "1.8 GB"),
+        (1024**2 - 1, "1.0 MB"),
+        (5 * 1024**4, "5.0 TB"),
+    ],
+)
+def test_a_size_is_rounded_once(size: int, shown: str) -> None:
+    assert _filesystem._human_size(size) == shown
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda path: read_file(path),
+        lambda path: list_directory(path),
+        lambda path: search_files(path, "x"),
+    ],
+)
+def test_the_home_of_no_user_is_a_validation_error(call) -> None:
+    failure = _failure(lambda: call("~nobody-of-that-name/x"))
+
+    assert failure.error.type == "validation_error"
+    assert "~nobody-of-that-name" in str(failure)

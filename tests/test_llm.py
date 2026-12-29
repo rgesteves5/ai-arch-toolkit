@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
+from ai_arch_toolkit.core._exceptions import RequestError
 from ai_arch_toolkit.core._llm import LLM
 from ai_arch_toolkit.core._response import (
     OutputSchema,
@@ -15,9 +16,11 @@ from ai_arch_toolkit.core._response import (
     ThinkingBlock,
     Usage,
 )
-from tests.fake_provider import FakeProvider, Reply
+from ai_arch_toolkit.core._server_tools import web_search
+from tests.fake_provider import FakeProvider, Reply, fake_llm
 
 MODEL = "claude-sonnet-4-20250514"
+SCHEMA = OutputSchema(name="s", schema={"type": "object"})
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -348,7 +351,7 @@ class TestThinkingValidation:
         mock_create.side_effect = _fake_provider
         llm = LLM("claude-sonnet-4-20250514", api_key="test")
         with pytest.raises(ValueError, match="thinking_budget must be non-negative"):
-            await llm.complete("Hi", thinking_budget=-1)
+            await llm.complete("Hi", thinking_budget=-2)
 
     @patch("ai_arch_toolkit.core._llm.create_provider")
     async def test_zero_thinking_budget_allowed(self, mock_create):
@@ -483,3 +486,43 @@ class TestJsonModeParam:
                 logprobs=False,
                 extra={},
             )
+
+
+class TestOutputOptions:
+    @pytest.mark.parametrize("limit", [0, -1, "many", 2.5])
+    async def test_a_limit_of_nothing_is_refused(self, limit):
+        """``max_tokens=0`` reached an OpenAI-compatible server as no limit at all."""
+        llm, provider = fake_llm()
+        with pytest.raises(RequestError, match="max_tokens must be a positive integer"):
+            await llm.complete("hi", max_tokens=limit)
+        assert provider.calls == 0
+
+    async def test_a_default_of_none_is_no_default(self):
+        llm, provider = fake_llm(Response(text="ok"), max_output_tokens=None, stop=None)
+        await llm.complete("hi")
+        assert not {"max_output_tokens", "stop"} & provider.requests[0].kwargs.keys()
+
+    async def test_a_whole_float_is_a_limit(self):
+        llm, provider = fake_llm(Response(text="ok"))
+        await llm.complete("hi", max_tokens=100.0)  # type: ignore[arg-type]
+        limit = provider.requests[0].kwargs["max_tokens"]
+        assert limit == 100 and isinstance(limit, int)
+
+    @pytest.mark.parametrize("other", [{"json_mode": True}, {"output_schema": SCHEMA}])
+    async def test_two_formats_at_once_are_refused(self, other):
+        llm, _ = fake_llm()
+        with pytest.raises(RequestError, match="response_format"):
+            await llm.complete("hi", response_format={"type": "text"}, **other)
+
+    async def test_a_budget_the_model_decides_reaches_the_adapter(self):
+        llm, provider = fake_llm()
+        await llm.complete("hi", thinking_budget=-1)
+        assert provider.last.kwargs["thinking_budget"] == -1
+
+
+class TestToolsInput:
+    @pytest.mark.parametrize("many", [True, False])
+    async def test_a_tuple_and_a_lone_server_tool_are_sent(self, many):
+        llm, provider = fake_llm()
+        await llm.complete("hi", tools=(web_search(),) if many else web_search())
+        assert [tool["type"] for tool in provider.last.tools] == ["web_search"]
