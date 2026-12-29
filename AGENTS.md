@@ -62,10 +62,10 @@ Deeper reading, in `docs/`: `framework-overview.md` (layer tour), `configuring-a
 
 ## Conventions
 
-- Python 3.13.4+ (CI also runs 3.15); `from __future__ import annotations` in every file.
+- Python 3.13.4+ (CI also runs 3.15); `from __future__ import annotations` in every file with code.
 - Ruff, line length 99.
-- Dataclasses: `frozen=True, slots=True`; add `kw_only=True` at 3+ fields.
-- PEP 695 `type` aliases; `__all__` in every `__init__.py`.
+- New dataclasses: `frozen=True, slots=True`; add `kw_only=True` at 3+ fields. Leave `frozen` out only for private mutable state. An older public one that callers build by position (`ToolCall`, `StreamEvent`) stays positional.
+- PEP 695 `type` aliases; `__all__` in every `__init__.py`. `nanope/` is outside these rules.
 - Google-style docstrings; never repeat types already in hints.
 - A toolkit tool that cannot answer raises `ToolFailure` (`not_found`, `validation_error`, `upstream`, `rate_limited`; D37, D42), never an error string: the executor returns it as `ToolResult(ok=False)`, so the agent keeps going and the provider receives the result marked as an error. Zero results is a successful answer that says so. The door's `HttpError` is a `ToolFailure`; no tool catches it to return text (architecture test).
 - User-visible changes get an `[Unreleased]` entry in `CHANGELOG.md` (Added/Changed/Fixed).
