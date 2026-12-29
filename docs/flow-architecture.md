@@ -169,6 +169,9 @@ Step runs → success?
 Timeout? → halt / fallback (per on_timeout)
 ```
 
+`escalate` is a note, not an action: the step keeps its result, the fallback does not run, and the
+Trace records `escalate` for your program to act on.
+
 All decisions except `continue` are recorded in the Trace; a halt after a timeout or a passed cost
 limit shows only as `timeout` or `cost_exceeded`. A step timeout is never retried, even when `retry`
 is configured: `on_timeout` chooses between `halt` and `fallback`. Only the policy's own `timeout`
