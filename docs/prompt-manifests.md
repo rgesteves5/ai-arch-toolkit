@@ -17,6 +17,9 @@ variables:
   audience:
     type: string
     default: general readers
+  task:
+    type: string
+    required: true
 
 sections:
   - name: role
@@ -40,7 +43,7 @@ sections:
 from ai_arch_toolkit import load_prompt
 
 template = load_prompt("story-writer.prompt.yaml")
-rendered = template.render(genre="mystery")
+rendered = template.render(genre="mystery", task="Write chapter one")
 ```
 
 Paths are relative to the manifest and constrained to its directory by default. Unknown
@@ -171,7 +174,8 @@ loader alone. Errors name the field's path, as in
 ```bash
 ai-arch prompt validate prompts/story-writer.prompt.yaml
 ai-arch prompt inspect prompts/story-writer.prompt.yaml
-ai-arch prompt render prompts/story-writer.prompt.yaml --var genre=mystery
+ai-arch prompt render prompts/story-writer.prompt.yaml --var genre=mystery \
+  --var task="Write chapter one"
 ```
 
 `render` also takes `--vars FILE` (a JSON, YAML, or TOML object of variables) and `--layout`

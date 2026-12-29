@@ -81,7 +81,7 @@ See [Resources & File Loading](resources.md) for supported formats and selectors
 from ai_arch_toolkit import load_prompt
 
 template = load_prompt("prompts/story-writer.prompt.yaml")
-rendered = template.render(genre="mystery")
+rendered = template.render(genre="mystery", task="Write chapter one")
 ```
 
 Content remains literal unless a section explicitly selects a template engine. See
