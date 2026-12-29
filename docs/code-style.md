@@ -7,7 +7,7 @@ facades, internal helpers, frozen data contracts, and explicit factories.
 
 ## Linting Contract
 
-- Target Python is 3.13.4+. Every Python file starts with
+- Target Python is 3.13.4+. Every Python file with code starts with
   `from __future__ import annotations`.
 - Ruff is the formatter and linter. The repo uses `target-version = "py313"`,
   line length 99, and rules `E F W I UP B SIM RUF`.
@@ -31,8 +31,8 @@ Prefer the existing local style:
 - Internal modules are `_`-prefixed.
 - Shared data shapes use PEP 695 type aliases, for example
   `type Content = str | list[ContentPart]`.
-- Dataclasses are `frozen=True, slots=True`; add `kw_only=True` once they have
-  three or more fields.
+- New dataclasses are `frozen=True, slots=True`; add `kw_only=True` once they
+  have three or more fields. Leave `frozen` out only for private mutable state.
 - Core code is async-first. Sync wrappers are convenience surfaces over async
   implementations, not separate logic paths.
 - A toolkit tool that cannot answer raises `ToolFailure` with its type and a

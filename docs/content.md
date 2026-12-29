@@ -67,5 +67,6 @@ type Content = str | list[ContentPart]
 
 Every agent strategy takes `Content` as its task input, but only `react` and `completion` send it
 to the model as content parts, so images and documents reach the model through those two, and
-vision plus tools through `react`. The other strategies turn a non-string task into text
-(`str(task)`). See [Flow Architecture](flow-architecture.md).
+vision plus tools through `react`. The other strategies take text only: text and `cache()` parts
+are joined with a line break, and a task with an image or a document raises `ValueError` before any
+call. See [Flow Architecture](flow-architecture.md).

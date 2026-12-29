@@ -43,6 +43,10 @@ middleware: concurrent calls share the middleware, not the request.
 
 A middleware defines both hooks (or their async variants, below): `before` returns a (possibly new) `Request`; `after` returns a (possibly new) `Response`. A hook with nothing to do returns its argument.
 
+The hooks also run for `generate_image()`. An image model takes no system prompt and no tools, so a
+middleware that adds either makes that call fail with `RequestError`: give the `LLM` that draws its
+own list of middleware.
+
 ---
 
 ## Async middleware
@@ -83,6 +87,13 @@ The same hooks run for every call — `complete()`, `stream()`, `stream_events()
 Request  → MW1.before → MW2.before → MW3.before → Provider
 Response ← MW1.after  ← MW2.after  ← MW3.after  ← Provider
 ```
+
+The order decides what memory and moderation see of each other:
+
+| `middleware=` | A flagged question | A flagged answer |
+|---|---|---|
+| `[memory, moderation]` | is searched in memory (and embedded), then refused | is not recorded |
+| `[moderation, memory]` | is refused before the search | is recorded, then refused |
 
 **Example** — a logger wrapping a cost guard:
 
@@ -130,6 +141,8 @@ llm = LLM("claude-sonnet-5", middleware=[RateLimitMiddleware(requests_per_minute
 ```
 
 > The limiter acts in `abefore`, which runs for `complete()` and for every stream (before the provider is called), so streamed calls are rate limited too. One limiter holds its rate across threads and event loops.
+>
+> It counts calls, not requests: a call that is retried twice sends three requests and takes one permit. Near a provider's ceiling, set a lower rate, or fewer retries.
 
 ### TracingMiddleware
 
@@ -143,7 +156,7 @@ llm = LLM("claude-sonnet-5", middleware=[TracingMiddleware(tracer_name="my-app")
 
 ### MemoryMiddleware & ModerationMiddleware
 
-- **`MemoryMiddleware`** — auto-injects relevant memories into the system prompt and records each turn. See [Memory](memory.md#memorymiddleware).
+- **`MemoryMiddleware`** — auto-injects relevant memories into the system prompt and records each answer. See [Memory](memory.md#memorymiddleware).
 - **`ModerationMiddleware`** — screens input and/or output through a content moderator. See [Moderation](moderation.md).
 
 ---

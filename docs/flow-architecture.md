@@ -83,8 +83,8 @@ engine does not fork per step: deep copies on every step would make long runs qu
 | Strategy | Behavior |
 |----------|----------|
 | `"last_wins"` | Last value wins on conflict (default) |
-| `"collect"` | Values gathered in a new list, after the ones the key held |
-| `"raise"` | Raises `MergeConflictError` on conflict |
+| `"collect"` | Values gathered in a new list, after the ones the key held (one value for a new key stays as it is) |
+| `"raise"` | Raises `MergeConflictError` when two of the results merged together write one key, with equal values too; a key the state already held is replaced |
 
 **The contract**: a flow always merges with `"last_wins"`, so when parallel steps write the same
 key, the one declared last wins. Use `after=` to serialize dependent steps, or write to different
@@ -161,7 +161,7 @@ Step runs → success?
   Yes → confidence >= threshold?
     Yes → cost <= max_cost? → done   (also checked on an escalated result and on a fallback's)
     No  → retry while retries remain / escalate / fallback (per on_low_confidence);
-          with no retry left and no fallback, the result is kept
+          with no retry left, or no fallback to run, the result is kept
   No (error) → retries left?
     Yes → exponential backoff → retry
     No  → halt / continue / fallback (per on_exhausted)
@@ -169,11 +169,14 @@ Step runs → success?
 Timeout? → halt / fallback (per on_timeout)
 ```
 
-All decisions except `continue` are recorded in the Trace; a halt after a timeout shows only as
-`timeout`. A step timeout is never retried, even when `retry` is configured: `on_timeout` chooses
-between `halt` and `fallback`. Only the policy's own `timeout` is a step timeout: a `TimeoutError`
-raised inside the step, such as a provider's `ProviderTimeout`, is an error like any other, and
-is retried.
+`escalate` is a note, not an action: the step keeps its result, the fallback does not run, and the
+Trace records `escalate` for your program to act on.
+
+All decisions except `continue` are recorded in the Trace; a halt after a timeout or a passed cost
+limit shows only as `timeout` or `cost_exceeded`. A step timeout is never retried, even when `retry`
+is configured: `on_timeout` chooses between `halt` and `fallback`. Only the policy's own `timeout`
+is a step timeout: a `TimeoutError` raised inside the step, such as a provider's `ProviderTimeout`,
+is an error like any other, and is retried.
 
 ### Policy on a Flow
 
@@ -245,6 +248,12 @@ for st in trace.steps:
     print(st.skipped)           # True if the step did not run (see st.skip_reason, st.blocked_by)
     print(st.metered)           # what the meter measured in this step (a MeterSnapshot)
 ```
+
+`trace.confidence` is the lowest one of the whole run, every pass of a loop included, and the flows
+a step ran in an attempt it then repeated: a loop that scored 0.1 and then 0.95 reports 0.1. Of a
+plain step that was retried, only the last attempt counts. The last step's is `result.final_result.confidence`. A nested flow reports the lowest too, so a
+`confidence_threshold` on the step around a loop runs the whole loop again: put the threshold inside
+it, as `reflexion_flow(threshold=...)` does.
 
 For **spend**, read the run's meter — the single source of truth — not the `Result` annotations:
 `result.meter` (a `BudgetReport`), or the `result.total_cost` / `result.usage` shortcuts for the
@@ -351,15 +360,15 @@ enricher's output.
 A Flow composes Steps into an execution graph. There is no mode to set: the steps decide it when
 the flow is built, and `flow.is_dag` says whether it runs as a DAG.
 
-- **DAG** — some step declares `after` dependencies (`is_dag` is `True`). The flow runs once; a
-  `when` that returns False skips its step (and, by skip propagation, the steps that depend on it),
-  and `max_iterations` is not used.
-- **Cyclic** — no step has `after`, but some step has a `when` condition. `max_iterations` is
-  required.
+- **DAG** — some step declares `after`, `after_any` or `after_optional` (`is_dag` is `True`). The
+  flow runs once; a `when` that returns False skips its step (and the steps that need it, by the
+  rules of [the table below](#skip-propagation-and-weak-dependencies)), and `max_iterations` is not used.
+- **Cyclic** — no step declares any of them, but some step has a `when` condition. `max_iterations`
+  is required.
 - **Sequential** — neither: one pass over the steps, in the order they were declared.
 
 A step that ends in error stops a sequential or cyclic flow unless its policy's `on_exhausted` is
-`"continue"` or `"fallback"`; in a DAG it only skips the steps that depend on it.
+`"continue"` or `"fallback"`; in a DAG it only skips the steps that need it.
 
 ### Sequential
 
@@ -437,7 +446,8 @@ fetch_news   ──┘
 By default all ready steps run at once. Pass `Flow(..., max_parallelism=n)` to cap how many of *this flow's* steps run concurrently — useful to throttle parallel non-LLM work (tool/HTTP calls). It is **per-flow** (a nested flow has its own limit, so it never deadlocks), which is a different axis from the global, run-wide `inference_limit(n)` that caps concurrent LLM calls. See [Concurrency & Throttling](concurrency.md).
 
 ```python
-flow = Flow(*many_steps, summarize, max_parallelism=5)  # ≤ 5 steps live at once
+names = tuple(step.name for step in many_steps)
+flow = Flow(*many_steps, FlowStep(step=summarize, after=names), max_parallelism=5)  # ≤ 5 at once
 ```
 
 #### How parallel state works
@@ -582,7 +592,10 @@ When a Flow runs as a Step:
 - Its `scope` applies to its own steps, once; the step that wraps it hides nothing
 - It fails when its last step does. A DAG, whose steps end in any order, fails with the first
   declared step that failed with no step after it taking care of the failure (`after_any`,
-  `after_optional`), and its value is that of the last declared step nothing else came after
+  `after_optional`), and its value is that of the last declared step nothing else came after. So
+  declare the main step last: a side step that is allowed to fail (`on_exhausted="continue"`) and is
+  declared last gives the flow its failure. Or end with a step that waits for the side one with
+  `after_optional`
 - Its spend is metered under the parent's run — one shared meter, read from `result.meter` — and a
   per-step `Policy(max_cost=...)` on the wrapping step counts it
 - Its steps appear in the trace as the wrapping step's `children`; a step that runs a flow itself
@@ -613,7 +626,9 @@ Each flow factory has a companion `*_initial_state(task)` helper that creates th
 
 ### Usage pattern
 
-Every flow factory follows the same pattern:
+The flow factories follow the same pattern, with two exceptions. `reflexion_flow` also needs
+`evaluator=`. `generate_review_flow` takes two models, and its options come in pairs
+(`gen_tools=`, `review_tools=`, `gen_system=`).
 
 ```python
 from ai_arch_toolkit.core import LLM, State, ToolGroup
@@ -687,7 +702,16 @@ Steps: `llm_call` (when: needs_llm_call) → `execute_tools` (when: has_tool_cal
 
 On the last turn the model is told to answer without tools (`final_answer_hint`); a tool it asks
 for all the same does not run, as no turn is left to read its result. The run leaves the whole
-conversation under `messages`, the answer included, ready for the next question.
+conversation under `messages`, the answer included. The exception is a model that still asks for a
+tool on that last turn: its text is only under `answer`. A state whose run ended with an answer keeps
+the marks of a finished run, so running it again calls nothing. Ask the next question on a new state:
+
+```python
+state = State(operational={"messages": [*state["messages"], user("And on Mars?")]})
+```
+
+The other flows also start each question from a new state, made by their `*_initial_state`; an
+[`Agent`](agents.md) does it at every run.
 
 ### Reflexion
 
@@ -703,7 +727,7 @@ state = State(operational=reflexion_initial_state("Solve this math problem"))
 
 Steps: `attempt` → `evaluate` → `reflect` → loop (all gated by `when: not passed`; no reflection
 follows the last attempt). The evaluator is a plain function: an `async` one is refused when the
-flow is built.
+flow is built. Out of attempts, the last one is the answer, even when an earlier one scored higher.
 
 ### ReWOO
 
@@ -795,7 +819,7 @@ state = State(operational=llm_compiler_initial_state("Multi-step research task")
 
 Steps: `compile` (internally: plan → parallel execute → join → optional replan)
 
-The planner generates `$N. task [deps: $1, $2]` format. Independent tasks run concurrently; a `$N` in a task's description is replaced, as a whole token, by the result of task N once it is done (`$1` leaves `$10` alone).
+The planner generates `$N. task [deps: $1, $2]` format. Independent tasks run concurrently; a `$N` in a task's description is replaced, as a whole token, by the result of task N once it is done (`$1` leaves `$10` alone). `[deps: $1]` only sets the order: a task that does not say `$1` in its text never sees that result.
 
 ### Generate-Review
 

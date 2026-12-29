@@ -39,7 +39,8 @@ class GraphStore(GraphFacade[Node]):
     """Primary interface for the memory graph.
 
     Coordinates a graph backend, optional vector index, and optional embedding
-    function. Handles auto-embedding, access tracking, and persistence.
+    function. Handles auto-embedding, access tracking, and persistence. The backend must be able to
+    search too: a ``MemoryBackend`` (``toolkit.memory.graph``), not only a ``GraphBackend``.
     """
 
     __slots__ = ("_backend", "_embed", "_index")

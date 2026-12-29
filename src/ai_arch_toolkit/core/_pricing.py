@@ -225,7 +225,8 @@ class PricingRegistry:
             self._tools = {**self._tools, name: price}
 
     def unregister_tool(self, name: str) -> None:
-        """Remove the price of the tool ``name``: the meter then counts it free."""
+        """Remove the price of the tool ``name``: the meter then counts it free, or its cost as
+        unknown when its service bills."""
         with _WRITING:
             self._tools = {known: price for known, price in self._tools.items() if known != name}
 

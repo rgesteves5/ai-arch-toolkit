@@ -24,8 +24,8 @@ Latest recorded full run, over the 28 models the inventory held then:
 - Failed: 3
 - Report artifact: `scripts/output/model-probes/20260428T015941Z.md`
 
-Latest OpenAI run, over the inventory's 13 OpenAI models, after OpenAI's own host moved to the
-Responses API:
+Latest full OpenAI run, over the 13 OpenAI models of the inventory then, after OpenAI's own host
+moved to the Responses API:
 
 - Date: 2026-10-02
 - Models: 13
@@ -55,8 +55,11 @@ Generated probe artifacts are local diagnostic files and are ignored by git.
 
 The tables record each model's latest live run. The text above each table gives the adapter's
 current rules, which follow each provider's documentation per model (OpenAI's efforts were also
-measured live): an option a model does not take raises `RequestError` before anything is sent,
-and a model the adapter does not know gets the rules of the provider's current generation.
+measured live): an option a model does not take raises `RequestError` before anything is sent, or
+is dropped. A `thinking_budget` is dropped with a warning on a model that takes none, `logprobs`
+without one on Claude, Gemini and Grok, and others where the text says so. A name that the adapter does not know is left out with a
+warning. A model that it does not know gets the rules of the provider's current generation; on
+OpenAI it gets looser ones (the row "A model not listed").
 `tests/integration/test_provider_hardening_live.py` holds the cheap owner-run checks of those
 rules (`pytest -m live_api -k <provider>`).
 
@@ -80,7 +83,7 @@ rules (`pytest -m live_api -k <provider>`).
 | JSON mode | `json_mode=True` returns parseable JSON text. |
 | Stream | `LLM.stream()` yields chunks and final response text. |
 | Thinking | `thinking=True` is accepted and returns a coherent final response. Thinking blocks are observational unless a model config requires them. |
-| Vision | A small image in a user message is read: the colour of a red square. Not run yet; see [Image input](#image-input). |
+| Vision | A small image in a user message is read: the colour of a red square. Passed on eleven models on 2026-12-22 (above); see [Image input](#image-input). |
 
 ## OpenAI
 
@@ -101,12 +104,14 @@ On OpenAI's host:
 - `max_tokens` is sent as `max_output_tokens`. `thinking=True` sends `reasoning.effort`
   (`thinking_effort`, else `"high"`), checked against the model's efforts (below), with
   `summary: "auto"`: the summaries become `Response.thinking` (there is none at `"none"`).
-  Without `thinking=True` no effort is sent, and the model runs at its default effort.
+  `thinking_effort` applies alone too; with neither, no effort is sent and the model runs at its
+  default effort.
 - Tool calls work at any effort. Function tools are sent with `strict: false`: left out, OpenAI
   rewrites the schema into strict mode and makes its optional parameters required (live,
   2026-10-02). `web_search()` without config runs as the hosted `web_search` tool (billed per
-  call, so metering treats its cost as unknown); `code_execution()`, or a server tool with a
-  config, raises `RequestError`.
+  call, so metering treats its cost as unknown); `code_execution()`, or `web_search()` with a
+  config, raises `RequestError`. `image_generation()` takes its options
+  ([Image Generation](images.md)).
 - From GPT-6.2 on, and for a model not listed, the system prompt goes as a `developer` message
   that opens `input`, instead of in `instructions`: these models append `instructions` after
   `input`, which leaves the system prompt out of the prompt cache
@@ -193,7 +198,7 @@ adapter uses. See the [model page](https://developers.openai.com/api/docs/models
 `gpt-6-cyber` (Daybreak Red access, no batch) and `gpt-6-rosalind` (approved life-sciences
 organizations, no model page) are priced only, at $20 and $100, and $15 and $75, per million
 tokens, with long-context rates over 272K (Rosalind at a promotional price through 2026-12-31,
-above); their efforts are not published, so they get the current generation's rules.
+above); their efforts are not published, so they get the rules of a model not listed (above).
 
 ### GPT-6 Astra (added 2026-09-04)
 
@@ -264,8 +269,9 @@ newer models; `none` to `xhigh` on `grok-4.3` and the reasoning ids retired on 2
 now serves with it (`grok-4-1-fast-reasoning`, for example). `grok-4.20-reasoning` takes no
 effort (`RequestError`), nor do the non-reasoning models. The reasoning
 models refuse `stop`, `presence_penalty`, and `frequency_penalty`, so those raise `RequestError`
-too. `tool_choice` takes a tool's name. A server tool raises `RequestError` (the adapter does not
-send them), and documents are dropped with a warning.
+too (`grok-4.20-multi-agent` is the exception: the adapter sends them). `tool_choice` takes a tool's
+name. A server tool raises `RequestError` (the adapter does not send them), and documents are
+dropped with a warning.
 
 `grok-4.20-multi-agent` takes no client-side tools (`RequestError`) and no `max_tokens` (the
 adapter leaves it out); `thinking_effort` picks the number of agents (4 for `low` and `medium`,
@@ -325,11 +331,11 @@ always think (`low`, `medium`, `high`, the default being `medium` on Carbon and 
 on Hydrogen, which also takes `xhigh`; neither takes `minimal`), ignore sampling parameters, and
 cache only implicitly. An answer stops at 65,536 tokens a request (32,768 on a plain REST call to
 Carbon) with `finish_reason` `CONTINUATION`: the SDK resends it with its continuation
-token until it ends, from google-genai 2.30.1, the `gemini` extra's floor, so `max_tokens` can go
-up to the window. Each request of such a chain reads the prompt again and is billed for it.
-Hydrogen passed five of its seven probes live on 2026-12-22, tools included, before the free
-tier's quota ran out; Carbon has no live result. `gemini-4-argon` shut down on 2026-12-15, and
-Carbon answers the projects that still call it, at its price
+token until it ends, from google-genai 2.30.1 (the `gemini` extra asks for 3.3), so `max_tokens` can
+go up to the window. Each request of such a chain reads the prompt again and is billed for it.
+Hydrogen passed five of its seven probes live on 2026-12-22, tools included, before the free tier's
+quota ran out; Carbon has no live result. `gemini-4-argon` shut down on 2026-12-15, and Carbon
+answers the projects that still call it, at its price
 ([thinking](https://aistudio.google.com/docs/thinking),
 [long decode](https://aistudio.google.com/docs/long-decode)).
 
@@ -349,8 +355,8 @@ Flash-Lite, and 3 Flash. `thinking=True` asks for thought summaries
 and, without an effort, thinks at `high`; a `thinking_budget` is ignored with a warning. On Gemini
 2.5, the effort becomes a thinking budget (2,048, 5,000, or 10,000 tokens), and a
 `thinking_budget` must be in the model's documented range: 128 to 32,768 on 2.5 Pro, 0 to 24,576
-on 2.5 Flash, and 0 or 512 to 24,576 on 2.5 Flash-Lite (Gemini's dynamic `-1` raises
-`RequestError`: the `LLM` takes no negative budget). The `web_search` and `code_execution`
+on 2.5 Flash, and 0 or 512 to 24,576 on 2.5 Flash-Lite (`-1`, Gemini's dynamic budget, is sent as
+it is; any other negative value raises `RequestError`). The `web_search` and `code_execution`
 server tools are sent as `google_search` and `code_execution`; a server tool with a config raises
 `RequestError`. The SDK always sends through `httpx2`, so it never re-sends a request on its own,
 and on API version `v1`, Google's stable one; `gemini-3.1-pro-preview` and
@@ -391,7 +397,8 @@ Three API rules to know:
   since the model thought
   ([prefix checks](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)).
   Append `response.to_message()` and add to the end, as the agents do. The `react` knob
-  `strip_tools_on_final` empties the tool list on the last turn, so do not set it on these models;
+  `strip_tools_on_final` empties the tool list on the last turn, so do not set it on these models,
+  nor on Opus 5.5, Sonnet 5.5, Haiku 5.5 or Fable 5.1, which may answer the same;
   `final_answer_hint` is safe.
 - **An answer that never matched its `output_schema`** ends with `schema_enforcement_failed`. It
   is billed, and its text is no answer: the adapter raises `ResponseError`, which carries the

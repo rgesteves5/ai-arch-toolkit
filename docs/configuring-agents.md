@@ -247,11 +247,15 @@ strategy:
     solver:
       system: Answer tersely from the step results.
 
-limits:                                     # becomes a BudgetPolicy
+limits:                                     # budget_policy() reads them; pass it to each run
   max_llm_calls: 10
   max_cost: 0.50
 
-override_policy:                            # governs runtime overrides
+profiles:                                   # load_agent_manifest(..., profile="production")
+  production:
+    limits: { max_cost: 0.25 }
+
+override_policy:                            # governs runtime overrides; with no allow here or in a parent, none
   allow: [strategy.phases.planner.model.model, limits.max_cost]
   deny: [strategy.knobs]
 ```
@@ -277,10 +281,15 @@ agent = agent_from_manifest(
     manifest,
     LLM("claude-sonnet-5"),                              # default for unbound phases
     tools,
-    llm_factory=lambda phase, cfg: LLM(cfg["model"]),    # app-owned model resolution
+    llm_factory=lambda phase, cfg: LLM(**cfg),           # app-owned model resolution
 )
 result = agent.run_sync(task, budget_policy=manifest.budget_policy())
 ```
+
+The caps under `limits` act only through that `budget_policy=`: a run without it has no caps.
+`limits.timeout_seconds` is the exception, since it is part of the spec.
+
+The guide to agents lists [every field and who uses it](agents.md#what-an-agent-file-can-hold).
 
 What the manifest layer guarantees:
 
@@ -293,13 +302,15 @@ What the manifest layer guarantees:
 - **Models are data** — `manifest.phase_models()` returns the validated
   per-phase model configs; `agent_from_manifest` binds each factory result as
   the `<phase>_llm` dep (an explicit `deps` entry wins; a declared model with
-  neither is an error).
+  neither is an error). An `LLM` ignores `profile` with a warning and refuses a
+  `null` `max_tokens` or `temperature`: leave them out of `LLM(**cfg)`.
 - **Secrets are rejected** — `api_key`-like fields anywhere in a manifest fail
   the load.
 - **Static validation for CI** — registry-aware checks (strategy name, phase
   names, knob values) without executing anything, on the base config or on the
-  profile named with `--profile`. The `ai-arch` process knows only the built-in
-  strategies, and model ids, tools, and output schemas stay unchecked
+  profile named with `--profile`. The `ai-arch` process knows the built-in
+  strategies and those a module named with `--import` registers; model ids,
+  tools, and output schemas stay unchecked
   ([what `validate` checks](agents.md#per-phase-prompts-and-models-strategyphases)):
 
   ```bash
@@ -375,8 +386,8 @@ model, these are the moves — each is independent:
    fails the build, not the runtime. For a strategy your application registers,
    add `--import MODULE` with the module that registers it.
 7. **Budgets at call time.** Replace any bespoke token counting with
-   `BudgetPolicy` per run (or `limits` in the manifest); read spend from
-   `result.report` — never sum costs yourself.
+   `BudgetPolicy` per run (caps kept in a manifest's `limits` are passed as
+   `manifest.budget_policy()`); read spend from `result.report` — never sum costs yourself.
 
 ---
 
@@ -387,7 +398,7 @@ model, these are the moves — each is independent:
 | Strategy, prompts, knobs, iteration caps, timeout | `ReasoningSpec` / manifest (serializable) |
 | LLMs, ToolGroups, evaluator callables | `Agent(...)` args + `deps` (runtime) |
 | Per-phase models, declaratively | `strategy.phases.*.model` → app `llm_factory` |
-| Budget caps | per run (`run(budget_policy=…)`) or manifest `limits` |
+| Budget caps | per run (`run(budget_policy=…)`), from a manifest's `limits` with `manifest.budget_policy()` |
 | Template rendering | the application (`toolkit.prompts`) — never the framework |
 | Structured output | `spec.output_schema` (`react`, `completion`, or the `generate_review` generator) |
 | Dangerous tools | `toolkit.tools.dangerous` + approval gates on `ToolGroup` |

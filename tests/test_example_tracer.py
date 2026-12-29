@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -60,3 +61,10 @@ def test_an_example_that_fails_still_ends_with_its_summary(tmp_path: Path) -> No
     assert ran.returncode != 0
     assert "broken example" in ran.stderr
     assert "CALL_SUMMARY total_calls=0 completed_calls=0 failed_calls=0" in ran.stdout
+
+
+def test_the_help_names_an_example_that_exists() -> None:
+    script = (_ROOT / "scripts" / "run_examples.py").read_text()
+    named = re.findall(r"examples/\d\d_\w+\.py", script)
+    assert named
+    assert not [path for path in named if not (_ROOT / path).is_file()]

@@ -32,10 +32,10 @@ For the conceptual guide (`@tool`, `ToolGroup`, server tools), see [Tools](tools
 
 **Text processing** — `_text.py`
 
-- `regex_search` — Find regex matches with positions and groups, a page of up to 1000 with the total and the next `offset`; text up to 20 000 characters, pattern up to 500, and back-references or groups that repeat while holding a quantifier or an alternation are refused; the match runs in a child Python process given 5 s, so a pattern that backtracks (`a*a*b`) is refused when they run out and never freezes the program
+- `regex_search` — Find regex matches with positions and groups, a page of up to 1000 matches or 20 000 characters, with the total and the next `offset`; text up to 20 000 characters, pattern up to 500, and back-references or groups that repeat while holding a quantifier or an alternation are refused; the match runs in a child Python process given 5 s, so a pattern that backtracks (`a*a*b`) is refused when they run out and never freezes the program
 - `text_stats` — Count words, characters, lines, sentences, paragraphs
 - `base64_encode` — Encode text to base64
-- `base64_decode` — Decode base64 to text, in the standard alphabet or the URL one; anything else in it is refused
+- `base64_decode` — Decode base64 to text, in the standard alphabet or the URL one, with or without its padding; spaces and line breaks are ignored, and any other character is refused
 
 **Data** — `_json.py`
 
@@ -92,7 +92,7 @@ row per line with every cell, no navigation boxes, edit links or footnote marker
 
 - `wikidata_search` — Search Wikidata items by label or alias, numbered, with the next offset
 - `wikidata_entity` — An item's or property's (`Q42`, `P31`) label, description, aliases,
-  Wikipedia link and statements, 40 at a time: every code with its label
+  Wikipedia link and statements, 40 at a time: up to 200 codes a page with their label
   (`instance of (P31): human (Q5)`), quantities with their unit, dates to their precision,
   coordinates as latitude and longitude
 - `wikidata_sparql` — Run a read-only SPARQL SELECT/ASK query; every row it returns reads on by
@@ -136,8 +136,9 @@ The literature and identifier tools declare their limits as `Range` bounds. A se
 results and ends with the window's footer: the total the source gives, and the call for the next
 page (`[results 1-5 of 4321 | next: start=5]`), or why the rest cannot be read here (each source
 pages only so deep: arXiv 30,000 results, Crossref, DataCite, PubMed and ROR 10,000, Semantic
-Scholar 1,000). A record tool (`arxiv_paper`, `crossref_work` …) gives the whole record, its
-abstract and every author, reference or link, window by window (`offset`, `max_chars`); a search
+Scholar 999, and 9,999 for its citations). A record tool (`arxiv_paper`, `crossref_work` …) gives
+the fields its line names, never cut: the abstract and every author, reference or link, window by
+window (`offset`, `max_chars`). Volume, issue and pages are not among them; a search
 shows a long list's first names and says which record tool lists them all.
 
 **Papers** — `_arxiv.py`, `_pubmed.py`, `_europe_pmc.py`
@@ -196,8 +197,9 @@ costs two, the second naming its authors.
 - `internet_archive_search` — Search Internet Archive items with optional mediatype and collection
   filters, numbered, with the total and the next page, down to the 10 000th result (the deepest
   the archive pages)
-- `internet_archive_item` — An item's metadata and every one of its files, whole and window by
-  window, or the passages around a term (`find=`)
+- `internet_archive_item` — An item's main metadata (title, creator, date, type, collections,
+  subjects, description) and every one of its files, window by window, or the passages around a term
+  (`find=`)
 
 ---
 
@@ -251,9 +253,11 @@ one item per line, tables one row per line.
 
 - `clinical_trials_search` — Search ClinicalTrials.gov studies, with the total; the footer gives
   the next page's token and position
-- `clinical_trial_study` — Read a study's record: whole, one section (overview, summary,
-  description, eligibility, arms, outcomes, locations, references), or the passages around a term
-  (`find=`), window by window; eligibility criteria keep their lines
+- `clinical_trial_study` — Read a study's protocol record: its main fields, one section (overview,
+  summary, description, eligibility, arms, outcomes, locations, references), or the passages around
+  a term (`find=`), window by window; eligibility criteria keep their lines. It says whether results
+  are posted and does not give them; why a study stopped, masking, collaborators and contacts are
+  not shown
 
 ---
 
@@ -267,7 +271,8 @@ one item per line, tables one row per line.
   with the total
 - `gbif_species` — Read a GBIF taxon by its key: status, common name, classification, parent
 - `gbif_occurrence_search` — Search GBIF occurrence records by taxon, country or year, with the
-  total; GBIF's search reaches the first 100,000 records
+  total; GBIF's search reaches the first 100,000 records. Only records with coordinates count,
+  unless `has_coordinate=False` asks for all of them
 
 **Food products** — `_open_food_facts.py`
 
@@ -340,16 +345,16 @@ These execute real side effects and live in the explicit `ai_arch_toolkit.toolki
 
 **Filesystem** — `dangerous`
 
-The file tools to give an agent come from `filesystem_tools(policy)`: the three reads below, bound to a `FilesystemPolicy`'s `read_roots`, and the four writes, bound to its `write_roots` (POSIX only). Each one checks its paths with the policy right before it acts, and reaches them from the root down, never through a link; a `PathScopeGate` refuses a path outside before anyone is asked. See [Filesystem scope](safety.md#filesystem-scope). The module-level reads are the same three without a policy.
+The file tools to give an agent come from `filesystem_tools(policy)`: the four reads below, bound to a `FilesystemPolicy`'s `read_roots`, and the four writes, bound to its `write_roots` (POSIX only). Each one checks its paths with the policy right before it acts, and reaches them from the root down, never through a link; a `PathScopeGate` refuses a path outside before anyone is asked. See [Filesystem scope](safety.md#filesystem-scope). The module-level reads are the same four without a policy: they read any path the process can.
 
 - `read_file` — Read a text file window by window: up to `max_lines` lines (1–10 000) and 100 000 characters a window, from a character `offset`; the footer gives the next offset, so following it reads the whole file, and the file's size once fewer than 100 million characters are left. The file is read a chunk at a time, never whole
 - `list_directory` — List files/dirs with sizes and types, by name, a page of 1000 with the total and the next `offset`; a pattern that matches more than 100 000 entries is refused with a request to narrow it. Lists only entries inside the folder, so a pattern that climbs out (`../*`) or goes through a link (`link/*`) finds nothing there. Bound to a policy, it refuses a pattern with a `..` part and leaves out an entry whose target is outside the read roots
-- `search_files` — Recursively search the text files under a folder for the lines that contain a text (1–1000 a page, with the next `offset`), each as `path:line:offset: text`, the path as `read_file` takes it (under `directory` as you passed it), where `read_file(path, offset=…)` reads from; whole files are searched, up to 500 million characters a call (then it says where it stopped), a file with a NUL in its first 8 KiB is skipped as binary, and a line over 300 characters shows the part around the match and says its length. A link that points out of the folder is not read; a folder or file it cannot read is named. Bound to a policy, it reads no file outside the read roots, and the paths it gives are canonical
+- `search_files` — Recursively search the text files under a folder for the lines that contain a text (1–1000 a page, with the next `offset`), each as `path:line:offset: text`, the path as `read_file` takes it (under `directory` as you passed it), where `read_file(path, offset=…)` reads from, ignoring case; whole files are searched, up to 500 million characters a call (then it says where it stopped), a file with a NUL in its first 8 KiB is skipped as binary, and so is one whose name ends in `.bin`, `.gz`, `.zip` or a compiled file's ending. Only UTF-8 is read: a file in another encoding is searched up to its first bad byte at most; and a line over 300 characters shows the part around the match and says its length. A link that points out of the folder is not read; a folder or file it cannot read is named. Bound to a policy, it reads no file outside the read roots, and the paths it gives are canonical
 - `write_file` — Write a text file whole, in UTF-8, exactly as given, in one step: a temporary file, synced to disk, takes its name, so a reader never sees half of it. Without `overwrite` an existing file stays as it is and the call fails (of two writes racing to one new path, one wins); with it, the file keeps its permissions. `create_parents` makes the missing folders. At most the policy's `max_write_bytes` (1 MiB by default) a call. The four writes run one at a time in a process. From `filesystem_tools` only
 - `append_file` — Add UTF-8 text at the end of a regular file that exists and has no other hard link; not atomic. From `filesystem_tools` only
 - `make_directory` — Make a folder (`parents` for the missing ones on the way); one that exists already is a success that says so. From `filesystem_tools` only
 - `move_path` — Move or rename a file or a folder within one volume: it never copies, so another volume is refused. Without `overwrite` an existing destination stays as it is; with it, a file or an empty folder there is replaced. A root, or a folder that holds one, never moves; a file the agent cannot read never moves to a folder it reads; two hard links of one file are refused. From `filesystem_tools` only
-- `csv_read` — Read a CSV file as a table: the header, then a page of rows (1–10 000, at most 100 000 characters, columns padded to 40) from an `offset`, with the file's row count (counted up to 50 million characters past the page, then "at least") and the next offset. From `filesystem_tools`, bound to the policy's read roots
+- `csv_read` — Read a CSV file as a table: the header, then a page of rows (1–10 000, at most 100 000 characters, columns padded to 40) from an `offset`, with the file's row count (counted up to 50 million characters past the page, then "at least") and the next offset. Bound to a policy, it reads no file outside the read roots
 
 **Shell** — `dangerous`
 

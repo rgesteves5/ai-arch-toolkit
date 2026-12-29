@@ -53,8 +53,8 @@ that phase no tools; it never falls back to the agent's.
 A frozen, keyword-only dataclass. Every field has a default — `ReasoningSpec()`
 is a valid ReAct spec. `knobs` and `llm_kwargs` are copied and frozen at construction
 (read-only mappings): changing the dict you passed does not change the spec, and the spec's
-own cannot be written to. The copy is shallow — a nested value is still yours. A spec is not
-`deepcopy`-able or picklable; build another with `dataclasses.replace(spec, ...)`.
+own cannot be written to. The copy is shallow — a nested value is still yours. A spec can be
+copied and pickled; to change one, build another with `dataclasses.replace(spec, ...)`.
 
 | Field | Type | Default | Purpose |
 |---|---|---|---|
@@ -72,7 +72,9 @@ own cannot be written to. The copy is shallow — a nested value is still yours.
 [Flow Architecture](flow-architecture.md#agent-flows)). Strategies that run an inner
 ReAct loop inside one step — `reflexion`, `plan_execute`, `llm_compiler`, `lats`,
 `self_discovery`, and `generate_review` — do not pass it down, so a step
-timeout there bounds that step's whole inner loop. Bound individual model calls
+timeout there bounds that step's whole inner loop, and a retry there repeats it, with the
+tools it had already called: in `llm_compiler` and in the planning step of `plan_execute` that is
+the plan and all its steps. Bound individual model calls
 with `LLM(timeout=..., retry=...)` and the whole run with `timeout`. When `timeout`
 elapses, the step in flight is cancelled, nothing else starts, and the trace ends
 with a `flow_timeout` step. Manifests set it with `strategy.timeout` or
@@ -236,14 +238,16 @@ down, say), no answer is made of nothing:
 | Strategy | What happens |
 |---|---|
 | `reflexion`, `self_discovery`, `generate_review` | The step fails with the loop's error, which is in `errors`; the spec's `policy` can retry it |
-| `plan_execute`, `llm_compiler` | The planner is asked again, with the plan and what each step gave. After the last plan, the solver or joiner reads `Error: …` in the place of the results that are missing; if every step failed, the run fails and nothing is solved |
+| `plan_execute` | The planner is asked again, with the plan and what each step gave. After the last plan, the solver reads `Error: …` in the place of the results that are missing; if every step failed, the run fails and nothing is solved |
+| `llm_compiler` | The joiner reads `Error: …` in the place of the results that are missing. The planner is asked again only when every task failed or the joiner answers `REPLAN`; if every task of the last plan failed, the run fails and nothing is joined |
 | `lats` | The rollout counts and adds nothing to the tree; if every rollout failed, the run fails |
 
 An error the strategy worked around stays in the trace, among the step's `children`.
 
 A model rarely writes a plan exactly as asked. The planners' `1.`, `1)`, `**1.**`, `Step 1:` and
 indented lists are read alike, `$1. task` needs no `[deps: …]`, `#E1: tool[a[0]]` keeps its brackets,
-and a plan with no list at all is run as one step.
+and a plan with no list at all is run as one step. `rewoo` is the exception: without an `#E` line
+no tool runs, and the solver answers with no evidence.
 
 The strategies that read the task as text (all but `react` and `completion`) refuse one with an
 image or a document (`ValueError`), before any call.
@@ -278,8 +282,9 @@ if execution.result is not None:  # None when the loop stopped early
     print(execution.result.text)
 ```
 
-In code that already runs an event loop (a notebook, an async app), use `iter()`: a `_sync`
-wrapper runs on a second loop, and an `LLM` already used on the first one fails there.
+In code that already runs an event loop (a notebook, an async app), use `iter()` and `run()`. A
+`_sync` wrapper works there too, but it holds the loop until it ends, and `run_sync()` stops with
+`TimeoutError` after 300 seconds (`AI_ARCH_SYNC_TIMEOUT` sets another limit).
 
 Events come from the steps of the strategy's flow ([Flow Architecture](flow-architecture.md#streaming)).
 An inner ReAct loop that runs inside one step reports through that step's
@@ -318,7 +323,10 @@ if result.report and result.report.over_budget:
 
 `BudgetReport` exposes `llm_calls`, `tool_calls`, token tallies, `cost`,
 `cost_uncertain` (a call couldn't be priced, so `cost` undercounts), `elapsed_s`,
-`over_budget`, and `breached` (the caps reached, and the one that stopped the run). Enforcement happens **at the charge site**: a call
+`over_budget`, and `breached` (the caps reached, and the one that stopped the run). A run that ended
+well with its last allowed call is `over_budget` too: `result.flow_result.denied_by` names the cap
+that refused a call. It is `None` when none was refused, also when `max_wall_s` stopped the run
+between two steps, and when the call refused was a batch, which has no cap to name. Enforcement happens **at the charge site**: a call
 the meter denies never runs. Call caps are exact; token and cost caps are soft
 under the default `reserve="none"` — a call admitted under the cap can overshoot
 it — while `reserve="strict"` holds a worst-case estimate before each call. See
@@ -384,6 +392,8 @@ strategy:
   max_iterations: 6
   parallel_tool_calls: false
 
+model: { provider: anthropic, model: claude-haiku-4-5, temperature: 0 }
+
 prompts:
   system_manifest: ../prompts/support.prompt.yaml
 
@@ -393,12 +403,17 @@ limits:
   max_cost: 0.25
   reserve: strict
 
+profiles:
+  production:
+    limits: { max_cost: 0.10 }
+
 override_policy:
   allow: [model.model, model.temperature, limits.timeout_seconds]
   deny: [strategy, prompts, tools]
 ```
 
 ```python
+from ai_arch_toolkit import LLM
 from ai_arch_toolkit.toolkit.agents import Agent, load_agent_manifest
 
 manifest = load_agent_manifest(
@@ -408,6 +423,7 @@ manifest = load_agent_manifest(
     allowed_roots=(project_config_root,),
 )
 spec = manifest.reasoning_spec(system=rendered_system, output_schema=Answer)
+llm = LLM(**manifest.data["model"])  # the application builds the model
 result = await Agent(spec, llm, tools).run(
     rendered_user,
     budget_policy=manifest.budget_policy(),
@@ -430,16 +446,47 @@ resolve schema, prompt, tool, and adapter ids through their own allowlisted
 registries. Secret-like fields are rejected in every source/profile before
 selection and again after overrides. Override `deny` paths protect both their
 ancestors and descendants, so replacing an allowed parent object cannot bypass a
-denied child.
+denied child. No override is accepted when `override_policy.allow` is in none of the file, the files
+it extends and the selected profile: list the paths that a program may change. A child inherits the
+list of its parent, and `allow: []` in the child closes it. A path covers what is under it (`limits`
+covers `limits.max_cost`).
 
 A manifest's shape is declared once, and the loader checks every file against
 it. A wrong type or an unknown field fails with its path
 (`strategy.max_iterations must be a positive integer`, `unknown fields:
 'stratgey' (did you mean 'strategy'?)`), and a `null` value means the field is
-not set. The same declaration is packaged as a JSON Schema,
-`ai_arch_toolkit/toolkit/agents/schemas/agent-manifest-v1.schema.json`, for
-editors and other tools. JSON cannot tell `1` from `1.0`, so only the loader
-refuses an integer written as `1.0`.
+not set. `version`, `extends`, `profiles`, a profile, a phase, and the lists inside
+`override_policy` and `request_variables` take no `null`: leave them out. A `null` knob under
+`strategy.knobs` loads, but building the agent refuses it. The same declaration is
+packaged as a JSON Schema, `ai_arch_toolkit/toolkit/agents/schemas/agent-manifest-v1.schema.json`,
+for editors and other tools. JSON cannot tell `1` from `1.0`, so only the loader refuses an integer
+written as `1.0`.
+
+### What an agent file can hold
+
+The toolkit uses some fields itself. The others are data: they are checked and kept in
+`manifest.data`, and your application acts on them.
+
+| Field | Used by |
+|---|---|
+| `version` | The loader: always `1`, and the only required field |
+| `extends`, `profiles`, `override_policy` | The loader |
+| `strategy`: `name`, `system`, `max_iterations`, `knobs`, `llm_kwargs`, `timeout`, `trace_capture`, and `react`'s own knobs | `reasoning_spec()` |
+| `strategy.phases.<name>`: `system`, `system_file` | `reasoning_spec()`, as the phase's prompt knob |
+| `strategy.phases.<name>.model` | `phase_models()`; `agent_from_manifest` gives each to your `llm_factory` |
+| `limits.timeout_seconds` | `reasoning_spec()`; `strategy.timeout` wins when both are set |
+| `limits`: `max_llm_calls`, `max_tool_calls`, `max_input_tokens`, `max_output_tokens`, `max_total_tokens`, `max_cost`, `max_wall_s`, `reserve`, `unpriced` | `budget_policy()`, which you pass to each run |
+| `prompts.system_manifest`, `prompts.request_template`, `tools.manifest` | The local file they name must exist, and the fingerprint covers it; a value with `://` is kept unchecked. Your application loads both |
+| `model`: `provider`, `model`, `profile`, `base_url`, `structured_output_mode`, `max_tokens`, `temperature` | Your application |
+| `prompts`: `system`, `user`, `input_adapter`, `request_variables` | Your application: nothing here reaches the model by itself |
+| `output.schema`, `tools.factory`, `result_adapter`, `id`, `description`, `phase`, `metadata` | Your application |
+
+`prompts.system` is text for your application. The prompt that the agent sends is
+`strategy.system`, or the `system=` you pass to `reasoning_spec()` or `agent_from_manifest()`.
+
+A retry policy has no field, and `output.schema` is only a name for your application: pass `policy=`
+and `output_schema=` to either of the two. What your program passes there replaces what the file says. `override_policy` governs
+`overrides=` only, so a `system=` argument wins even when the file denies `strategy`.
 
 ### Per-phase prompts and models: `strategy.phases`
 
@@ -470,6 +517,8 @@ carry the `{tools}` token like the `planner_system` knob; the fingerprint pins t
 declared form, and the token resolves against the runtime tools at build time.
 Declaring both `strategy.phases.<name>.system` and
 `strategy.knobs.<name>_system` is a load error: one declaration site per value.
+A child that replaces its parent's `system_file` with an inline `system` sets `system_file: null`
+too, since a phase takes one of them. TOML has no `null`: write that child in YAML or JSON.
 `system_file` paths obey `allowed_roots` and join `referenced_fingerprints`, so
 editing the prompt file changes the manifest fingerprint without touching the
 YAML; dotted override governance covers `strategy.phases.*` like any other
@@ -485,14 +534,19 @@ from ai_arch_toolkit.toolkit.agents import agent_from_manifest
 
 agent = agent_from_manifest(
     manifest, llm, tools,
-    llm_factory=lambda phase, cfg: LLM(cfg["model"]),   # app-owned resolution
+    llm_factory=lambda phase, cfg: LLM(**cfg),   # app-owned resolution
 )
 ```
 
+`LLM(**cfg)` keeps the provider, address, temperature and `max_tokens` of the file. When a file
+uses them, leave out `profile`, a name for the application's own use that an `LLM` ignores
+with a warning, and a `max_tokens` or `temperature` that is `null`, which an `LLM` refuses.
+
 `llm_factory(phase, model_config)` runs once per declared phase model and binds
 the result as the canonical `<phase>_llm` dep. An explicit `deps` entry for a
-phase wins over the factory; a declared model with neither is an error — a
-manifest's model choice must not be silently ignored.
+phase wins over the factory; a declared phase model with neither is an error.
+The top-level `model` stays the application's: `agent_from_manifest` does not
+apply it. Read `manifest.data["model"]` and build the default `LLM` from it.
 
 Validate manifests statically in CI — registry-aware checks (strategy name,
 phase names, knob names and values) on top of the loader's shape checks:
@@ -514,12 +568,11 @@ the base one, or the one `--profile NAME` selects, so run it for the base and fo
 each profile — against the strategy registry of the `ai-arch` process: the
 strategy name, the declared phases, a phase `model` only where the strategy takes
 that `<phase>_llm`, and knob names and values, phase prompts included. That registry
-holds only the built-in strategies, so a manifest naming a strategy your
-application registers fails with `unknown strategy`; check it where the strategy
-is registered — `agent_from_manifest` runs its knob and dep checks when it builds
-the agent. `validate` does not check what the application resolves at run time —
-model ids and providers, tools, output schemas, `llm_kwargs`, deps — and only
-fingerprints the files under `prompts` and `tools.manifest`
+holds the built-in strategies and those that the modules named with `--import`
+register; any other name fails with `unknown strategy`. `agent_from_manifest`
+runs the knob checks too, and the dep checks, when it builds the agent. `validate` does not check
+what the application resolves at run time — model ids and providers, tools, output schemas,
+`llm_kwargs`, deps — and only fingerprints the files under `prompts` and `tools.manifest`
 (`ai-arch prompt validate` checks a prompt manifest); it takes no overrides.
 
 ## Escape hatch: `Agent.from_flow`

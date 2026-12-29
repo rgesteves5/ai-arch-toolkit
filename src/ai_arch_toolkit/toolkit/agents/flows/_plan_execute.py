@@ -56,7 +56,9 @@ def plan_execute_flow(
     phase's LLM calls; ``planner_llm``/``exec_llm``/``exec_tools``/``solver_llm``
     override the default LLM and tools per phase. A ``{tools}`` token in
     ``planner_system`` is replaced with the executor's rendered tool catalog;
-    a prompt without the token is never modified.
+    a prompt without the token is never modified. Under a ``policy`` with retries, a retry
+    of ``plan_and_execute`` makes the plan again and runs its steps again, tools
+    included; a retry of ``solve`` repeats one call.
 
     ``options`` are the options of the ``Flow`` it builds (``FlowOptions``).
     """

@@ -1,6 +1,6 @@
 # Examples
 
-All examples live in the `examples/` directory. Each is a self-contained script. Run with `uv run python examples/NN_name.py`. Some examples require API keys — see [UV guide](uv-guide.md).
+All examples live in the `examples/` directory. Run each from the repository (a few read files beside them) with `uv run python examples/NN_name.py`. Some examples require API keys — see [UV guide](uv-guide.md).
 
 ---
 

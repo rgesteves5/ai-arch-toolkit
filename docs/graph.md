@@ -68,7 +68,7 @@ from ai_arch_toolkit.core.graph import NetworkXBackend
 graph = Graph(NetworkXBackend())
 ```
 
-All methods are **async-first** with `_sync` wrappers (e.g., `graph.add()` / `graph.add_sync()`); `to_dict()` has no sync wrapper.
+All methods are **async-first** with `_sync` wrappers (e.g., `graph.add()` / `graph.add_sync()`).
 
 ### Node CRUD
 
@@ -116,6 +116,12 @@ own.
 ### Edge Operations
 
 ```python
+# Both nodes must exist first, under the ids you connect
+await graph.add_many([
+    Node(id="alice", type="person", content="Alice"),
+    Node(id="bob", type="person", content="Bob"),
+])
+
 # Connect two nodes
 edge = await graph.connect("alice", "bob", "knows", weight=0.9)
 
@@ -127,7 +133,7 @@ all_edges = await graph.edges("alice", direction="both")
 # Filter by relation
 knows_edges = await graph.edges("alice", relation="knows")
 
-# Get edges between two specific nodes
+# Get the edges from the first node to the second (not those back)
 edges = await graph.get_edges_between("alice", "bob")
 
 # List all edges in the graph
@@ -169,7 +175,7 @@ nodes = await graph.dfs("start_node")
 # Shortest path (returns node sequence or None)
 path = await graph.shortest_path("alice", "dave")
 
-# All simple paths between two nodes
+# All simple paths between two nodes, as lists of ids (shortest_path gives nodes)
 paths = await graph.find_all_paths("alice", "dave", max_depth=5)
 
 # Ancestors and descendants
@@ -196,7 +202,7 @@ components = await graph.connected_components()
 # Extract subgraph with specific nodes
 sub = await graph.get_subgraph(["alice", "bob", "charlie"])
 
-# Ego graph (neighborhood of a node)
+# Ego graph (a node and what its outgoing edges reach)
 ego = await graph.get_ego_graph("alice", radius=2)
 ```
 
@@ -345,7 +351,9 @@ pip install "ai-arch-toolkit[graph] @ git+https://github.com/rgesteves5/ai-arch-
 
 The Memory system (`toolkit/memory/`) has its own facade, `GraphStore`. It shares `Graph`'s basic
 node and edge methods (`add`, `get`, `list`, `count`, `connect`, `edges`, `neighbors`, `save`, …)
-but not the algorithms, stats, or `copy()`, and adds memory-specific features. It takes a
+but not the algorithms, `copy()`, or the counting and filtering ones (`has`, `degree`, `node_count`,
+`edge_count`, `is_empty`, `get_stats`, `list_edges`, `get_edges_between`, `get_orphan_nodes`,
+`filter_nodes`, `filter_edges`), and adds memory-specific features. It takes a
 `MemoryBackend`, a backend that can also search, such as the memory package's own
 `NetworkXBackend` (the core one plus keyword search):
 

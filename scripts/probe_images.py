@@ -72,6 +72,7 @@ class Outcome:
     outcome: str
     seconds: float = 0.0
     skipped: bool = False
+    answered: bool = False  # the check ran to its end; a refusal or failure is recorded
 
 
 @dataclass(slots=True)
@@ -882,14 +883,16 @@ def run_checks(checks: Sequence[Check], probe: Probe, budget: Budget) -> list[Ou
             continue
         budget.charge(check.worst_usd)
         started = time.monotonic()
+        answered = False
         try:
             outcome = check.run(probe)
+            answered = True
         except KeyError as exc:
             outcome = f"not run: needs {exc} from an earlier check"
-        except Exception as exc:  # the probe records every failure as an answer
+        except Exception as exc:  # recorded, and the next check runs
             outcome = f"error {type(exc).__name__}: {redact(str(exc))}"
         seconds = time.monotonic() - started
-        outcomes.append(Outcome(**asked, outcome=outcome, seconds=seconds))
+        outcomes.append(Outcome(**asked, outcome=outcome, seconds=seconds, answered=answered))
         print(f"[{check.number}] {check.question} ({seconds:.1f}s)\n    {outcome}\n", flush=True)
     return outcomes
 
@@ -943,7 +946,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     report = args.output_dir / f"images-{started}.md"
     report.write_text(render(outcomes, budget, started))
     print(f"Report: {report}")
-    return 0
+    return 0 if any(outcome.answered for outcome in outcomes) else 1
 
 
 if __name__ == "__main__":

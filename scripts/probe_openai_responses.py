@@ -902,7 +902,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         }
         path.with_suffix(".json").write_text(json.dumps(data, indent=2))
         print(f"report: {path}  spent: ${prober.budget.spent:.4f}", flush=True)
-    return 0
+    # A refused request answers a question of the task; a run where none got through answers none.
+    return 0 if any(sample.ok for sample in prober.samples) else 1
 
 
 if __name__ == "__main__":

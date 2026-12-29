@@ -61,7 +61,7 @@ response = llm.complete_sync("User prompt here")  # raises ModerationError if fl
 
 Input moderation screens the text of the latest `user` message, in any form: a string, dict parts with a `text` key, core `Content` parts (plain strings, `cache()`) and text documents. An image or a PDF has no text to screen. In a tool loop the same question goes to the model once per round, and is screened once.
 
-`tool_results=True` also screens what the tools return, before the model reads it. It is off by default: each result is one more call to the moderator, and the pages a tool fetches often mention what they do not promote.
+`tool_results=True` also screens what the tools return, before the model reads it. It is off by default: each round of results is one more call to the moderator, and the pages a tool fetches often mention what they do not promote.
 
 Output moderation screens `response.text`.
 

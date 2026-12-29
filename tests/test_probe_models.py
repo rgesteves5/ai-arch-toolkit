@@ -19,6 +19,7 @@ from scripts.probe_models import (
     catalog_fragment,
     classify_exception,
     load_model_configs,
+    main,
     red_square_png,
     render_markdown_report,
     result_to_json_row,
@@ -366,3 +367,16 @@ def test_a_fragment_keyed_by_an_alias_loads_over_the_default_catalog(tmp_path: P
     haiku = catalog.get("claude-haiku-4-5")
     streaming = haiku.provenance("streaming") if haiku is not None else None
     assert streaming is not None and streaming.kind == "probe"
+
+
+def test_a_model_the_inventory_does_not_list_ends_the_run(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match="no-such-model"):
+        main(["--model", "no-such-model", "--output-dir", str(tmp_path)])
+    assert not list(tmp_path.iterdir())  # no empty report that reads as a pass
+
+
+def test_a_run_that_probes_nothing_fails(tmp_path: Path) -> None:
+    inventory = tmp_path / "models.toml"
+    inventory.write_text('[[models]]\nid = "gpt-6-luna"\nscenarios = ["plain"]\n')
+    asked = ["--models", str(inventory), "--scenario", "vision", "--output-dir", str(tmp_path)]
+    assert main(asked) == 1

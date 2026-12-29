@@ -156,6 +156,10 @@ def llm_compiler_flow(
     the executor's rendered tool catalog; a prompt without the token is never
     modified.
 
+    ``[deps: $1]`` only sets the order: a subtask reads the result of ``$1`` where its text says
+    ``$1``. Under a ``policy`` with retries, a retry of ``compile`` repeats everything: the plan,
+    the subtasks and their tools.
+
     ``options`` are the options of the ``Flow`` it builds (``FlowOptions``).
     """
     plan_llm = planner_llm or llm

@@ -54,6 +54,7 @@ def react_flow(
             Claude model that checks the history of its thinking (Opus 5.6, Sonnet 5.6, Fable
             5.2, Mythos 5.1 and 5.2): it answers a changed tool list with a 400
             (https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks).
+            Opus 5.5, Sonnet 5.5, Haiku 5.5 and Fable 5.1 may do the same.
         show_turn_counter: Inject a ``[Turn N/M]`` user message each turn for
             debugging and transparency. It stays in the history, so each request only adds to
             the one before.
@@ -182,6 +183,9 @@ async def _run_tool(tools: ToolGroup, call: ToolCall) -> ToolResult:
 
 def react_initial_state(task: Content) -> dict[str, Any]:
     """Create the initial operational state for a react_flow.
+
+    A state whose run ended with an answer answers nothing more. For the next question in the same
+    conversation, start a new one: ``{"messages": [*state["messages"], user("...")]}``.
 
     Returns:
         Dict suitable for State(operational=...).

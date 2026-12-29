@@ -55,7 +55,8 @@ def reflexion_flow(
         evaluator: Callable(task_str, answer) → score in [0, 1]; a plain function, not async.
         threshold: Minimum score to accept an answer.
         max_retries: Maximum attempts, the first included (at least 1). There is no reflection
-            after the last.
+            after the last. Out of attempts, the last one is the answer, even when an earlier
+            one scored higher.
         system: Base system prompt for the inner ReAct.
         max_iterations: Max iterations for the inner ReAct per attempt.
         reflect_system: System prompt for the reflector LLM.

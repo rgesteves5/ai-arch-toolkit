@@ -20,8 +20,9 @@ rendered = template.render(topic="graphs")
 ```
 
 The built-in engine is the stdlib `string.Template`, used strictly: `${name}` or `$name`
-substitutes, and `$$` writes a literal `$`. Missing variables are errors; optional variables are
-omitted unless a default exists.
+substitutes, and `$$` writes a literal `$`. A missing required variable is an error. An optional
+variable that has no default and is left out is not given to the engine, so a template that uses it
+still fails: give it a default (`default=""` writes nothing).
 
 Supported types are `string`, `integer`, `number`, `boolean`, `array`, `object`, and `any`.
 Optional JSON Schema validation is available with the `prompts` extra.

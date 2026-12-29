@@ -289,7 +289,7 @@ def _parse_args() -> argparse.Namespace:
         default=None,
         help=(
             "Run a single example file instead of scanning --examples-dir "
-            "(e.g. examples/13_self_discovery_agent.py)."
+            "(e.g. examples/26_self_discovery_agent.py)."
         ),
     )
     parser.add_argument(

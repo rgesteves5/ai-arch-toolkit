@@ -7,7 +7,7 @@ axes — reach for the one that matches what you're protecting.
 |---|---|---|
 | Caps | total concurrent **LLM calls**, globally | **steps of one flow** that run at once |
 | Scope | the whole run — every nested flow, agent, fallback | that one flow's fan-out |
-| Protects | a shared resource (local GPU, rate-limited endpoint, connection pool) | orchestration width (memory, forked state, non-LLM work) |
+| Protects | a shared resource (local GPU, rate-limited endpoint, connection pool) | orchestration width (memory, non-LLM work) |
 | Default | unlimited | unlimited |
 
 Both are **opt-in** — set neither and nothing is capped. They
@@ -52,6 +52,8 @@ with inference_limit(2):
   uses). Streams acquire a slot for dispatch and waiting for their first item, then release it before
   yielding. Their remaining caller-controlled consumption does not hold the slot. Cancelling a
   call in the slot queue releases its admission reservation without starting/counting an attempt.
+  So `inference_limit(1)` lets several streams generate at once. For a model on your own machine,
+  use `complete()`, or iterate a flow or an agent (`iter()`): their calls keep the slot to the end.
 - `n` must be `>= 1` (else `ValueError`).
 
 **Use it when** you must not exceed a hard concurrency limit on a shared
@@ -65,10 +67,11 @@ Bounds how many of a single flow's **ready steps** execute at once. Each flow ha
 its own independent limit.
 
 ```python
-from ai_arch_toolkit.toolkit.flow import Flow
+from ai_arch_toolkit.toolkit.flow import Flow, FlowStep
 
 # A DAG that fans out 100 scrape steps — run them 5 at a time (be polite):
-flow = Flow(*scrape_steps, synthesize, max_parallelism=5)
+names = tuple(step.name for step in scrape_steps)
+flow = Flow(*scrape_steps, FlowStep(step=synthesize, after=names), max_parallelism=5)
 ```
 
 **Behaviour & logic**
@@ -78,11 +81,12 @@ flow = Flow(*scrape_steps, synthesize, max_parallelism=5)
   `n ** depth`. For a hard global ceiling, use `inference_limit`.
 - **Bounds step *starts*.** Unlike `inference_limit` (where all steps start and
   then block at the LLM call), `max_parallelism` limits how many steps become
-  *live* — so it bounds forked-state **memory**, **non-LLM** parallel work (tool
-  calls, HTTP, DB), and gives a controlled rollout.
+  *live*, so it bounds the **memory** of the steps at work and the **non-LLM** parallel
+  work (tool calls, HTTP, DB), and gives a controlled rollout.
 - **Only affects genuine fan-out** — the parallel branch of a DAG where several
   steps are ready simultaneously. Sequential and single-ready-step execution is
-  unaffected.
+  unaffected. A flow is a DAG only when some step declares a dependency (`after=`,
+  `after_any=` or `after_optional=`): without one, the steps run in order, one at a time.
 - `n` must be `>= 1` (else `ValueError` at construction).
 
 **Use it when** you want to shape one orchestration's width — bound memory, throttle
@@ -96,9 +100,11 @@ They are orthogonal, so combine them for the common local-model swarm case:
 
 ```python
 from ai_arch_toolkit import inference_limit
-from ai_arch_toolkit.toolkit.flow import Flow
+from ai_arch_toolkit.toolkit.flow import Flow, FlowStep
 
-swarm = Flow(*agent_steps, join, max_parallelism=5)   # ≤ 5 agents live at once (memory)
+names = tuple(step.name for step in agent_steps)
+last = FlowStep(step=join, after=names)
+swarm = Flow(*agent_steps, last, max_parallelism=5)   # ≤ 5 agents live at once (memory)
 
 with inference_limit(2):                               # ≤ 2 inferences hit the GPU at once
     result = swarm.run_sync(state)

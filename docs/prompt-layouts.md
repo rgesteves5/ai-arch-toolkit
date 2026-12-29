@@ -34,7 +34,8 @@ layout = TextLayout(
 rendered = prompt.render(layout=layout)
 ```
 
-`Prompt.separator` remains the shorthand used by the default text layout.
+`Prompt.separator` remains the shorthand used by the default text layout, and by `"text"` and
+`"markdown"` chosen by name; `"xml"` and `"json"` ignore it.
 
 For reusable boundary rules, `SeparatorPolicy` also supports separators before or after a
 named section and a Python resolver:

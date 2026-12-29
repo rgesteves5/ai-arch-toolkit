@@ -15,7 +15,7 @@ import json
 import logging
 import traceback
 
-from ai_arch_toolkit.core import LLM
+from ai_arch_toolkit.core import LLM, ApprovalDecision
 from ai_arch_toolkit.core._state import State
 from ai_arch_toolkit.core._tools._group import ToolGroup
 from ai_arch_toolkit.toolkit.agents.flows._react import react_flow, react_initial_state
@@ -55,13 +55,15 @@ MODELS = [
 ]
 
 
-async def test_model(model_name: str, temperature: float) -> None:
+async def test_model(model_name: str, temperature: float) -> int:
+    """Ask every problem and return how many were not answered right."""
     print(f"\n{'=' * 60}")
     print(f"MODEL: {model_name}")
     print(f"{'=' * 60}")
 
     llm = LLM(model_name, temperature=temperature, max_tokens=4096)
-    tools = ToolGroup(python_repl)
+    # python_repl needs approval, and it takes no imports, files or network.
+    tools = ToolGroup(python_repl, approval_handler=lambda _: ApprovalDecision.approve())
     flow = react_flow(
         llm,
         tools,
@@ -69,6 +71,7 @@ async def test_model(model_name: str, temperature: float) -> None:
         max_iterations=5,
     )
 
+    failed = 0
     for i, problem in enumerate(PROBLEMS, 1):
         print(f"\n--- Problem {i}: {problem['question'][:60]}...")
         state = State(operational=react_initial_state(problem["question"]))
@@ -76,55 +79,46 @@ async def test_model(model_name: str, temperature: float) -> None:
             result = await flow.run(state)
             response = state.get("response")
             answer = response.text if response else "(no response)"
-            history = state.get("history", [])
-
-            # Show tool calls and results
-            for msg in history:
-                role = msg.get("role", "?")
-                if role == "assistant":
-                    content = msg.get("content", "")
-                    if isinstance(content, list):
-                        for part in content:
-                            if isinstance(part, dict) and part.get("type") == "tool_use":
-                                given = json.dumps(part.get("input", {}))[:100]
-                                print(f"  TOOL CALL: {part['name']}({given})")
-                    elif isinstance(content, str) and content.strip():
-                        print(f"  ASSISTANT: {content[:120]}")
-                elif role == "tool":
-                    content = msg.get("content", "")
-                    if isinstance(content, list):
-                        for part in content:
-                            if isinstance(part, dict) and part.get("type") == "tool_result":
-                                text = part.get("text", part.get("content", ""))
-                                print(f"  TOOL RESULT: {str(text)[:120]}")
-                    elif isinstance(content, str):
-                        print(f"  TOOL RESULT: {content[:120]}")
+            for msg in state.get("messages", []):
+                if msg["role"] == "assistant":
+                    if msg["content"]:
+                        print(f"  ASSISTANT: {msg['content'][:120]}")
+                    for call in msg.get("tool_calls", ()):
+                        print(f"  TOOL CALL: {call['name']}({json.dumps(call['input'])[:100]})")
+                elif msg["role"] == "tool":
+                    print(f"  TOOL RESULT: {str(msg['content'])[:120]}")
 
             # Check answer
             has_expected = problem["expected"].lower() in answer.lower()
+            failed += not has_expected
             status = "PASS" if has_expected else "FAIL"
             print(f"  ANSWER: {answer[:200]}")
             print(f"  STATUS: {status} (expected '{problem['expected']}' in answer)")
             print(f"  COST: ${result.total_cost:.4f}")
         except Exception as e:
+            failed += 1
             print(f"  ERROR: {e}")
             traceback.print_exc()
+    return failed
 
 
-async def main():
+async def main() -> int:
     # First verify python_repl works locally
     print("Local python_repl sanity check:")
     print(f"  python_repl('2+2') = {python_repl('2+2')!r}")
     print(f"  python_repl('x=5\\nprint(x)') = {python_repl('x=5\nprint(x)')!r}")
     print(f"  python_repl('sorted([3,1,2])') = {python_repl('sorted([3,1,2])')!r}")
 
+    failed = 0
     for model_name, temp in MODELS:
         try:
-            await test_model(model_name, temp)
+            failed += await test_model(model_name, temp)
         except Exception as e:
+            failed += 1
             print(f"\nFATAL ERROR with {model_name}: {e}")
             traceback.print_exc()
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    raise SystemExit(asyncio.run(main()))

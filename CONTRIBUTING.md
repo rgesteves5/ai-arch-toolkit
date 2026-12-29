@@ -48,11 +48,13 @@ CI; run them locally.
 
 ## Code conventions
 
-- Python **3.13.4+** with `from __future__ import annotations` in every file.
+- Python **3.13.4+** with `from __future__ import annotations` in every file
+  with code.
 - Ruff: line length 99; selected rules `E F W I UP B SIM RUF`. `ruff format`
   is the formatter — never hand-format.
-- All dataclasses are `frozen=True, slots=True` (`kw_only=True` once they
-  reach 3+ fields).
+- New dataclasses are `frozen=True, slots=True` (`kw_only=True` once they
+  reach 3+ fields). Leave `frozen` out only for private mutable state. An older
+  public one that callers build by position (`ToolCall`, `StreamEvent`) stays so.
 - PEP 695 `type` aliases for shared shapes:
   `type Content = str | list[ContentPart]`.
 - Functions stay small. `tests/test_quality_budget.py` runs ruff's complexity rules over `core/`
@@ -60,7 +62,8 @@ CI; run them locally.
   `tests/quality_baseline.json`. A new function over a limit fails, and so does a listed one that
   grows. When you shrink a listed one, lower its number, or remove its line, in the same commit.
 - Every package `__init__.py` declares `__all__`; internal modules are
-  `_`-prefixed and reach the world only via re-export.
+  `_`-prefixed and reach the world only via re-export. The demos in `nanope/`
+  are outside these rules.
 - Docstrings are Google-style. Don't restate types — the annotations are the
   truth.
 - A toolkit tool that cannot answer raises `ToolFailure`; the executor turns it
@@ -75,9 +78,11 @@ docstrings/comments, and when to use classes vs functions — see
 1. Add a class extending `BaseProvider` in `src/ai_arch_toolkit/core/_providers/_<name>.py`.
    The base owns `complete()` and `stream()`; the adapter implements `prepare()` (pure, returns
    the SDK's own request type in a `Prepared`, raises `RequestError` for what a model does not
-   take), `send()`, `open_stream()`, `assemble()`, `usage()`, and `map_error()` (the only place
-   that knows the SDK's exceptions, with each error's `delivery` from the provider's documented
-   billing). Put per-model rules in a profile table resolved with `core/_model_id.py`.
+   take), `send()`, `open_stream()`, `assemble()`, `usage()`, `output_token_bound()` (the output
+   limit the prepared request carries, which a budget holds; `None` without one), and
+   `map_error()` (the only place that knows the SDK's exceptions, with each error's `delivery`
+   from the provider's documented billing). Put per-model rules in a profile table resolved with
+   `core/_model_id.py`.
    `_anthropic.py` is the reference; `_openai.py` and `_meta.py` show two profiles over a shared
    core (`_responses.py`, the Responses API).
 2. Route the model family in `core/_providers/__init__.py`: its prefix in `_MODEL_PREFIXES`, and a

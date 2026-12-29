@@ -271,18 +271,52 @@ mw = MemoryMiddleware(
 )
 llm = LLM("claude-sonnet-5", middleware=[mw])
 # The top-k memories for the latest user message are now prepended to the
-# system prompt, and each turn is recorded back into the store.
+# system prompt, and each answer is recorded back into the store.
 ```
 
 The recall query is the text of the latest `user` message: string content, or the text parts of a list — plain strings, `cache()` parts and dicts that carry a `text` key — joined by a space. Images and documents are left out, so `user(["What is my cat called?", image(...)])` searches for its question; a message with no text part yields no query, and nothing is injected. A turn with a query or a reply text is recorded as `{"query": ..., "response_summary": ...}`, the summary being the reply's first 200 characters.
 
 Both happen once per question, not once per call. In an agent's tool loop, every turn gets the
 memories found for its question, so the system prompt, and the provider's cache of it, stays the
-same; a turn that calls tools is not recorded, only the answer is.
+same. A turn that calls tools is not recorded, unless it is the loop's last; the answer is.
 
 The memories go into the **system** prompt, a line each, with the line breaks inside them removed.
-With `record` wired to the same store, what a person writes in one conversation is part of the
-system prompt of a later one: keep a store per person, or per group that trusts each other.
+With the wiring above, a recorded turn is an `interaction` node and `find` reads only `fact` nodes,
+so it is saved and not injected later. When `find` searches the recorded type too
+(`SimilarityView(store)`), what a person writes in one conversation is part of the system prompt of
+a later one: keep a store per person, or per group that trusts each other.
+
+The recorded turns are a history to read with `await history.recent(k=5)`. Whether a blocked answer
+is among them depends on where moderation stands: see
+[Execution order](middleware.md#execution-order).
+
+**An old or loosely related memory.** Memories do not expire, and without embeddings one shared word,
+even "the", is enough to find one; a mark stays part of its word, so `tide?` does not find `tide`.
+A `find` of your own can limit the age. `search` gives the best match first, so keep its order:
+
+```python
+from datetime import UTC, datetime, timedelta
+
+async def recent_facts(query: str, k: int = 5):
+    limit = datetime.now(UTC) - timedelta(days=90)
+    hits = await store.search(query, type="fact", k=50)
+    return [hit for hit in hits if hit.node.timestamp >= limit][:k]
+
+mw = MemoryMiddleware(find=recent_facts, record=history.append)
+```
+
+The comparison needs timestamps with a time zone, which the store writes by itself. With embeddings,
+`hit.score` says how close a memory is, so a `find` can also leave out the low ones. Without them,
+every hit has the same score.
+
+**Once per run of an agent.** A question is any new `user` message. `react` sends one, but a strategy
+such as `plan_execute` writes a message for each step, and each is searched and recorded. To remember
+only the person's question, leave the middleware out and record around the run:
+
+```python
+result = await agent.run(question)
+await history.append({"query": question, "response_summary": result.text[:200]})
+```
 
 > Injection happens in the **async** hooks (`abefore` / `aafter`), which run for every call — `complete()`, `stream()`, `stream_events()`, and their sync wrappers; the sync hooks are no-ops.
 

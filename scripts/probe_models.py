@@ -593,7 +593,10 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 async def _main_async(args: argparse.Namespace) -> int:
     started_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    models = select_models(load_model_configs(args.models), args.model)
+    configs = load_model_configs(args.models)
+    if unknown := sorted(set(args.model or ()) - {config.id for config in configs}):
+        raise SystemExit(f"not in {args.models}: {', '.join(unknown)}")
+    models = select_models(configs, args.model)
     requested_scenarios = tuple(args.scenario) if args.scenario else SUITES[args.suite]
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -657,7 +660,7 @@ async def _main_async(args: argparse.Namespace) -> int:
         print(f"  jsonl: {jsonl_path}")
         print(f"  markdown: {markdown_path}")
         print(f"  catalog fragment: {catalog_path}")
-    return 1 if failed else 0
+    return 1 if failed or not results else 0
 
 
 def _parse_scenarios(value: Any) -> tuple[ScenarioName, ...]:

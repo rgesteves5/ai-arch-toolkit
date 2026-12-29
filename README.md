@@ -14,7 +14,7 @@ provider SDK.
 
 - **One client, every provider.** `LLM("claude-…")`, `LLM("gpt-…")`, `LLM("gemini-…")`, `LLM("grok-…")`, `LLM("muse-spark-…")` — same call surface, automatic routing.
 - **Local models.** Point at Ollama, LM Studio, or vLLM with `base_url=` — arbitrary model tags, no API key needed on localhost, real-time reasoning events.
-- **Async-first, with sync wrappers.** Most coroutines have a `_sync` twin (`complete_sync`, `run_sync`, …); `GraphStore` and the memory views are async-only.
+- **Async-first, with sync wrappers.** Nearly every coroutine you call has a `_sync` twin (`complete_sync`, `run_sync`, `GraphStore.search_sync`, …).
 - **Agent architectures as building blocks.** ReAct, Reflexion, ReWOO, Plan-Execute, Tree of Thoughts, LATS, Self-Discovery, LLM Compiler, and Generate-Review — as declarative `Agent` strategies or standalone `Flow` factories.
 - **Cost you can see and cap.** Every call is priced, and every agent or flow run is metered down to each step. A `BudgetPolicy` (USD, tokens, calls, wall time) is checked before each call is sent, with a strict mode that holds each call's worst case. Failed calls the provider may have billed, paid tools, and parallel runs sharing one ceiling all count. See [Cost control](docs/cost-control.md).
 - **No mandatory deps.** Install only the provider SDKs you actually use.
@@ -161,7 +161,7 @@ result = agent.run_sync(
 )
 
 report = result.report
-print(f"${report.cost:.4f} in {report.llm_calls} calls · stopped by: {report.breached or 'nothing'}")
+print(f"${report.cost:.4f} in {report.llm_calls} calls · caps reached: {report.breached or 'none'}")
 for step in result.flow_result.trace.steps:  # what each step spent
     if step.metered is not None:
         print(f"  {step.name}: ${step.metered.cost.to_float():.4f}")
@@ -257,7 +257,7 @@ ai_arch_toolkit/
 ```
 
 For a deeper read, see [`docs/framework-overview.md`](docs/framework-overview.md)
-and the 47 runnable scripts under [`examples/`](examples/).
+and the 49 runnable scripts under [`examples/`](examples/).
 
 ## Documentation
 

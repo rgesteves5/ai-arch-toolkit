@@ -20,10 +20,11 @@ class RateLimitMiddleware:
         Rate limiting happens in the async ``abefore`` hook, which runs before the
         provider is called for ``LLM.complete()``, ``LLM.stream()``,
         ``LLM.stream_events()``, and their sync wrappers. The sync ``before()``
-        hook is a pass-through.
+        hook is a pass-through. It runs once per call, so the retries of a call, and its fallbacks
+        given by name, take no permit of their own. A fallback ``LLM`` with a limiter takes one.
 
     Args:
-        requests_per_minute: Maximum sustained rate.
+        requests_per_minute: Maximum sustained rate of calls.
         burst: Maximum burst size (defaults to ``int(requests_per_minute)``, at least 1).
     """
 
