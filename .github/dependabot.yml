@@ -1,0 +1,17 @@
+# Dependabot opens pull requests for security fixes by itself, but for a bun lockfile only when it is
+# declared here; without this file every run failed on the one of the nanope app.
+version: 2
+updates:
+  - package-ecosystem: "bun"
+    directory: "/src/ai_arch_toolkit/nanope/research_center/app/reflex.lock"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 0 # security fixes only
+  # The workflow pins each action to a commit, which only an update moves.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    groups:
+      actions:
+        patterns: ["*"]
