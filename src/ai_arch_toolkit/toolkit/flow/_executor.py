@@ -176,24 +176,24 @@ class SyncFlowExecution:
     """Synchronous counterpart of :class:`FlowExecution`; the run happens on a background loop.
 
     As with the async execution, a ``break`` leaves the run going on its thread while the object
-    is referenced; :meth:`close`, or leaving a ``with`` block, cancels it.
+    is referenced; :meth:`close`, or leaving a ``with`` block, cancels it, and so does letting the
+    object go, as ``for event in flow.iter_sync(state)`` does.
 
-    The thread runs ahead of the consumer by up to the bridge's buffer of events, so the run can
-    be over while its last events still wait to be read. ``result`` follows what the consumer has
+    The thread runs ahead of the consumer by up to the bridge's buffer of events (256), then waits
+    for it, so the run can be over while its last events still wait to be read, and a run left
+    unread stops there until it is read or closed. ``result`` follows what the consumer has
     received, as with the async execution: it shows with the run's ``flow_end``.
     """
 
     __slots__ = ("_ended", "_events", "_execution")
 
     def __init__(self, start: Callable[[], FlowExecution]) -> None:
-        self._execution: FlowExecution | None = None
+        # The run's thread holds the execution, never ``self``: were it to, an execution nobody
+        # else holds would never be let go, and its run never stopped.
+        execution = start()
+        self._execution = execution
         self._ended = False
-
-        def begin() -> FlowExecution:
-            self._execution = start()
-            return self._execution
-
-        self._events: Iterator[FlowEvent] = _stream_sync(begin)
+        self._events: Iterator[FlowEvent] = _stream_sync(lambda: execution)
 
     def __iter__(self) -> SyncFlowExecution:
         return self
@@ -220,9 +220,7 @@ class SyncFlowExecution:
     @property
     def result(self) -> FlowResult | None:
         """The finished run's result once its ``flow_end`` has been received, else ``None``."""
-        if not self._ended or self._execution is None:
-            return None
-        return self._execution.result
+        return self._execution.result if self._ended else None
 
 
 # --------------------------------------------------------------------------------------------

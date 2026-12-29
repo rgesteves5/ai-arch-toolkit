@@ -541,8 +541,10 @@ with flow.iter_sync(state) as sync_execution:
 | `retry`, `timeout`, `fallback` | The step engine takes that decision — while the step is still running. A `timeout` without a `step_name` means the run's own `timeout` elapsed. |
 | `policy_decision` | Any other decision: `low_confidence`, `escalate`, `halt`, `cost_exceeded`, `budget_exceeded`. |
 
-The run only moves past a step when you ask for the next event. A `break` does not stop it by
-itself: while you still hold the execution, the step in flight keeps running. Leaving the
+With `iter()`, the run only moves past a step when you ask for the next event. A `break` does not
+stop it by itself: while you still hold the execution, the step in flight keeps running. A run of
+`iter_sync()` that you hold goes ahead of you, up to 256 events; one that nobody holds stops.
+Leaving the
 `async with` block, or `await execution.aclose()`, cancels the steps still running and closes the
 run's meter (for `iter_sync`, the `with` block or `close()`). When a run times out, the steps in
 flight are cancelled and each reports its `step_end` (its trace says it was cut by the timeout,

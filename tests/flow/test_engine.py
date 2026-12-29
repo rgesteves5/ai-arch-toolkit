@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 from typing import Any
@@ -636,3 +637,50 @@ async def test_the_snapshot_cannot_be_written_through_and_misses_later_writes() 
 
     assert snapshot["n"] == 1
     assert snapshot["log"] is state["log"]  # values are shared, not copied
+
+
+@pytest.mark.parametrize("leave", ["break", "raise"])
+def test_leaving_a_sync_loop_without_holding_the_execution_stops_the_run(leave: str) -> None:
+    log: list[str] = []
+    flow = Flow(_sleeper("slow", 10.0, log), name="f")
+
+    def consume() -> None:
+        for event in flow.iter_sync(State()):
+            if event.type == "step_start" and leave == "raise":
+                raise KeyError(leave)
+            if event.type == "step_start":
+                break
+
+    with contextlib.suppress(KeyError):
+        consume()
+
+    assert log == ["slow cancelled"]
+
+
+def test_a_held_sync_execution_keeps_running_after_break_until_it_is_closed() -> None:
+    log: list[str] = []
+    execution = Flow(_sleeper("slow", 10.0, log), name="f").iter_sync(State())
+
+    for event in execution:
+        if event.type == "step_start":
+            break
+    time.sleep(0.05)
+    assert log == []
+
+    execution.close()
+    assert log == ["slow cancelled"]
+
+
+def test_a_held_sync_execution_waits_with_256_events_unread_and_ends_when_it_is_read() -> None:
+    ran: list[str] = []
+    execution = Flow(*[_recorder(f"s{n}", ran) for n in range(400)], name="f").iter_sync(State())
+
+    next(execution)
+    time.sleep(0.3)  # far more than the 400 empty steps take
+    waiting = len(ran)
+    for _event in execution:
+        pass
+
+    assert 1 < waiting <= 130  # a step makes two events
+    assert len(ran) == 400
+    assert execution.result is not None
