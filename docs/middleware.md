@@ -88,6 +88,13 @@ Request  → MW1.before → MW2.before → MW3.before → Provider
 Response ← MW1.after  ← MW2.after  ← MW3.after  ← Provider
 ```
 
+The order decides what memory and moderation see of each other:
+
+| `middleware=` | A flagged question | A flagged answer |
+|---|---|---|
+| `[memory, moderation]` | is searched in memory (and embedded), then refused | is not recorded |
+| `[moderation, memory]` | is refused before the search | is recorded, then refused |
+
 **Example** — a logger wrapping a cost guard:
 
 ```python

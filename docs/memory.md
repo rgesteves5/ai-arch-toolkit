@@ -286,6 +286,37 @@ so it is saved and not injected later. When `find` searches the recorded type to
 (`SimilarityView(store)`), what a person writes in one conversation is part of the system prompt of
 a later one: keep a store per person, or per group that trusts each other.
 
+The recorded turns are a history to read with `await history.recent(k=5)`. Whether a blocked answer
+is among them depends on where moderation stands: see
+[Execution order](middleware.md#execution-order).
+
+**An old or loosely related memory.** Memories do not expire, and without embeddings one shared word,
+even "the", is enough to find one; a mark stays part of its word, so `tide?` does not find `tide`.
+A `find` of your own sets the limits:
+
+```python
+from datetime import UTC, datetime, timedelta
+
+from ai_arch_toolkit.toolkit.memory import composite_score
+
+async def recent_facts(query: str, k: int = 5):
+    limit = datetime.now(UTC) - timedelta(days=90)
+    hits = await store.search(query, type="fact", k=50)
+    kept = [hit for hit in hits if hit.node.timestamp >= limit]
+    return sorted(kept, key=composite_score, reverse=True)[:k]
+
+mw = MemoryMiddleware(find=recent_facts, record=history.append)
+```
+
+**Once per run of an agent.** A question is any new `user` message. `react` sends one, but a strategy
+such as `plan_execute` writes a message for each step, and each is searched and recorded. To remember
+only the person's question, leave the middleware out and record around the run:
+
+```python
+result = await agent.run(question)
+await history.append({"query": question, "response_summary": result.text[:200]})
+```
+
 > Injection happens in the **async** hooks (`abefore` / `aafter`), which run for every call — `complete()`, `stream()`, `stream_events()`, and their sync wrappers; the sync hooks are no-ops.
 
 ---
