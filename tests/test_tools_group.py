@@ -11,6 +11,8 @@ import time
 
 import pytest
 
+from ai_arch_toolkit.core._metering._admission import AdmissionDenied
+from ai_arch_toolkit.core._metering._scope import MeterScope
 from ai_arch_toolkit.core._response import Response, ToolCall
 from ai_arch_toolkit.core._server_tools import code_execution, web_search
 from ai_arch_toolkit.core._tools import _approval, prepare_tools
@@ -25,6 +27,7 @@ from ai_arch_toolkit.core._tools._governance import (
     GateResult,
 )
 from ai_arch_toolkit.core._tools._group import ToolGroup
+from ai_arch_toolkit.core._tools._result import ToolFailure
 from ai_arch_toolkit.toolkit import run_tools, run_tools_sync
 
 
@@ -998,3 +1001,97 @@ class TestPartialTools:
 
         assert result.ok is True, result.to_model_text()
         assert result.value == 6.0
+
+
+class _Broken:
+    """A gate with a mistake in it."""
+
+    def check_sync(self, ctx: ExecutionContext) -> GateResult | None:
+        raise RuntimeError("the check broke, token=sk-supersecretvalue123456")
+
+    async def check(self, ctx: ExecutionContext) -> GateResult | None:
+        return self.check_sync(ctx)
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+class TestAGateThatRaises:
+    async def test_the_tool_does_not_run_and_the_call_fails(self, mode, caplog):
+        ran: list[int] = []
+
+        @tool
+        def act() -> str:
+            """Act."""
+            ran.append(1)
+            return "acted"
+
+        group = ToolGroup(act, gates=[_Broken()], max_calls=1)
+        with MeterScope() as scope:
+            result = await _run(group, ToolCall(id="t", name="act", input={}), mode)
+
+        assert ran == [] and not result.ok
+        assert result.error is not None and result.error.type == "runtime_error"
+        assert "the check broke" in result.error.message
+        assert "sk-supersecret" not in result.error.message
+        assert scope.snapshot().tool_calls == 0
+        assert "_Broken raised" in caplog.text
+
+    async def test_so_does_an_approval_handler(self, mode):
+        def ask(_request):
+            raise ConnectionError("the chat is down")
+
+        group = ToolGroup(dangerous_echo, approval_handler=ask, max_calls=1)
+        tc = ToolCall(id="t", name="dangerous_echo", input={"command": "echo ok"})
+        result = await _run(group, tc, mode)
+
+        assert result.error is not None and result.error.type == "runtime_error"
+        assert result.error.details["exception_type"] == "ConnectionError"
+        assert group._run_state.executed == 0
+
+    async def test_a_crash_that_says_nothing_names_its_type(self, mode):
+        """What an approver under ``asyncio.timeout``, or ``input()`` with no terminal, raises."""
+
+        def ask(_request):
+            raise TimeoutError
+
+        group = ToolGroup(dangerous_echo, approval_handler=ask)
+        tc = ToolCall(id="t", name="dangerous_echo", input={"command": "echo ok"})
+        result = await _run(group, tc, mode)
+
+        assert result.to_model_text() == "Tool error [runtime_error]: TimeoutError"
+
+    async def test_a_tool_failure_keeps_its_type(self, mode):
+        def ask(_request):
+            raise ToolFailure("permission_denied", "ana is not on duty", retryable=False)
+
+        group = ToolGroup(dangerous_echo, approval_handler=ask)
+        tc = ToolCall(id="t", name="dangerous_echo", input={"command": "echo ok"})
+        result = await _run(group, tc, mode)
+
+        assert result.error is not None and result.error.type == "permission_denied"
+        assert result.error.retryable is False
+
+    async def test_a_gate_that_answers_no_decision_fails_the_call_too(self, mode, caplog):
+        class Yes:
+            def check_sync(self, ctx):
+                return True  # no GateResult: to let a call through, a gate returns None
+
+            async def check(self, ctx):
+                return True
+
+        group = ToolGroup(dangerous_echo, gates=[Yes()], max_calls=1)
+        tc = ToolCall(id="t", name="dangerous_echo", input={"command": "echo ok"})
+        result = await _run(group, tc, mode)
+
+        assert result.error is not None and result.error.type == "runtime_error"
+        assert group._run_state.executed == 0 and "Yes raised" in caplog.text
+
+    async def test_a_budget_denial_and_an_interrupt_still_propagate(self, mode):
+        for terminal in (AdmissionDenied("over"), KeyboardInterrupt()):
+
+            def ask(_request, terminal=terminal):
+                raise terminal
+
+            group = ToolGroup(dangerous_echo, approval_handler=ask)
+            tc = ToolCall(id="t", name="dangerous_echo", input={"command": "echo ok"})
+            with pytest.raises(type(terminal)):
+                await _run(group, tc, mode)

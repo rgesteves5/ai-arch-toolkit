@@ -288,6 +288,8 @@ Returning `modified_args` from `approve(...)` runs the tool with **substituted a
 
 Only the status `"approved"` runs the tool. An `ApprovalDecision` built with any other one, such as `"rejected"` or `"pending"` read from a form or a queue, is a denial, and so is an answer that is not an `ApprovalDecision`, a plain `True` included. Both are logged as a warning.
 
+A handler that raises does not run the tool either, and neither does a gate that raises or answers with anything but a gate result. The crash is logged, and the call fails with `runtime_error`, or with the type of the `ToolFailure` that was raised, so the other calls of the turn keep their results. A budget denial and a cancellation still propagate.
+
 The handler may be sync or async — with one caveat: on the **synchronous** execution path (`group.execute()`, `execute_tool()`) an async handler cannot be awaited, so it is **auto-denied** with reason `"Synchronous execution cannot await approval handler"`. Use the async path (`async_execute()` / `async_execute_tool()`) whenever your handler is a coroutine.
 
 ### Dry run
