@@ -189,3 +189,51 @@ def test_a_long_text_is_read_in_a_moment(piece: str) -> None:
     started = time.perf_counter()
     redact_text(piece * (100_000 // len(piece)))
     assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize(
+    ("text", "masked"),
+    [
+        ('{"cookie": "a b", "city": "Lisbon"}', '{"cookie": "[REDACTED]", "city": "Lisbon"}'),
+        ('"{\\"cookie\\": \\"a b\\"}"', '"{\\"cookie\\": \\"[REDACTED]\\"}"'),
+        ("{'Set-Cookie': 'a=b; c=d'}", "{'Set-Cookie': '[REDACTED]'}"),
+        ('{"cookie_consent": "yes"}', '{"cookie_consent": "yes"}'),
+        ('{"cookie": ""}', '{"cookie": ""}'),
+    ],
+)
+def test_a_quoted_name_in_a_text_goes_by_the_rule_of_a_key(text, masked):
+    assert redact_text(text) == masked
+
+
+def test_a_secret_in_the_kept_answer_of_a_provider_is_masked():
+    from openai.types.responses import ResponseFunctionToolCall
+
+    call = ResponseFunctionToolCall(
+        arguments='{"cookie": "a b"}', call_id="c", name="f", type="function_call"
+    )
+
+    assert "a b" not in str(redact({"raw": call}))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"cookie": "S1; csrftoken=S2; theme=S3"}',
+        "{'Set-Cookie': 'sid=S1; access_token=S2; Path=/S3'}",
+        '{"cookie": "sid=\\"S1\\"; t=\\"S2\\""}',
+        '{"password": "a \\"S1\\" S2"}',
+        '{"body": "{\\"cookie\\": \\"S1 x\\"}"}',
+        '{"a": "{\\"b\\": \\"{\\\\\\"cookie\\\\\\": \\\\\\"S1 x\\\\\\"}\\"}"}',
+        '{"cookie": "S1 S2',
+        '{"path": "C:\\\\", "cookie": "S1 x"}',
+    ],
+)
+@pytest.mark.parametrize("replacement", ["[REDACTED]", "", "x", "S"])
+def test_no_part_of_a_named_secret_shows(text, replacement):
+    said = redact_text(text, RedactionPolicy(replacement=replacement))
+    assert not {"S1", "S2", "S3"} & {said[i : i + 2] for i in range(len(said))}
+
+
+def test_a_count_and_a_secretary_stay_readable():
+    text = '{"max_tokens": "500", "secretaria": "Sa\u00fade", "secretary": "Ana"}'
+    assert redact_text(text) == text

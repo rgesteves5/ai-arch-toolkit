@@ -105,12 +105,13 @@ def _is_sensitive(key: Any, value: Any) -> bool:
     if not isinstance(key, str):
         return False
     name = _CAMEL.sub("_", key).lower().replace("-", "_").replace(" ", "_")
+    name = _HARMLESS.sub("", name)
     if any(fragment in name for fragment in _SENSITIVE):
         return True
     words = name.split("_")
     if "pwd" in words or name.endswith(_SECRET_ENDS):
         return True
-    if "token" not in _TOKENIZER.sub("", name):
+    if "token" not in name:
         return False
     counts = "tokens" in name or not _COUNT_WORDS.isdisjoint(words)
     return not (counts and _only_numbers(value))
@@ -121,7 +122,8 @@ _SECRET_ENDS = ("cookie", "cookies", "credential", "credentials", "token")
 _COUNT_WORDS = frozenset(
     {"budget", "cost", "count", "limit", "price", "rate", "size", "usage", "window"}
 )
-_TOKENIZER = re.compile(r"tokeni[sz][a-z]*")
+# A tokenizer, and a secretary: "secretaria" is an office in Portuguese.
+_HARMLESS = re.compile(r"tokeni[sz][a-z]*|secret(?:ary|[a\u00e1]ri)[^\W_]*")
 
 
 def _only_numbers(value: Any) -> bool:
@@ -226,7 +228,34 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+# "name": " in JSON, at any depth of JSON inside a string: each depth adds backslashes to its
+# quotes, and a value ends at the quote it opened with.
+_NAMED = re.compile(r"(?<!\\)(\\*[\"'])(?P<name>[\w .-]{1,64})\1\s*:\s*(?P<quote>\\*[\"'])")
+_SCHEME = re.compile(rf"(?i)(?:{_SCHEMES})[ \t]+(?=\S)")
+
+
+def _redact_named(text: str, replacement: str) -> str:
+    """Hide what a quoted name holds when the name is a secret as a key. One that was cut before
+    its last quote goes to the end of its line. ``Authorization`` keeps its scheme."""
+    written: list[str] = []
+    end = 0
+    for named in _NAMED.finditer(text):
+        name, start = named["name"], named.end()
+        if start < end or not _is_sensitive(name, ""):
+            continue
+        closing = re.compile(rf"(?<!\\){re.escape(named['quote'])}|\n|\Z").search(text, start)
+        last = closing.start() if closing else len(text)
+        if "authorization" in name.lower() and (scheme := _SCHEME.match(text, start, last)):
+            start = scheme.end()
+        value = text[start:last]
+        if value and _is_sensitive(name, 0 if value.isdecimal() else value):
+            written += (text[end:start], replacement)
+            end = last
+    return "".join((*written, text[end:]))
+
+
 def _redact_text(text: str, replacement: str) -> str:
+    text = _redact_named(text, replacement)
     for pattern, kept in _PATTERNS:
         text = pattern.sub(lambda match, kept=kept: match.expand(kept) + replacement, text)
     return text
