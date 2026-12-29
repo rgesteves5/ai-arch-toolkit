@@ -269,3 +269,44 @@ async def test_a_step_that_may_fail_does_not_fail_a_nested_dag(on_the_flow: bool
 
     assert result.results["inner"].error is None
     assert result.results["after"].value == "after"
+
+
+@pytest.mark.parametrize(
+    ("declared", "fails", "error"),
+    [
+        (("log", "work"), "log", None),
+        (("work", "log"), "log", "log broke"),
+        (("log", "work"), "work", "work broke"),
+    ],
+)
+async def test_the_last_declared_end_of_a_dag_decides_also_when_it_may_fail(
+    declared: tuple[str, str], fails: str, error: str | None
+) -> None:
+    """The engine tells the main step from a side one by their order, and by nothing else."""
+    flow = Flow(
+        step("start"),
+        *[FlowStep(step=step(name, fail=name == fails), after=("start",)) for name in declared],
+        name="inner",
+        policy=Policy(on_exhausted="continue"),
+    )
+
+    direct = await flow.run(State())
+    nested = await Flow(flow, step("next"), name="outer").run(State())
+
+    assert direct.error == error
+    assert ("next" in nested.results) is (error is None)
+
+
+async def test_a_closing_step_keeps_a_side_failure_out_of_the_result() -> None:
+    side = dataclasses.replace(step("log", fail=True), policy=Policy(on_exhausted="continue"))
+    flow = Flow(
+        step("work"),
+        FlowStep(step=side, after=("work",)),
+        FlowStep(step=step("close"), after=("work",), after_optional=("log",)),
+        name="f",
+    )
+
+    result = await flow.run(State())
+
+    assert result.error is None
+    assert result.final_result is not None and result.final_result.value == "close"

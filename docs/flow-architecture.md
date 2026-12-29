@@ -586,7 +586,10 @@ When a Flow runs as a Step:
 - Its `scope` applies to its own steps, once; the step that wraps it hides nothing
 - It fails when its last step does. A DAG, whose steps end in any order, fails with the first
   declared step that failed with no step after it taking care of the failure (`after_any`,
-  `after_optional`), and its value is that of the last declared step nothing else came after
+  `after_optional`), and its value is that of the last declared step nothing else came after. So
+  declare the main step last: a side step that is allowed to fail (`on_exhausted="continue"`) and is
+  declared last gives the flow its failure. Or end with a step that waits for the side one with
+  `after_optional`
 - Its spend is metered under the parent's run — one shared meter, read from `result.meter` — and a
   per-step `Policy(max_cost=...)` on the wrapping step counts it
 - Its steps appear in the trace as the wrapping step's `children`; a step that runs a flow itself

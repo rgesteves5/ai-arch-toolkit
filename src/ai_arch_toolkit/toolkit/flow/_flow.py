@@ -104,7 +104,9 @@ class FlowResult:
 
         That of its last step; in a DAG, that of the first declared step that failed with no step
         after it taking care of the failure, through ``after_any`` or ``after_optional``
-        (``failed_step``).
+        (``failed_step``). A step allowed to fail (``on_exhausted="continue"``) is not one of
+        those, but a DAG also has a last step, its last declared end: when that one failed, its
+        error is the run's, allowed or not.
         """
         if self.failed_step is not None:
             return self.results[self.failed_step].error
