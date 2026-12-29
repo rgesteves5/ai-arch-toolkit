@@ -7,6 +7,7 @@ import contextlib
 import contextvars
 import logging
 import os
+import sys
 import threading
 from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
 from queue import Full, Queue
@@ -226,7 +227,8 @@ class _StreamBridge[T]:
         self.stop.set()
         if not drained:
             self.handle.cancel()
-        if self.thread is threading.current_thread():
+        # At the interpreter's end a daemon thread runs no more: joining it would only wait.
+        if self.thread is threading.current_thread() or sys.is_finalizing():
             return
         self.thread.join(timeout=_stream_join_timeout)
         if self.thread.is_alive():
