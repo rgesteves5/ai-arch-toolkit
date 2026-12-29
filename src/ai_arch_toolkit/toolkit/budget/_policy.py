@@ -16,10 +16,10 @@ type Reserve = Literal["none", "strict"]
 worst-case token/cost hold per operation before it runs, failing closed on unpriced models."""
 
 type Unpriced = Literal["fail_closed", "allow"]
-"""What a ``max_cost`` cap does when a call's cost is unknown (an unpriced model or a server tool
+"""What a ``max_cost`` cap does when a call's cost is unknown and has no bound (a server tool,
 whose charge isn't in the token counts). ``fail_closed`` (default): once such a call is seen, deny
-further operations — an unknown cost can't be bounded. ``allow``: proceed (the cap may undercount).
-"""
+further operations. ``allow``: proceed (the cap may undercount). A model without a price is
+another matter: every run refuses it before it is called."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

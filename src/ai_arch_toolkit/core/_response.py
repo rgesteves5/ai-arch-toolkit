@@ -176,7 +176,12 @@ class Citation:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Response:
-    """Immutable LLM response with string-like convenience."""
+    """Immutable LLM response with string-like convenience.
+
+    ``cost`` is what the provider said the call cost, or else its tokens at the bundled price
+    table; ``None`` is an unknown cost. It leaves out what a provider-hosted tool charges apart
+    (the run's meter says that the cost is unknown), and does not follow the ``pricer`` of a run.
+    """
 
     text: str = ""
     tool_calls: tuple[ToolCall, ...] = ()

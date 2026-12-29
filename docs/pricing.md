@@ -21,6 +21,10 @@ such a reply is bounded at its worst case and counted in `unmeasured_delivery_co
 ([Cost Control & Budgets](cost-control.md)). A model billed per image reports its usage by the
 images it drew, with or without tokens.
 
+`response.cost` always uses the bundled registry. Inside a run with prices of its own
+(`RunConfig(pricer=...)`), and for a call with a provider-hosted tool, read the cost from the meter:
+the response shows the registry's price of the tokens alone.
+
 Image models are priced too. Their image tokens take `image_input` and `image_output` (USD per
 1M, with `batch_image_input` and `batch_image_output`; left out, a batch image rate falls back to
 the image rate, and an image rate to the text rate), and a model billed per image takes `per_image`
@@ -108,7 +112,8 @@ budget or a shared `max_cost`, the meter holds one unit before the call, and ref
 does not fit. With any budget, or with none, it charges the units
 the service billed when the call ends. A request the service refused (no key, a 401, a 429, a
 network error) costs nothing. A tool without an entry stays free, or takes what a custom pricer
-gives it.
+gives it. A tool stopped by its time limit is charged what was billed until then; a second request
+still under way is not in the report.
 
 ```python
 from ai_arch_toolkit.core import ToolPricing, pricing
