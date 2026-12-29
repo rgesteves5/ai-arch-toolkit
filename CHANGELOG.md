@@ -155,10 +155,11 @@ These cases are stricter than before. Each one says what to do.
   execute the call.
 - **A step's `Policy(max_cost=...)`** also covers a fallback that ran after an error or a timeout. A
   first try of $0.30 and a fallback of $0.30 do not fit $0.40: the step fails with `cost_exceeded`,
-  where it gave the fallback's answer. A failed call that may have been billed counts at its worst
-  case. After a timeout the flow then stops, unless `on_exhausted` is `"continue"` or `"fallback"`;
-  after an error it goes on without the answer. A fallback's own `max_cost` is applied too. Raise the
-  limit, or lower `max_tokens`, to keep the answer.
+  where it gave the fallback's answer. A cost that the fallback writes on its result is added to what
+  the failed attempts spent. A failed call that may have been billed counts at its worst case. After
+  a timeout the flow then stops, unless `on_exhausted` is `"continue"` or `"fallback"`; after an
+  error it goes on without the answer. A fallback's own `max_cost` is applied too. Raise the limit,
+  or lower `max_tokens`, to keep the answer.
 - **Batches.** `batch_submit()` is refused under a `SharedBudget` with a cap, as under a run's own
   budget; `RunConfig(allow_unmetered_batch=True)` sends it uncounted. An entry of `tools` that is not a
   tool raises `RequestError`. An answer in the results that cannot be read is one `BatchResult` with
@@ -1260,8 +1261,9 @@ tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,0
     turn counter or its last-turn note: it checked the note.
   - A gate or an approval handler that raises, or a gate that answers with no gate result, no longer
     breaks the turn: the call fails with `runtime_error`, or with the type of the `ToolFailure`
-    raised, the tool does not run, and the other calls keep their results. A tool error without a
-    message shows its type's name.
+    raised, the tool does not run, and the other calls keep their results. The crash is logged with
+    its secrets hidden, and so is one of a tool's preview hook, which was logged as it came. A tool
+    error without a message shows its type's name.
   - A stream that ends with no sign of its end is an error, not a complete answer: from Claude, also in
     a long `complete()`, and from an OpenAI-compatible server.
   - A tool call cut by `max_tokens` no longer runs without the inputs it lacks, with any provider that
