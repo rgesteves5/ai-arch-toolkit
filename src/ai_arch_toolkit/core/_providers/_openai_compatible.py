@@ -16,6 +16,7 @@ import dataclasses
 import io
 import json
 import logging
+import re
 import warnings
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from typing import Any, Literal, cast, get_args
@@ -67,8 +68,10 @@ from ai_arch_toolkit.core._response import (
     Usage,
     _uncached_input_tokens,
 )
+from ai_arch_toolkit.core._stream_lifecycle import close_async
 
 with require_sdk("openai"):
+    import httpx2  # the openai SDK's transport
     import openai
     from openai.lib.streaming.chat import ChatCompletionStreamState
     from openai.types.chat import (
@@ -464,6 +467,45 @@ def chat_batch_response(body: dict[str, Any], model: str) -> Response:
 # ---------------------------------------------------------------------------
 
 
+class _Body(httpx2.AsyncByteStream):
+    """The body of a streamed answer, which notes the ``[DONE]`` that closes it: the SDK stops
+    there and does not say so. A compressed body cannot be read here, so it counts as closed."""
+
+    _MARK = re.compile(rb"[\r\n]data: ?\[DONE\]")
+
+    def __init__(self, response: httpx2.Response) -> None:
+        self._stream = cast("httpx2.AsyncByteStream", response.stream)
+        self.closed_by_mark = "content-encoding" in response.headers
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        end = b"\n"  # the body begins a line; a piece may not
+        pieces = aiter(self._stream)
+        try:
+            async for piece in pieces:
+                end += piece
+                self.closed_by_mark = self.closed_by_mark or self._MARK.search(end) is not None
+                end = end[-len(b"\ndata: [DONE]") :]  # the mark may come in two pieces
+                yield piece
+        finally:
+            await close_async(pieces)
+
+    async def aclose(self) -> None:
+        await self._stream.aclose()
+
+
+def _is_whole(final: ChatCompletion, *, counted: bool) -> bool:
+    """Whether a stream without ``[DONE]``, which some servers leave out, gave the whole answer:
+    it has a finish reason, or its last chunk ``counted`` the tokens of what came before (a text, a
+    tool call, a refusal or thinking)."""
+    if any(choice.finish_reason for choice in final.choices):
+        return True
+    said = [choice.message for choice in final.choices]
+    return counted and any(
+        message.content or message.tool_calls or message.refusal or _reasoning_text(message)
+        for message in said
+    )
+
+
 class OpenAICompatibleProvider(
     LoopAwareClientCache, BaseProvider[Prepared[Params], ChatCompletion]
 ):
@@ -552,16 +594,20 @@ class OpenAICompatibleProvider(
             "stream_options": {"include_usage": True},
         }
         stream = await self._client.chat.completions.create(**streaming)
-        received = False
+        body = stream.response.stream = _Body(stream.response)
+        received = counted = False
         calls = CallPieces()
         async with stream:
             async for chunk in stream:
                 received = True
+                counted = chunk.usage is not None and not chunk.choices
                 snapshot.handle_chunk(chunk)
                 for event in _chunk_events(chunk, calls):
                     yield event
         if received:
-            yield Done(snapshot.current_completion_snapshot)
+            final = snapshot.current_completion_snapshot
+            if body.closed_by_mark or _is_whole(final, counted=counted):
+                yield Done(final)
 
     def assemble(self, final: ChatCompletion, prepared: Prepared[Params]) -> Response:
         return _parse_sdk_response(final, self._model, output_schema=prepared.output_schema)
