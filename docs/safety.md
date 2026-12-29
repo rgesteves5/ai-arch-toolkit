@@ -85,7 +85,7 @@ The executor draws the `type` of its own failures from a fixed set:
 
 - **Governance blocks** — `"dangerous_tool_blocked"`, `"approval_denied"`, `"max_calls_exceeded"`, and `"permission_denied"` from the [`PathScopeGate`](#filesystem-scope). A budget denial is not among them: it is raised, not returned (see [Cumulative budgets](#cumulative-budgets)).
 - **Resolution / execution** — `"unknown_tool"` (no matching function), `"validation_error"` (arguments that don't fit the tool's schema or signature — see [Argument validation](#argument-validation)), `"runtime_error"` (any exception raised by the tool itself, `TypeError` included; `retryable=True`), `"timeout"` (the tool did not finish within its `timeout_s`; `retryable=True`).
-- **The tool's own** — a tool that cannot answer raises `ToolFailure(type, message, retryable=..., details=...)`, and the result carries its type: `"not_found"`, `"validation_error"` (the same type as a schema failure: for the agent, the same matter), `"upstream"`, `"rate_limited"` or `"permission_denied"` (a path a [`FilesystemPolicy`](#filesystem-scope) refuses: the gate's word too). The toolkit's tools all do; the HTTP door's failures are `rate_limited` for a 429 and `upstream` otherwise, retryable for a 5xx, a timeout or a network error. The executor never repeats a call by itself.
+- **The tool's own** — a tool that cannot answer raises `ToolFailure(type, message, retryable=..., details=...)`, and the result carries its type: `"not_found"`, `"validation_error"` (the same type as a schema failure: for the agent, the same matter), `"upstream"`, `"rate_limited"` or `"permission_denied"` (a path a [`FilesystemPolicy`](#filesystem-scope) refuses: the gate's word too). The toolkit's tools all do; the HTTP door's failures are `rate_limited` for a 429, `not_found` for a named resource that does not exist, `validation_error` for a missing key or an invalid address, and `upstream` otherwise, retryable for a 5xx, a timeout or a network error. The executor never repeats a call by itself.
 
 `run_tools()` and the ReAct flow send a failed call's result back with `is_error`: the Anthropic adapter passes it as the `tool_result` block's `is_error`, the Gemini adapter puts the result under the `error` key of the function response, and the other providers read the `Tool error [type]: …` text.
 
@@ -113,7 +113,8 @@ Before any gate runs, the arguments are checked against the tool's input schema 
 | `enum` | listed values | checked after coercion |
 | `minimum` / `maximum` at a parameter's top level (a `Range`, or a `schema=` override) | numbers inside the bounds, both included | checked after coercion; the refusal names the range |
 | `anyOf`, `oneOf`, a `type` list (`["integer", "null"]`) | a value that already matches a branch | otherwise the first branch that coerces it (`int \| str` keeps `"1"` a string); a `oneOf` is read as an `anyOf`, and each branch keeps its parent's other keywords (`{"type": "integer", "oneOf": [{"const": 1}, …]}` coerces `"2"` to `2`). Past 1,000 alternatives the value passes as it came, for the tool's own validation |
-| `string`, `array`, `object`, untyped | anything | nothing, nested values included |
+| `array`, `object` | a list, an object | JSON text (`"[1, 2]"`) is read as what it holds. The values inside are converted to the function's annotation (`["1"]` for `list[int]`), and one that does not fit is refused; in a [`tool_from_schema`](tools.md#tools-from-a-json-schema) tool they stay as they came |
+| `string`, untyped | anything | nothing |
 
 Required arguments must be present, arguments the schema doesn't declare are refused unless the function takes `**kwargs` and the schema's root leaves them open — `additionalProperties: false` at the root refuses them even then — and the call must bind to the function's signature. A parameter typed `X | None` without a default is optional in the schema; when the model omits it, the function receives `None`. An explicit `null` is accepted only where the parameter admits it — a `None` default, an annotation that includes `None`, or no usable annotation (`Any`, untyped); elsewhere it is a `validation_error` like any other wrong type (`width: int` refuses `null`). An argument that arrives through `**kwargs` — every argument of a [`tool_from_schema`](tools.md#tools-from-a-json-schema) tool — has no annotation to read, so its schema decides: `null` passes where the schema is untyped or names `null` among its types or branches. A failure returns `validation_error` with a message the model can act on; when one argument is at fault, `result.error.details["argument"]` names it. A string too long for Python to convert to an integer is a validation error too, never an exception.
 
@@ -165,7 +166,7 @@ The message is written for the person the model repeats it to.
 
 ### Filesystem scope
 
-The module-level `read_file`, `list_directory` and `search_files` read any path the process can. To keep an agent's files inside chosen folders, give it the tools of `filesystem_tools(policy)` instead, bound to a `FilesystemPolicy`:
+The module-level `read_file`, `list_directory`, `search_files` and `csv_read` read any path the process can. To keep an agent's files inside chosen folders, give it the tools of `filesystem_tools(policy)` instead, bound to a `FilesystemPolicy`:
 
 ```python
 from pathlib import Path
@@ -190,7 +191,7 @@ group = ToolGroup(
 )
 ```
 
-Each root must be an existing folder, and is stored canonical; a relative root or `cwd` is taken from the process's working directory when the policy is built, and the agent's relative paths start from `cwd`. With `read_roots`, the factory gives `read_file`, `list_directory` and `search_files`, with the names, schemas and approval of the module-level ones; with `write_roots`, `write_file`, `append_file`, `make_directory` and `move_path`. No tool deletes: `delete_roots` is there for an app's or an MCP server's own tools, mapped in the gate. Every one of them needs approval, call by call.
+Each root must be an existing folder, and is stored canonical; a relative root or `cwd` is taken from the process's working directory when the policy is built, and the agent's relative paths start from `cwd`. With `read_roots`, the factory gives `read_file`, `list_directory`, `search_files` and `csv_read`, with the names, schemas and approval of the module-level ones; with `write_roots`, `write_file`, `append_file`, `make_directory` and `move_path`. No tool deletes: `delete_roots` is there for an app's or an MCP server's own tools, mapped in the gate. Every one of them needs approval, call by call.
 
 **One check, in two places.** `policy.check(path, action)` gives the path canonical, or raises `FilesystemPolicyError` (a `PermissionError`). A relative path starts from `cwd`, `~` is expanded, and only `os.path.realpath(strict=os.path.ALLOW_MISSING)` resolves links and `..`, so a path that does not exist yet resolves as far as it does. Then:
 
@@ -202,7 +203,7 @@ Nothing is learnt about what lies outside the roots. The check looks at nothing 
 
 The `PathScopeGate` runs the check before anyone is asked. A refused call is a `permission_denied` block, never approved, run or metered, with what was refused under `result.metadata["audit"]["filesystem"]`. An allowed call goes on with its paths canonical, so the approver, and a `DryRunGate` placed after the gate, see which paths the call names. That is not a promise about the files there: the guarantee is that the call acts inside the roots, and a file or folder changed inside them after the approval is acted on as it is then.
 
-The tool runs the same check again right before it acts. That closes what the gate cannot see: a path the approver changed (`modified_args`), a folder swapped for a link while a person decided, and a run without the gate (`execute_tool()` and `run_tools()` with a list of tools add only the approval gate). The tool's refusal is the same word, `ToolFailure("permission_denied", …)`, and it counts as a call that ran. The gate and the tool read the check's answer the same way, so one path gets one failure, in the same words, with or without the gate: an argument that is not a path at all (a number, a null character, a path through a file) is left by the gate to a tool of `filesystem_tools` bound to the same policy, which fails it with `validation_error` after the approval, the preview saying so; any other tool, which may not check it, gets a `permission_denied` block.
+The tool runs the same check again right before it acts. That closes what the gate cannot see: a path the approver changed (`modified_args`), a folder swapped for a link while a person decided, and a run without the gate (`execute_tool()` and `run_tools()` with a list of tools add only the approval gate). The tool's refusal is the same word, `ToolFailure("permission_denied", …)`, and it counts as a call that ran. The gate and the tool read the check's answer the same way, so one path gets one failure, in the same words, with or without the gate: an argument that is not a path at all (a number, a null character, a path through a file) is left by the gate to a tool of `filesystem_tools` bound to the same policy, which fails it with `validation_error` after the approval (a write tool's preview says so before); any other tool, which may not check it, gets a `permission_denied` block.
 
 The gate knows each tool's path arguments from a map. By default it holds the eight tools: `path`, `directory` for `search_files`, and `source` and `destination` for `move_path`. `PathScopeGate(policy, paths={"my_tool": {"target": "write"}})` adds a tool, or replaces one tool's map. An omitted argument takes its schema default (`list_directory()` lists the policy's `cwd`); one without a default is refused. The gate also refuses a `list_directory` pattern with a `..` part, as the bound tool does, and a `move_path` the move rule below refuses. A tool of `capability="filesystem"` that the map does not name is blocked, and the block names its arguments to map. `tool_from_schema` sets no capability, so an MCP server's file tool is blocked only when the app declares it, `policy=ToolRuntimePolicy(capability="filesystem", ...)`; otherwise the gate does not know it touches files, and lets it pass untouched.
 
@@ -283,7 +284,7 @@ ApprovalDecision.approve(*, modified_args=None, reviewer=None, reason="", metada
 ApprovalDecision.deny(*, reviewer=None, reason="", metadata=None)
 ```
 
-Returning `modified_args` from `approve(...)` runs the tool with **substituted arguments** — useful for narrowing a request (e.g. forcing a safe target) before letting it through. `modified_args={}` runs it with no arguments; only `None` keeps the model's. The full request/decision is recorded under `result.metadata["audit"]["approval"]` (not when the approved call then raises or times out: that result carries no audit).
+Returning `modified_args` from `approve(...)` runs the tool with **substituted arguments** — useful for narrowing a request (e.g. forcing a safe target) before letting it through. `modified_args={}` runs it with no arguments; only `None` keeps the model's. The full request/decision is recorded under `result.metadata["audit"]["approval"]`, also when the approved call then raises or times out.
 
 Only the status `"approved"` runs the tool. An `ApprovalDecision` built with any other one, such as `"rejected"` or `"pending"` read from a form or a queue, is a denial, and so is an answer that is not an `ApprovalDecision`, a plain `True` included. Both are logged as a warning.
 
@@ -345,8 +346,8 @@ result = await async_execute_tool(tool_call, [get_weather], approval_handler=Non
 
 Traces and tool results can carry secrets. The redactor walks a payload recursively — through dicts, lists, tuples, and dataclasses — masking them by **key name** and by **value pattern**:
 
-- **Sensitive key fragments** (in any case, `-`, `_` and camelCase alike — any key *containing* one is masked wholesale): `api_key`/`apikey`, `authorization`, `bearer`, `client_secret`, `connection_string`, `cookie`, `credential`, `database_url`, `passwd`, `password`, `private_key`, `pwd`, `secret`, `token`. A count of tokens (`input_tokens`, `max_tokens: 500`) is left as it is.
-- **Value patterns**: PEM private-key blocks (one cut short included), an `Authorization:` header of any scheme, `Bearer <token>`, the keys and tokens of OpenAI and Anthropic (`sk-…`), xAI, Groq, Google, GitHub, GitLab, Hugging Face, npm, Stripe, AWS and Slack by their prefixes, JWTs, database and queue URLs (`postgres://…`, `mongodb+srv://…`, `rediss://…`), the `user:password@` of any other URL, env-style assignments that start a line, `export` included (`OPENAI_API_KEY=…`), and `key: value` / `key=value` pairs whose key ends in api-key, access-key, private-key, token, secret, password, passwd, passphrase, pwd or credential (`access_token: …`, `X-Api-Key: …`, `"password": "two words"`).
+- **Sensitive key fragments** (in any case, `-`, `_` and camelCase alike — any key *containing* one is masked wholesale): `access_key`, `api_key`/`apikey`, `authorization`, `bearer`, `connection_string`, `database_url`, `passphrase`, `passwd`, `password`, `private_key`, `secret`. A key that *ends* in `cookie` or `credential`, singular or plural, or that has the word `pwd`, is masked too, and so is one with `token` in it, except a count (`input_tokens`, `max_tokens: 500`) and a `tokenizer`. `cookie_value` and `credential_type` are left as they are.
+- **Value patterns**: PEM private-key blocks (one cut short included), an `Authorization:` header of any scheme, a `Cookie:` or `Set-Cookie:` line, `Bearer <token>`, the keys and tokens of OpenAI and Anthropic (`sk-…`), xAI, Groq, Google, GitHub, GitLab, Hugging Face, npm, Stripe, AWS and Slack by their prefixes, JWTs, database and queue URLs (`postgres://…`, `mongodb+srv://…`, `rediss://…`), the `user:password@` of any other URL, env-style assignments that start a line, `export` included (`OPENAI_API_KEY=…`), and `key: value` / `key=value` pairs whose key ends in api-key, access-key, private-key, token, secret, password, passwd, passphrase, pwd or credential (`access_token: …`, `X-Api-Key: …`, `"password": "two words"`).
 
 ```python
 from ai_arch_toolkit import redact, redact_text, RedactionPolicy
@@ -435,9 +436,10 @@ The same `budget_policy=` works per run — `flow.run_sync(state, budget_policy=
 Delivery disposition determines cost independently of retry eligibility. This table is the
 failure-matrix contract for `complete`, `stream`, and `stream_events` and their sync wrappers.
 Each adapter sets the disposition by its provider's documented billing: Anthropic does not
-charge error responses, Gemini does not charge a 400 or a 500, and a 429 is unbilled everywhere;
-where billing is not documented, or documented as possible (OpenAI, xAI, Meta, and any error
-inside a stream), the error is `indeterminate`. An adapter also knows whether its SDK handed the
+charge error responses, Gemini does not charge a 400 or a 500, and a 429 is unbilled, inside a
+stream too, except one that an OpenAI-compatible server reports inside a 200 answer; where billing
+is not documented, or documented as possible (OpenAI, xAI, Meta, and any other error inside a
+stream), the error is `indeterminate`. An adapter also knows whether its SDK handed the
 request to the transport, so a failure before that point is `not_sent`.
 
 | Failure | Disposition | Failed-attempt cost | Automatic recovery |
