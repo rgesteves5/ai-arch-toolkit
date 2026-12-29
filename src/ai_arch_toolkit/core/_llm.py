@@ -501,15 +501,15 @@ class LLM:
     def _reject_batch_under_enforcement(self) -> None:
         """Batch bypasses per-attempt metering; refuse it inside an enforcing budget (fail-closed).
 
-        Measure-only (``controller=None``) and unmetered runs are unaffected — batch simply is
-        not metered there (a documented gap, reconciled post-hoc from provider records).
+        Measure-only and unmetered runs are unaffected — batch simply is not metered there (a
+        documented gap, reconciled post-hoc from provider records).
         """
         scope = current_meter()
-        if scope is not None and scope.controller is not None and not scope.allow_unmetered_batch:
+        if scope is not None and scope.enforces and not scope.allow_unmetered_batch:
             raise NotMeteredOperationError(
                 "batch operations bypass per-attempt metering and are not allowed under an "
                 "enforcing budget; use complete()/stream(), set RunConfig.allow_unmetered_batch, "
-                "or run the batch without a controller"
+                "or run the batch without a budget"
             )
 
     async def batch_submit(self, requests: Sequence[BatchRequest | dict[str, Any]]) -> str:

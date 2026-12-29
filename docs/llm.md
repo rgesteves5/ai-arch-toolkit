@@ -410,9 +410,10 @@ for res in llm.batch_results_sync(batch_id):
 - Async equivalents: `batch_submit()`, `batch_status()`, `batch_results()`.
 - A batch goes straight to the provider's batch endpoint. Middleware, `retry=`, fallbacks, and the
   `LLM`'s defaults do not apply: each request is built from its own `system`, `tools`, and
-  `kwargs`, with `max_tokens=4096` unless its `kwargs` set one. Nor is a batch metered: inside an
-  enforcing budget `batch_submit()` raises `NotMeteredOperationError` unless the run's
-  `RunConfig` sets `allow_unmetered_batch=True`, and a measure-only run lets it through unrecorded.
+  `kwargs`, with `max_tokens=4096` unless its `kwargs` set one. Nor is a batch metered: under a
+  budget, the run's own or a `SharedBudget`, `batch_submit()` raises `NotMeteredOperationError`
+  unless the run's `RunConfig` sets `allow_unmetered_batch=True`, and a measure-only run lets it
+  through unrecorded.
 
 ---
 

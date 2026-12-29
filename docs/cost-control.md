@@ -304,8 +304,9 @@ result = await agent.run(task, config=config)
   execution, is billed outside the token counts, so its cost is unknown. Under a `max_cost`, the
   default `unpriced="fail_closed"` stops the run after such a call, and a strict budget refuses it
   before sending. `unpriced="allow"` lets the run go on with a cost that undercounts.
-- **The Batch API is not metered.** Under an enforcing budget, `batch_*` calls are refused unless
-  `RunConfig(allow_unmetered_batch=True)`.
+- **The Batch API is not metered.** Under a budget, the run's own or a `SharedBudget`, sending a
+  batch is refused unless `RunConfig(allow_unmetered_batch=True)`. Reading its status and its
+  results never is.
 - **The price table is maintained by hand.** It ships in the package (`_default_pricing.toml`).
   Register your own rates with `pricing.register()`, or load a file with `pricing.load()`.
   When the provider reports a call's cost itself, as xAI does, that amount is used.
