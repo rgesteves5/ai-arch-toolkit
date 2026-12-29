@@ -75,9 +75,11 @@ docstrings/comments, and when to use classes vs functions — see
 1. Add a class extending `BaseProvider` in `src/ai_arch_toolkit/core/_providers/_<name>.py`.
    The base owns `complete()` and `stream()`; the adapter implements `prepare()` (pure, returns
    the SDK's own request type in a `Prepared`, raises `RequestError` for what a model does not
-   take), `send()`, `open_stream()`, `assemble()`, `usage()`, and `map_error()` (the only place
-   that knows the SDK's exceptions, with each error's `delivery` from the provider's documented
-   billing). Put per-model rules in a profile table resolved with `core/_model_id.py`.
+   take), `send()`, `open_stream()`, `assemble()`, `usage()`, `output_token_bound()` (the output
+   limit the prepared request carries, which a budget holds; `None` without one), and
+   `map_error()` (the only place that knows the SDK's exceptions, with each error's `delivery`
+   from the provider's documented billing). Put per-model rules in a profile table resolved with
+   `core/_model_id.py`.
    `_anthropic.py` is the reference; `_openai.py` and `_meta.py` show two profiles over a shared
    core (`_responses.py`, the Responses API).
 2. Route the model family in `core/_providers/__init__.py`: its prefix in `_MODEL_PREFIXES`, and a
