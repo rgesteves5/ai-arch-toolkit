@@ -137,22 +137,25 @@ async def _run_attempts(
 ) -> tuple[Result, int]:
     """The retry/timeout/confidence/cost loop. ``span_id`` scopes this step's metered cost."""
     max_attempts = policy.retry.max_retries + 1
+    written = 0.0  # the costs that failed attempts wrote on their results
     for attempt in range(1, max_attempts + 1):
         retry_left = attempt < max_attempts
         result = await _attempt(step, snapshot, policy, t0)
         if result is None:  # timed out: never retried
             record("timeout")
             fallback = await _recovered(
-                step, policy, snapshot, t0, record, policy.on_timeout, span_id
+                step, policy, snapshot, t0, record, policy.on_timeout, span_id, written
             )
             return fallback or Result(
                 error="Step timed out", duration=time.monotonic() - t0
             ), attempt
         if result.is_error:
+            written += result.cost
             if retry_left:
                 await _retry(attempt, policy, record)
                 continue
-            return await _exhausted(result, step, policy, snapshot, t0, record, span_id), attempt
+            last = await _exhausted(result, step, policy, snapshot, t0, record, span_id, written)
+            return last, attempt
         if _low_confidence(result, policy):
             record("low_confidence")
             if policy.on_low_confidence == "retry" and retry_left:
@@ -232,30 +235,36 @@ async def _recovered(
     record: Callable[[PolicyDecision], None],
     strategy: str,
     span_id: str | None,
+    written: float,
 ) -> Result | None:
     """The fallback's result after an error or a timeout, held to the step's ``max_cost`` by what
     the whole step is known to have spent (a failed call at its worst case).
 
     A failed fallback keeps its own error. A cost nobody can bound (a provider-hosted tool, a
-    stream the failed attempt left open) is not held against the fallback's answer, and a cost
-    the fallback wrote on its result is not added to the metered one: it may be the same money.
+    stream the failed attempt left open) is not held against the fallback's answer. The attempts
+    and the fallback each count what they wrote on their results (``written``, for the attempts)
+    or what the meter saw of them, the larger: within one of them it may be the same money.
     """
-    result = await _fallback(step, policy, snapshot, t0, record, strategy)
-    return result and _within_known_cost(result, policy, span_id, t0, record)
+    limited = policy.max_cost is not None
+    with open_span("fallback") if limited else contextlib.nullcontext() as own_span:
+        result = await _fallback(step, policy, snapshot, t0, record, strategy)
+        own = _span_spend(own_span)[0]
+    if result is None:
+        return None
+    metered = _span_spend(span_id)[0]
+    unseen = max(0.0, result.cost - own) + max(0.0, written - (metered - own))
+    return _within_known_cost(result, policy, metered + unseen, t0, record)
 
 
 def _within_known_cost(
     result: Result,
     policy: Policy,
-    span_id: str | None,
+    cost: float,
     t0: float,
     record: Callable[[PolicyDecision], None],
 ) -> Result:
-    """A fallback's ``result``, or a cost error when its known spend is over ``max_cost``."""
-    if result.is_error or policy.max_cost is None:
-        return result
-    cost = max(result.cost, _span_spend(span_id)[0])
-    if cost <= policy.max_cost:
+    """A fallback's ``result``, or a cost error when its known ``cost`` is over ``max_cost``."""
+    if result.is_error or policy.max_cost is None or cost <= policy.max_cost:
         return result
     record("cost_exceeded")
     return _over_cost(policy, cost, f"cost {cost}", t0)
@@ -269,12 +278,15 @@ async def _exhausted(
     t0: float,
     record: Callable[[PolicyDecision], None],
     span_id: str | None,
+    written: float,
 ) -> Result:
     """The last attempt failed: fall back, continue, or halt, as the policy says."""
     if policy.on_exhausted == "halt":
         record("halt")
         return result
-    fallback = await _recovered(step, policy, snapshot, t0, record, policy.on_exhausted, span_id)
+    fallback = await _recovered(
+        step, policy, snapshot, t0, record, policy.on_exhausted, span_id, written
+    )
     return fallback or result
 
 
@@ -349,7 +361,8 @@ async def _run_fallback(
         with open_span("fallback") if limited else contextlib.nullcontext() as span_id:
             async with deadline:
                 result = await _call(step, snapshot)
-            result = _within_known_cost(result, policy, span_id, t0, record)
+            cost = max(result.cost, _span_spend(span_id)[0])
+            result = _within_known_cost(result, policy, cost, t0, record)
         return replace(result, duration=time.monotonic() - t0)
     except AdmissionDenied:
         raise  # terminal, even inside a fallback

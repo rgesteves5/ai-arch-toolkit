@@ -190,6 +190,11 @@ larger `max_tokens`. Leave room for it in the limit of a step that has a fallbac
 `max_tokens`. A cost that nobody can bound, such as a provider's web search, refuses the step's own
 answer, but not the answer of a fallback that ran after an error or a timeout.
 
+A cost that a function writes on its result, `Result(cost=...)`, counts too, for example the price of
+a service that the meter does not see. When a fallback runs after an error or a timeout, what the
+failed attempts spent and what the fallback spent are added up. If one of the two both wrote a cost
+and was measured, the larger number counts, because it may be the same money.
+
 ## Budgets outside a flow
 
 `budget_scope` puts a budget around any LLM or tool calls. There is no run here to absorb a denial,

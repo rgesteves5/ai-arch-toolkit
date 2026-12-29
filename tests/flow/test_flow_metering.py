@@ -294,6 +294,43 @@ async def test_a_cost_nobody_knows_does_not_drop_a_backups_answer(main):
     assert result.results["reads"].value == "backup"
 
 
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("written", [False, True])
+async def test_a_cost_the_backup_writes_adds_to_what_the_failed_attempt_spent(written, late):
+    # The first attempt's money, metered or written on its result, is never the backup's.
+    llm = make_llm()
+
+    async def main(snap: StateSnapshot) -> Result:
+        if written:
+            return Result(error="bad", cost=_CALL)
+        await llm.complete("hi")
+        if late:
+            await asyncio.sleep(5)
+        return Result(error="bad")
+
+    async def backup(snap: StateSnapshot) -> Result:  # it pays a service the meter does not see
+        return Result(value="ok", cost=_CALL, artifacts={"answer": "ok"})
+
+    over = await _with_backup(main, limit=_CALL * 1.5, backup=backup).run(State())
+    within = await _with_backup(main, limit=_CALL * 2.5, backup=backup).run(State())
+
+    assert "Cost exceeded" in str(over.results["s"].error)
+    assert over.trace.steps[0].cost == pytest.approx(_CALL * 2)
+    assert within.results["reads"].value == "ok"
+
+
+async def test_a_failed_attempt_that_writes_its_metered_cost_is_not_counted_twice():
+    llm = make_llm()
+
+    async def main(snap: StateSnapshot) -> Result:
+        await llm.complete("hi")
+        return Result(error="bad", cost=_CALL)
+
+    result = await _with_backup(main, limit=_CALL * 2.5).run(State())
+
+    assert result.results["reads"].value == "backup"
+
+
 async def test_a_backup_that_writes_its_metered_cost_is_not_counted_twice():
     llm = make_llm()
 
