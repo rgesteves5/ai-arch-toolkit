@@ -52,6 +52,8 @@ with inference_limit(2):
   uses). Streams acquire a slot for dispatch and waiting for their first item, then release it before
   yielding. Their remaining caller-controlled consumption does not hold the slot. Cancelling a
   call in the slot queue releases its admission reservation without starting/counting an attempt.
+  So `inference_limit(1)` lets several streams generate at once. For a model on your own machine,
+  use `complete()`, or iterate a flow or an agent (`iter()`): their calls keep the slot to the end.
 - `n` must be `>= 1` (else `ValueError`).
 
 **Use it when** you must not exceed a hard concurrency limit on a shared

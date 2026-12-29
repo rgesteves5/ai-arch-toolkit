@@ -134,6 +134,8 @@ llm = LLM("claude-sonnet-5", middleware=[RateLimitMiddleware(requests_per_minute
 ```
 
 > The limiter acts in `abefore`, which runs for `complete()` and for every stream (before the provider is called), so streamed calls are rate limited too. One limiter holds its rate across threads and event loops.
+>
+> It counts calls, not requests: a call that is retried twice sends three requests and takes one permit. Near a provider's ceiling, set a lower rate, or fewer retries.
 
 ### TracingMiddleware
 
