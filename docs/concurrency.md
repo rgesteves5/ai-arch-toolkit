@@ -7,7 +7,7 @@ axes — reach for the one that matches what you're protecting.
 |---|---|---|
 | Caps | total concurrent **LLM calls**, globally | **steps of one flow** that run at once |
 | Scope | the whole run — every nested flow, agent, fallback | that one flow's fan-out |
-| Protects | a shared resource (local GPU, rate-limited endpoint, connection pool) | orchestration width (memory, forked state, non-LLM work) |
+| Protects | a shared resource (local GPU, rate-limited endpoint, connection pool) | orchestration width (memory, non-LLM work) |
 | Default | unlimited | unlimited |
 
 Both are **opt-in** — set neither and nothing is capped. They
@@ -79,8 +79,8 @@ flow = Flow(*scrape_steps, FlowStep(step=synthesize, after=names), max_paralleli
   `n ** depth`. For a hard global ceiling, use `inference_limit`.
 - **Bounds step *starts*.** Unlike `inference_limit` (where all steps start and
   then block at the LLM call), `max_parallelism` limits how many steps become
-  *live* — so it bounds forked-state **memory**, **non-LLM** parallel work (tool
-  calls, HTTP, DB), and gives a controlled rollout.
+  *live*, so it bounds the **memory** of the steps at work and the **non-LLM** parallel
+  work (tool calls, HTTP, DB), and gives a controlled rollout.
 - **Only affects genuine fan-out** — the parallel branch of a DAG where several
   steps are ready simultaneously. Sequential and single-ready-step execution is
   unaffected. A flow is a DAG only when some step declares a dependency (`after=`):

@@ -278,7 +278,7 @@ The recall query is the text of the latest `user` message: string content, or th
 
 Both happen once per question, not once per call. In an agent's tool loop, every turn gets the
 memories found for its question, so the system prompt, and the provider's cache of it, stays the
-same; a turn that calls tools is not recorded, only the answer is.
+same. A turn that calls tools is not recorded, unless it is the loop's last; the answer is.
 
 The memories go into the **system** prompt, a line each, with the line breaks inside them removed.
 With the wiring above, a recorded turn is an `interaction` node and `find` reads only `fact` nodes,

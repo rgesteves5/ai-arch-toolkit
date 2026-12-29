@@ -207,7 +207,7 @@ All use `@tool` decorator from core/. One that cannot answer raises a typed `Too
 
 ### Runner
 
-`_runner.py`: `run_tools()` / `run_tools_sync()` convenience wrappers for single-shot tool execution loops.
+`_runner.py`: `run_tools()` / `run_tools_sync()` run the tool calls of one response, once, and return the result messages. The loop around them is yours, or `react_flow`'s.
 
 ### Memory (`toolkit/memory/`)
 

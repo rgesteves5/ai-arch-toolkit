@@ -293,8 +293,8 @@ provider in the form it takes:
 
 | Content | Anthropic | OpenAI, Meta | Gemini | xAI | OpenAI-compatible |
 |---|---|---|---|---|---|
-| Document as bytes, base64 or `data:` URL | ✅ | ✅ | ✅ | `RequestError` | ✅ |
-| Document by web address | ✅ | ✅ | ✅ | `RequestError` | `RequestError` |
+| Document as bytes, base64 or `data:` URL | ✅ | ✅ | ✅ | left out, with a warning | ✅ |
+| Document by web address | ✅ | ✅ | ✅ | left out, with a warning | `RequestError` |
 | Image or document in a tool result | ✅ | ✅ | ✅ Gemini 3 and later | `RequestError` | `RequestError` |
 
 An image's type is read from its bytes, whatever `media_type` says. Where a tool result takes text

@@ -236,7 +236,8 @@ down, say), no answer is made of nothing:
 | Strategy | What happens |
 |---|---|
 | `reflexion`, `self_discovery`, `generate_review` | The step fails with the loop's error, which is in `errors`; the spec's `policy` can retry it |
-| `plan_execute`, `llm_compiler` | The planner is asked again, with the plan and what each step gave. After the last plan, the solver or joiner reads `Error: …` in the place of the results that are missing; if every step failed, the run fails and nothing is solved |
+| `plan_execute` | The planner is asked again, with the plan and what each step gave. After the last plan, the solver reads `Error: …` in the place of the results that are missing; if every step failed, the run fails and nothing is solved |
+| `llm_compiler` | The joiner reads `Error: …` in the place of the results that are missing. The planner is asked again only when every task failed or the joiner answers `REPLAN`; if every task of the last plan failed, the run fails and nothing is joined |
 | `lats` | The rollout counts and adds nothing to the tree; if every rollout failed, the run fails |
 
 An error the strategy worked around stays in the trace, among the step's `children`.
