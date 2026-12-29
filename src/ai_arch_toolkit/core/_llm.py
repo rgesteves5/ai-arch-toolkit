@@ -15,7 +15,12 @@ from ai_arch_toolkit.core._metering._admission import NotMeteredOperationError
 from ai_arch_toolkit.core._metering._scope import current_meter
 from ai_arch_toolkit.core._middleware import Request
 from ai_arch_toolkit.core._parts import whole_text
-from ai_arch_toolkit.core._providers import _match_provider, create_provider, resolve_provider_name
+from ai_arch_toolkit.core._providers import (
+    _match_provider,
+    create_provider,
+    is_open_weight,
+    resolve_provider_name,
+)
 from ai_arch_toolkit.core._response import (
     OutputSchema,
     Response,
@@ -48,7 +53,9 @@ def _normalize_fallbacks(
     ``claude-...``) is built standalone with its own connection, so a local
     primary can fail over to a cloud model; a bare, unroutable tag (e.g.
     ``llama3:8b``) inherits the parent's ``api_key``/``base_url``/``provider``,
-    assuming it lives on the same server. Either keeps the parent's ``timeout``.
+    assuming it lives on the same server. So does an open-weight model with a hosted
+    provider's name (``gpt-oss:20b``) when the parent has a ``base_url``: the
+    conversation stays there. Either keeps the parent's ``timeout``.
     Pass ``LLM`` instances for full per-fallback control.
 
     A fallback that has fallbacks of its own contributes its whole chain, in order, and a model
@@ -63,7 +70,7 @@ def _normalize_fallbacks(
     owned: list[LLM] = []
     for item in items:
         if isinstance(item, str):
-            if _match_provider(item):
+            if _match_provider(item) and not (base_url and is_open_weight(item)):
                 fb = LLM(item, timeout=timeout)  # recognizable model → route by its own name
             else:
                 fb = LLM(
