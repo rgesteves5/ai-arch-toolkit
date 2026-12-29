@@ -13,8 +13,8 @@ LLM call and the tool executor), and it admits each call before the call is sent
 
 - **The cost of everything, with no bookkeeping.** `response.cost` for a call, `result.cost` and
   `result.report` for a run, `StepTrace.metered` for each step. Retries, fallbacks, tools and
-  nested agents are included. Prices cover cache reads and writes, long-context tiers, batches and
-  image tokens.
+  nested agents are included. Prices cover cache reads and writes, long-context tiers, batches (at
+  the full rate for a model with no batch price in the table) and image tokens.
 - **No silent zero.** Inside a run, a call to a model with no price is refused before anything is
   sent (`UnpricedModelError`). A cost that can't be known, such as a provider-hosted tool's, is
   reported as unknown (`cost_uncertain`) rather than as $0.
@@ -29,12 +29,12 @@ LLM call and the tool executor), and it admits each call before the call is sent
 - **Paid tools on the same meter.** Brave Search and Tavily, and your own paid APIs, are priced in
   the same table as the models, and charged the units the service billed.
 - **One ceiling for many runs.** Parallel runs can spend from one `SharedBudget`, seeded with what
-  your app already spent. Every call holds its worst case there, so the runs cannot race past it
-  together.
+  your app already spent. When it caps the cost, every call holds its worst case there, so the runs
+  cannot race past it together.
 - **Prices with an end date.** A promotional price can name its last day and the price that follows
   it. The meter switches on that day by itself.
 - **An audit trail.** A `UsageSink` receives one redacted event per call: model, tokens, cost,
-  outcome, and the step it ran in.
+  outcome, and the span it ran in.
 
 ## Three modes
 
@@ -42,7 +42,7 @@ LLM call and the tool executor), and it admits each call before the call is sent
 |---|---|---|
 | Unmetered | An `LLM` call outside any run | `response.cost` is computed and nothing is checked. An unpriced model gives `None`. |
 | Measure | Every `Flow` and `Agent` run, by default | Every call is recorded. An unpriced model is refused before sending. |
-| Enforce | A `budget_policy=`, a `budget_scope(...)`, or a `RunConfig(controller=...)` | Everything Measure does, plus every call is admitted against the caps first. |
+| Enforce | A `budget_policy=`, a `budget_scope(...)`, a `RunConfig(controller=...)`, or a `RunConfig(shared=...)` | Everything Measure does, plus every call is admitted against the caps first. |
 
 Nested flows and sub-agents run under the enclosing run's meter, so one budget covers them all.
 
@@ -96,11 +96,15 @@ result = agent.run_sync(
     "Weather and coordinates of Tokyo?",
     budget_policy=BudgetPolicy(max_cost=0.05, max_llm_calls=10),
 )
-if result.report.over_budget:
-    print("stopped by", result.report.breached)  # e.g. ('llm_calls',)
+if result.flow_result.denied_by is not None:
+    print("stopped by", result.flow_result.denied_by)  # e.g. llm_calls
 ```
 
-`breached` names the caps the run reached, and the one that refused the call that stopped it. With
+`denied_by` names the cap that refused the call that stopped the run. It is `None` when no call was
+refused: the run ended on its own, or `max_wall_s` stopped it between two steps, and then the
+trace ends with a `budget_exceeded` step. `result.report.breached` names every cap the run reached,
+and `result.report.over_budget` says that there is one, also when the run ended well with its last
+allowed call. With
 `reserve="strict"` a call is refused when its worst case does not fit, so a run capped at $0.05 may
 stop at $0.04 with `breached == ('cost',)`.
 
@@ -138,7 +142,7 @@ can take, read from the content itself:
 | Image | 2.5 tokens per 32×32 patch, from 1,200 to 12,000 | 1024×1024 holds 2,560 |
 | PDF | 6,000 tokens a page | 100 pages hold 600,000 |
 | Text document | As text | |
-| Image or document given by its URL, or that cannot be read | 12,000 tokens; half its bytes for a document that is there | |
+| Image or document given by its URL, or that cannot be read | 12,000 tokens; for a document that is there, half its bytes when that is more | |
 
 It is held at the dearest price the model may bill it at: a model with a cache may bill a prompt as
 written there, at 1.25 times the input (twice, for a part with `ttl="1h"`). The output side is the
@@ -217,7 +221,7 @@ await asyncio.gather(*(agent.run(task, config=config) for task in tasks))
 print(today.report().cost)  # the seed plus what every run spent
 ```
 
-Inside the shared ceiling, every call holds its worst case, also in a run with no budget of its
+Under a shared `max_cost`, every call holds its worst case, also in a run with no budget of its
 own, so runs in parallel cannot pass `max_cost` together. Near the ceiling, a call whose worst case
 does not fit is refused. Only `max_cost`, `max_llm_calls` and `max_tool_calls` are shared. A run can
 also keep a budget of its own: `RunConfig(controller=BudgetController(policy), shared=today)`.
@@ -243,15 +247,16 @@ in [Failed LLM calls](safety.md#failed-llm-calls).
 ## Paid tools
 
 A tool that calls a paid API is priced in the same table as the models, by the tool's name, per
-unit its service bills. The meter holds one unit before the call and charges the units the
-service reports when it ends. A request the service refused costs nothing. `brave_search` and
-`tavily_search` come priced. A tool of your own declares its API with `Api(..., billed_as=...)`
-([Pricing → Paid tools](pricing.md#paid-tools)).
+unit its service bills. The meter charges the units the service reports when the call ends. Under a
+strict budget or a shared `max_cost`, it also holds one unit before the call. A request the service
+refused costs nothing. `brave_search` and `tavily_search` come priced. A tool of your own declares
+its API with `Api(..., billed_as=...)` ([Pricing → Paid tools](pricing.md#paid-tools)).
 
 ## Audit and export
 
 A sink receives one event per finished call: `model`, `usage`, `cost`, `status`, `delivery`, and
-`span_id` (the step it ran in). Its metadata is redacted. By default, a sink that raises is logged
+`span_id` (the numbered path of the span it ran in, such as `run/3`; for the cost by step name, read
+`StepTrace.metered`). Its metadata is redacted. By default, a sink that raises is logged
 and does not break the run. Write the events to your ledger, and seed tomorrow's `SharedBudget`
 from it.
 

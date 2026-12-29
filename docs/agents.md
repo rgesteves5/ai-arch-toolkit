@@ -320,7 +320,10 @@ if result.report and result.report.over_budget:
 
 `BudgetReport` exposes `llm_calls`, `tool_calls`, token tallies, `cost`,
 `cost_uncertain` (a call couldn't be priced, so `cost` undercounts), `elapsed_s`,
-`over_budget`, and `breached` (the caps reached, and the one that stopped the run). Enforcement happens **at the charge site**: a call
+`over_budget`, and `breached` (the caps reached, and the one that stopped the run). A run that ended
+well with its last allowed call is `over_budget` too: `result.flow_result.denied_by` names the cap
+that refused a call, and is `None` when none was refused, also when `max_wall_s` stopped the run
+between two steps. Enforcement happens **at the charge site**: a call
 the meter denies never runs. Call caps are exact; token and cost caps are soft
 under the default `reserve="none"` — a call admitted under the cap can overshoot
 it — while `reserve="strict"` holds a worst-case estimate before each call. See
