@@ -456,6 +456,42 @@ def test_a_folder_of_a_package_needs_no_init_file(
     assert not [name for name in sys.modules if name.startswith("loud_package")]
 
 
+@pytest.mark.parametrize("error", [KeyError, ModuleNotFoundError])
+def test_a_finder_that_needs_the_package_imported_leaves_the_folder_to_the_loader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    """Of a folder without ``__init__.py``, Python answers a ``KeyError`` up to 3.14, and a
+    ``ModuleNotFoundError`` that names the package from 3.15 on."""
+    _package(tmp_path, "loud_package", monkeypatch)
+    (tmp_path / "loud_package" / "prompts").mkdir()
+    (tmp_path / "loud_package" / "prompts" / "p.md").write_text("a prompt")
+
+    class Finder:
+        def find_spec(self, name: str, path: object = None, target: object = None) -> None:
+            if name == "loud_package.prompts":
+                raise error() if error is KeyError else ModuleNotFoundError(name="loud_package")
+
+    monkeypatch.setattr(sys, "meta_path", [Finder(), *sys.meta_path])
+
+    assert load_resource(ResourceRef(uri="package://loud_package.prompts/p.md")).text == "a prompt"
+
+
+def test_a_finder_that_lacks_a_module_of_its_own_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _package(tmp_path, "loud_package", monkeypatch)
+
+    class Finder:
+        def find_spec(self, name: str, path: object = None, target: object = None) -> None:
+            if name == "loud_package.inner":
+                raise ModuleNotFoundError("the finder needs 'missing_dependency'", name="missing")
+
+    monkeypatch.setattr(sys, "meta_path", [Finder(), *sys.meta_path])
+
+    with pytest.raises(ResourceLoadError, match="missing_dependency"):
+        load_resource(ResourceRef(uri="package://loud_package.inner/note.txt"))
+
+
 def test_a_zipped_and_a_namespace_package_are_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

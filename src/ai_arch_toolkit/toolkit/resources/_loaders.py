@@ -84,11 +84,16 @@ def package_files(package: str) -> Traversable:
 
 def _spec(name: str, path: Sequence[str] | None) -> ModuleSpec | None:
     """What the import system finds, or ``None``: it cannot say of a folder without
-    ``__init__.py`` in a package not imported yet, whose module it asks for (``KeyError``)."""
+    ``__init__.py`` in a package not imported yet, whose module it asks for (a ``KeyError``, and
+    from Python 3.15 on a ``ModuleNotFoundError`` that names the package)."""
     try:
         found = (finder.find_spec(name, path) for finder in sys.meta_path)
         return next((each for each in found if each is not None), None)
     except KeyError:
+        return None
+    except ModuleNotFoundError as exc:
+        if exc.name != name.rpartition(".")[0]:  # a finder that lacks a module of its own
+            raise
         return None
 
 

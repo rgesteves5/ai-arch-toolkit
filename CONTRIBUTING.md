@@ -39,7 +39,7 @@ uv lock --check                              # verify pyproject.toml and uv.lock
 ```
 
 CI runs five jobs in parallel. `lint` and `typecheck` check the style and the
-types. `test` runs the suite on Ubuntu with Python 3.13 and 3.14. `floors`
+types. `test` runs the suite on Ubuntu with Python 3.13 and 3.15. `floors`
 installs the lowest version of every direct dependency (`--resolution lowest-direct`)
 and runs the suite, so the floors in `pyproject.toml` stay true. `package`
 installs the built wheel alone and checks it (`scripts/check_package.py`). Hermetic
