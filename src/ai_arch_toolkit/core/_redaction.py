@@ -144,6 +144,8 @@ _SCHEMES = (
     r"aws4-hmac-sha256|api-?key|basic|bearer|digest|hawk|key|negotiate|ntlm|oauth|token"
     r"|[a-z]+-token"
 )
+_AUTHORIZATION = r"authorization\\?[\"']?\s*[:=]\s*\\?[\"']?"
+_CREDENTIAL = r"(?=\S{16}|[^\s0-9]*[0-9])"
 _KEYS = "|".join(
     (
         r"sk-[A-Za-z0-9_-]{10,}",  # OpenAI, Anthropic, DeepSeek
@@ -180,14 +182,22 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         "",
     ),
-    # Authorization: Basic dXNlcjpwYXNz, with the scheme kept. Without one it is a credential when
-    # it is long or has a digit: "Authorization: required" is prose.
+    # Authorization: Digest username="Ana", response="66f...": named parts, to the end of the line.
     (
         re.compile(
-            r"(?i)\b(authorization\\?[\"']?\s*[:=]\s*\\?[\"']?)"
-            rf"(?:((?:{_SCHEMES})[ \t]+){_VALUE}|(?=\S{{16}}|[^\s0-9]*[0-9]){_VALUE})"
+            rf"(?i)\b({_AUTHORIZATION}[a-z][\w-]*[ \t]+)(?=[\w-]+=(?:[\w%/+-]|\\?\"))[^\n]+"
         ),
-        r"\1\2",
+        r"\1",
+    ),
+    # Authorization: Basic dXNlcjpwYXNz, with the scheme kept. Without a scheme, or with one not in
+    # the list, it is a credential when it is long or has a digit: "Authorization: required" and
+    # "Authorization: ask the admin" are prose.
+    (
+        re.compile(
+            rf"(?i)\b({_AUTHORIZATION})(?:((?:{_SCHEMES})[ \t]+){_VALUE}|{_CREDENTIAL}{_VALUE}"
+            rf"|([a-z][\w-]*[ \t]+){_CREDENTIAL}{_VALUE})"
+        ),
+        r"\1\2\3",
     ),
     (re.compile(r"\b(Bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1"),
     # In lower case "bearer" is also a word: what follows is a token when it has a digit.

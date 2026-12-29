@@ -237,3 +237,32 @@ def test_no_part_of_a_named_secret_shows(text, replacement):
 def test_a_count_and_a_secretary_stay_readable():
     text = '{"max_tokens": "500", "secretaria": "Sa\u00fade", "secretary": "Ana"}'
     assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "masked"),
+    [
+        ("Authorization: Splunk 0123-abc", "Authorization: Splunk [REDACTED]"),
+        ("Authorization: SharedKey acct:abc123==", "Authorization: SharedKey [REDACTED]"),
+        ('Authorization: MAC id="h480", nonce="27:dj"', "Authorization: MAC [REDACTED]"),
+        (
+            'Authorization: Digest username="Ana", response="66f"',
+            "Authorization: Digest [REDACTED]",
+        ),
+        (
+            "Authorization: AWS4-HMAC-SHA256 Credential=AK/2015, Signature=5d67\nHost: a.b",
+            "Authorization: AWS4-HMAC-SHA256 [REDACTED]\nHost: a.b",
+        ),
+        (
+            "curl -H 'Authorization: Splunk 01-ab' a.b",
+            "curl -H 'Authorization: Splunk [REDACTED]' a.b",
+        ),
+        (
+            "curl -H 'Authorization: Basic dXNl=' a.b",
+            "curl -H 'Authorization: Basic [REDACTED]' a.b",
+        ),
+        ("authorization: ask the admin of area 51", "authorization: ask the admin of area 51"),
+    ],
+)
+def test_an_authorization_header_hides_its_credential_under_any_scheme(text, masked):
+    assert redact_text(text) == masked
