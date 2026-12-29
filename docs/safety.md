@@ -347,6 +347,8 @@ group = ToolGroup(save_note, read_notes, gates=[ReadOnlyGate()])
 
 One group's gates serve concurrent calls, so keep them stateless. Gate modifications chain: each gate — the approval gate last — sees the arguments as the gates before it left them, and every `GateModify` (including an approval handler's `modified_args`) is validated against the tool's schema again before the next gate runs.
 
+The person is asked last, so your gates do not see what the approver changed: a gate that lets only `/tmp` through sees the model's `/tmp/a`, and the tool then runs on the path the approver put in `modified_args`. Where that matters, check in the tool itself, as the tools of `filesystem_tools` do, or in the handler before it answers `approve(modified_args=...)`.
+
 ### Executing a single tool call
 
 When you're not using a `ToolGroup`, run one call against a plain list of functions:
