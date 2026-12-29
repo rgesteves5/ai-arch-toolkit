@@ -145,6 +145,37 @@ The tools in `ai_arch_toolkit.toolkit.tools.dangerous` execute real side effects
 
 Run through a `ToolGroup`, `execute_tool()` / `async_execute_tool()`, `run_tools()` or an agent without an `approval_handler`, every call to them with valid arguments returns `approval_denied` (invalid arguments return `validation_error` first); supply a handler to let them run (see [Human approval](#human-approval)). Calling the function directly (`read_file("notes.txt")`) bypasses governance entirely; a tool of `filesystem_tools` still checks its paths with its policy.
 
+What a yes gives, since approval is the protection here:
+
+- **`run_command`** runs with the environment of your program, its API keys included, and the model reads the output: `env` shows them to it. Start the program with only the keys it needs if you allow this tool.
+- **`http_get` and `scrape_text`** read any `http(s)` address, on this computer and the private network too. A redirect to another host is refused.
+
+To let only some hosts through, add a [gate of your own](#custom-gates):
+
+```python
+from urllib.parse import urlsplit
+
+from ai_arch_toolkit import GateBlock, ToolGroup
+from ai_arch_toolkit.toolkit.tools.dangerous import http_get
+
+class HostGate:
+    def __init__(self, *hosts: str) -> None:
+        self.hosts = hosts
+
+    def check_sync(self, ctx):
+        host = urlsplit(ctx.tool_call.input["url"]).hostname   # an address it cannot read fails the call
+        if host in self.hosts:
+            return None
+        return GateBlock(error_type="permission_denied", message=f"{host} is not an allowed host.")
+
+    async def check(self, ctx):
+        return self.check_sync(ctx)
+
+group = ToolGroup(http_get, gates=[HostGate("docs.python.org")], approval_handler=approve_handler)
+```
+
+It compares names only: any port of an allowed host passes, an allowed name may lead to a private address, and the gate does not see an address the approver changes.
+
 `DangerousToolGate` blocks tools by name before approval is even requested — use it to switch them off outright:
 
 ```python
