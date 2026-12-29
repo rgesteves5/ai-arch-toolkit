@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import urllib.request
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from ai_arch_toolkit.core._response import Response, ToolCall, Usage
+from ai_arch_toolkit.core._tools._group import ToolGroup
 from ai_arch_toolkit.nanope.advanced_multi_purpose_configurable_agent import (
+    DANGEROUS_TOOLS,
+    MEMORY_TOOLS,
     CapabilityProfile,
     ChatSession,
     ConfigurableAgent,
@@ -19,6 +23,8 @@ from ai_arch_toolkit.nanope.advanced_multi_purpose_configurable_agent import (
     agent_config_from_mapping,
     apply_overrides,
     build_chat_agent,
+    built_in_profiles,
+    built_in_tool_registry,
     create_private_memory,
     load_agent_config,
     private_memory_tools,
@@ -31,9 +37,6 @@ from ai_arch_toolkit.nanope.advanced_multi_purpose_configurable_agent import (
 )
 from ai_arch_toolkit.toolkit.memory._types import Node
 from tests.fake_provider import fake_llm
-from tests.nanope.pending import UNTIL_NANOPE_BUILDS_ITS_TOOLS
-
-pytestmark = UNTIL_NANOPE_BUILDS_ITS_TOOLS
 
 
 def _response(
@@ -583,6 +586,51 @@ def test_allowed_dangerous_tools_run(tmp_path) -> None:
 
     assert result.ok, result.to_model_text()
     assert result.value == "hello"
+
+
+def test_allowed_dangerous_tools_include_the_csv_reader(tmp_path) -> None:
+    """``data_helper`` offers ``csv_read``, which needs approval: the opt-in has to cover it."""
+    table = tmp_path / "people.csv"
+    table.write_text("name,age\nAna,30\n", encoding="utf-8")
+    config = {
+        **_base_config(),
+        "capability_profiles": ["data_helper"],
+        "tools": {"permissions": {"allow_dangerous": True}},
+    }
+    tools = resolve_agent_config(config, profiles=built_in_profiles()).config.tools
+    resolved = resolve_tools(tools, built_in_tool_registry())
+
+    result = resolved.group.execute(
+        ToolCall(id="tc1", name="csv_read", input={"path": str(table)})
+    )
+
+    assert result.ok, result.to_model_text()
+    assert "Ana" in result.to_model_text()
+
+
+def test_every_built_in_tool_that_needs_approval_is_a_dangerous_tool() -> None:
+    """A tool left out of the list is denied even with ``allow_dangerous``, for lack of a
+    reviewer."""
+    registry = built_in_tool_registry()
+    group = ToolGroup(*(registry.get(name) for name in registry.names))
+
+    needs_approval = {
+        d.schema.name for d in group.runtime_definitions if d.policy.requires_approval
+    }
+
+    assert needs_approval == DANGEROUS_TOOLS
+
+
+@pytest.mark.parametrize("name", sorted(profile_details()))
+def test_every_profile_resolves_with_the_built_in_tools(name: str) -> None:
+    config = {**_base_config(), "capability_profiles": [name]}
+    tools = resolve_agent_config(config, profiles=built_in_profiles()).config.tools
+
+    resolved = resolve_tools(
+        replace(tools, disabled=(*tools.disabled, *MEMORY_TOOLS)), built_in_tool_registry()
+    )
+
+    assert {d.schema.name for d in resolved.group.runtime_definitions} == set(resolved.names)
 
 
 def test_allow_dangerous_does_not_approve_other_tools() -> None:

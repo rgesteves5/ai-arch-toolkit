@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,7 +18,13 @@ from ai_arch_toolkit.nanope.research_center._agents import (
     review_agent,
     writer_agent,
 )
+from ai_arch_toolkit.nanope.research_center._wiki import (
+    category_lines,
+    edge_lines,
+    wiki_stats,
+)
 from ai_arch_toolkit.toolkit.agents.flows._generate_review import generate_review_initial_state
+from ai_arch_toolkit.toolkit.flow._flow import FlowResult
 from ai_arch_toolkit.toolkit.memory.graph._store import GraphStore
 
 logger = logging.getLogger(__name__)
@@ -49,12 +56,15 @@ class PipelineEvent:
 
 
 _DEFAULT_GROK = "grok-4-1-fast-reasoning"
-_DEFAULT_GEMINI = "gemini-3-flash"
+_DEFAULT_GEMINI = "gemini-3-flash-preview"
 
 
 @dataclass(slots=True, kw_only=True)
 class PipelineResult:
-    """Result of a complete research pipeline run."""
+    """Result of a complete research pipeline run.
+
+    ``errors`` names each agent whose run failed, with why; the pipeline goes on without it.
+    """
 
     topic: str
     report: str
@@ -63,6 +73,7 @@ class PipelineResult:
     budget_remaining: float
     wiki_node_count: int
     phase_costs: list[dict[str, Any]] = field(default_factory=list)
+    errors: tuple[str, ...] = ()
 
 
 # ---------------------------------------------------------------------------
@@ -164,6 +175,7 @@ async def run_pipeline(
 
     spent = 0.0
     phase_costs: list[dict[str, Any]] = []
+    errors: list[str] = []
     cycles = 0
     report = ""
     directives = _empty_directives()
@@ -210,6 +222,7 @@ async def run_pipeline(
             max_gen_iterations,
             max_review_iterations,
             phase_costs,
+            errors,
             project_id=project_id,
             on_event=on_event,
         )
@@ -269,7 +282,7 @@ async def run_pipeline(
                 cost=r_cost,
                 total_spent=spent,
                 budget=budget,
-                message="Researcher done",
+                message=_ended("researcher", r_result, errors),
             )
         )
 
@@ -317,7 +330,7 @@ async def run_pipeline(
                 cost=l_cost,
                 total_spent=spent,
                 budget=budget,
-                message="Linker done",
+                message=_ended("linker", l_result, errors),
             )
         )
 
@@ -365,7 +378,8 @@ async def run_pipeline(
                 cost=rev_cost,
                 total_spent=spent,
                 budget=budget,
-                message=f"Reviewer done. Report:\n{reviewer_report[:200]}",
+                message=_ended("reviewer", rev_result, errors)
+                + f". Report:\n{reviewer_report[:200]}",
             )
         )
 
@@ -405,7 +419,7 @@ async def run_pipeline(
         w_cost = w_result.total_cost
         spent += w_cost
         phase_costs.append({"cycle": cycles, "agent": "writer", "cost": w_cost})
-        report = w_state.get("answer", w_state.get("last_answer", ""))
+        report = w_state.get("answer", w_state.get("last_answer", "")) or report
         logger.info("[Writer] Done. Cost=$%.4f", w_cost)
         await _emit(
             PipelineEvent(
@@ -416,7 +430,7 @@ async def run_pipeline(
                 cost=w_cost,
                 total_spent=spent,
                 budget=budget,
-                message="Writer done",
+                message=_ended("writer", w_result, errors),
             )
         )
 
@@ -447,13 +461,21 @@ async def run_pipeline(
             max_gen_iterations,
             max_review_iterations,
             phase_costs,
+            errors,
             reviewer_report=reviewer_report,
             project_id=project_id,
             on_event=on_event,
         )
+        if directives["decision"] == "DONE":
+            logger.info("The manager is satisfied with the coverage.")
+            break
 
     if not report:
-        report = "(Budget exhausted before writing phase)"
+        report = (
+            f"(No report: {'; '.join(dict.fromkeys(errors))})"
+            if errors
+            else "(Budget exhausted before writing phase)"
+        )
 
     node_count = await wiki.count()
 
@@ -476,6 +498,7 @@ async def run_pipeline(
         budget_remaining=budget - spent,
         wiki_node_count=node_count,
         phase_costs=phase_costs,
+        errors=tuple(dict.fromkeys(errors)),
     )
 
 
@@ -490,6 +513,7 @@ async def _run_manager(
     max_gen_iterations: int,
     max_review_iterations: int,
     phase_costs: list[dict[str, Any]],
+    errors: list[str],
     *,
     reviewer_report: str = "",
     project_id: str = "",
@@ -520,6 +544,7 @@ async def _run_manager(
     spent += m_cost
     phase_costs.append({"cycle": cycle + 1, "agent": "manager", "cost": m_cost})
     logger.info("[Manager] Done. Cost=$%.4f", m_cost)
+    ended = _ended("manager", m_result, errors)
 
     manager_answer = m_state.get("answer", m_state.get("last_answer", ""))
     directives = _parse_manager_directives(manager_answer)
@@ -535,7 +560,7 @@ async def _run_manager(
                 cost=m_cost,
                 total_spent=spent,
                 budget=budget,
-                message="Manager done",
+                message=ended,
             )
         )
         await on_event(
@@ -585,41 +610,16 @@ async def _build_wiki_summary(
     reviewer_report: str = "",
 ) -> str:
     """Build a summary of the current wiki state for the manager."""
-    count = await wiki.count()
-    if count == 0:
+    stats = await wiki_stats(wiki)
+    if not stats.nodes:
         return "\nWiki state: EMPTY — no knowledge has been gathered yet."
 
-    lines = [f"\nWiki state: {count} knowledge nodes."]
-
-    # Category breakdown with percentages
-    if hasattr(wiki, "_type_index") and wiki._type_index:
-        lines.append("Categories:")
-        for cat, ids in sorted(wiki._type_index.items(), key=lambda x: -len(x[1])):
-            pct = len(ids) / count * 100
-            lines.append(f"  {cat}: {len(ids)} ({pct:.0f}%)")
-
-    # Edge stats
-    backend = wiki._backend
-    if hasattr(backend, "_graph"):
-        edge_count = backend._graph.number_of_edges()
-        lines.append(f"Edges: {edge_count}")
-
-        # Relation distribution
-        relation_counts: dict[str, int] = {}
-        for _, _, data in backend._graph.edges(data=True):
-            edge_obj = data.get("edge")
-            if edge_obj:
-                rel = getattr(edge_obj, "relation", "unknown")
-                relation_counts[rel] = relation_counts.get(rel, 0) + 1
-        if relation_counts:
-            lines.append("Edge relations:")
-            for rel, cnt in sorted(relation_counts.items(), key=lambda x: -x[1]):
-                lines.append(f"  {rel}: {cnt}")
-
-        # Orphan count
-        orphan_count = sum(1 for n in backend._graph.nodes() if backend._graph.degree(n) == 0)
-        orphan_pct = orphan_count / count * 100 if count else 0
-        lines.append(f"Orphan nodes: {orphan_count} ({orphan_pct:.0f}%)")
+    lines = [
+        f"\nWiki state: {stats.nodes} knowledge nodes.",
+        *category_lines(stats, "Categories:"),
+        f"Edges: {stats.edges}",
+        *edge_lines(stats, "Edge relations:"),
+    ]
 
     # Top subjects
     subject_counts: dict[str, int] = {}
@@ -639,6 +639,15 @@ async def _build_wiki_summary(
         lines.append(f"\nReviewer report:\n{reviewer_report}")
 
     return "\n".join(lines)
+
+
+def _ended(agent: str, result: FlowResult, errors: list[str]) -> str:
+    """How an agent's run ended, for its event; a failure is also noted in ``errors``."""
+    if result.error is None:
+        return f"{agent.capitalize()} done"
+    logger.warning("[%s] Failed: %s", agent.capitalize(), result.error)
+    errors.append(f"{agent}: {result.error}")
+    return f"{agent.capitalize()} failed: {result.error}"
 
 
 def _has_budget(spent: float, budget: float) -> bool:
@@ -663,14 +672,11 @@ def _parse_manager_directives(text: str) -> dict[str, str]:
     """Parse the manager's structured output into directives for each agent."""
     directives = _empty_directives()
 
-    # Parse DECISION
-    upper = text.upper()
-    if "READY_TO_WRITE" in upper:
-        directives["decision"] = "READY_TO_WRITE"
-    elif "DONE" in upper and "DECISION" in upper:
-        directives["decision"] = "DONE"
-    else:
-        directives["decision"] = "RESEARCH_MORE"
+    # Parse DECISION, from its own section: the plans may use the same words
+    decided = re.search(
+        r"RESEARCH_MORE|READY_TO_WRITE|DONE", _extract_section(text, "DECISION").upper()
+    )
+    directives["decision"] = decided.group() if decided else "RESEARCH_MORE"
 
     # Parse sections
     directives["researcher_plan"] = _extract_section(text, "RESEARCHER_PLAN")

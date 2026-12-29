@@ -17,6 +17,7 @@ from ai_arch_toolkit.nanope.research_center._pipeline import (
     PipelineEvent,
     run_pipeline,
 )
+from ai_arch_toolkit.nanope.research_center._wiki import wiki_stats
 from ai_arch_toolkit.toolkit.memory.graph._store import GraphStore
 
 
@@ -58,7 +59,7 @@ def _migrate_from_json(conn: sqlite3.Connection) -> None:
                     meta.get("budget", "1.00"),
                     meta.get("max_cycles", "3"),
                     meta.get("grok_model", "grok-4-1-fast-reasoning"),
-                    meta.get("gemini_model", "gemini-3-flash"),
+                    meta.get("gemini_model", "gemini-3-flash-preview"),
                     meta.get("created_at", datetime.now(UTC).isoformat()),
                     meta.get("status", "new"),
                     meta.get("wiki_node_count", "0"),
@@ -187,7 +188,7 @@ class ProjectState(rx.State):
             "budget": form_data.get("budget", "1.00"),
             "max_cycles": form_data.get("max_cycles", "3"),
             "grok_model": form_data.get("grok_model", "grok-4-1-fast-reasoning"),
-            "gemini_model": form_data.get("gemini_model", "gemini-3-flash"),
+            "gemini_model": form_data.get("gemini_model", "gemini-3-flash-preview"),
             "created_at": created_at,
             "status": "new",
             "wiki_node_count": "0",
@@ -240,7 +241,7 @@ class PipelineState(rx.State):
     budget: float = 1.0
     max_cycles: int = 3
     grok_model: str = "grok-4-1-fast-reasoning"
-    gemini_model: str = "gemini-3-flash"
+    gemini_model: str = "gemini-3-flash-preview"
 
     # Progress
     is_running: bool = False
@@ -528,12 +529,8 @@ class WikiState(rx.State):
         wiki = await get_wiki(project_id)
         count = await wiki.count()
 
-        # Get categories from type index
-        cat_list: list[dict[str, str]] = []
-        if hasattr(wiki, "_type_index") and wiki._type_index:
-            for cat_name, node_ids in wiki._type_index.items():
-                cat_list.append({"name": cat_name, "count": str(len(node_ids))})
-        cat_list.sort(key=lambda c: c["name"])
+        categories = (await wiki_stats(wiki)).categories
+        cat_list = [{"name": name, "count": str(size)} for name, size in sorted(categories.items())]
 
         async with self:
             self._project_id = project_id
@@ -700,9 +697,8 @@ class GraphState(rx.State):
         count = await wiki.count()
 
         stats: dict[str, str] = {"nodes": str(count)}
-        if hasattr(wiki, "_type_index") and wiki._type_index:
-            for cat, ids in sorted(wiki._type_index.items()):
-                stats[f"cat:{cat}"] = str(len(ids))
+        for cat, size in sorted((await wiki_stats(wiki)).categories.items()):
+            stats[f"cat:{cat}"] = str(size)
 
         # Build 3D graph data from backend
         backend = wiki._backend

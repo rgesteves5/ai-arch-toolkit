@@ -2,12 +2,43 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from ai_arch_toolkit.core._tools import ToolGroup
 from ai_arch_toolkit.core._tools._decorator import tool
 from ai_arch_toolkit.toolkit.memory._types import Node, NodeType, SearchResult
 from ai_arch_toolkit.toolkit.memory.graph._store import GraphStore
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WikiStats:
+    """The knowledge base in numbers.
+
+    ``categories`` and ``relations`` count the nodes and the edges of each kind, the largest
+    first; ``orphans`` are the nodes with no edge at all.
+    """
+
+    nodes: int
+    edges: int
+    categories: dict[str, int]
+    relations: dict[str, int]
+    orphans: list[Node]
+
+
+async def wiki_stats(store: GraphStore) -> WikiStats:
+    """Count what the knowledge base holds, through the store's public methods."""
+    nodes = await store.list()
+    edges = [edge for node in nodes for edge in await store.edges(node.id, direction="out")]
+    linked = {end for edge in edges for end in (edge.source, edge.target)}
+    return WikiStats(
+        nodes=len(nodes),
+        edges=len(edges),
+        categories=dict(Counter(node.type for node in nodes).most_common()),
+        relations=dict(Counter(edge.relation for edge in edges).most_common()),
+        orphans=[node for node in nodes if node.id not in linked],
+    )
 
 
 def wiki_read_tools(store: GraphStore) -> ToolGroup:
@@ -81,14 +112,13 @@ def wiki_read_tools(store: GraphStore) -> ToolGroup:
     @tool
     async def wiki_categories() -> str:
         """List all node categories in the wiki with their counts."""
-        type_index = store._type_index
-        if not type_index:
+        stats = await wiki_stats(store)
+        if not stats.nodes:
             return "Wiki is empty — no categories yet."
         lines = ["Wiki categories:"]
-        for cat, ids in sorted(type_index.items()):
-            lines.append(f"  {cat}: {len(ids)} nodes")
-        total = sum(len(ids) for ids in type_index.values())
-        lines.append(f"Total: {total} nodes")
+        for cat, count in sorted(stats.categories.items()):
+            lines.append(f"  {cat}: {count} nodes")
+        lines.append(f"Total: {stats.nodes} nodes")
         return "\n".join(lines)
 
     @tool
@@ -254,45 +284,13 @@ def wiki_analysis_tools(store: GraphStore) -> ToolGroup:
     @tool
     async def wiki_graph_stats() -> str:
         """Get statistics about the wiki graph: nodes, edges, orphans, distributions."""
-        count = await store.count()
-        if count == 0:
+        stats = await wiki_stats(store)
+        if not stats.nodes:
             return "Wiki is empty — no nodes."
-
-        lines = [f"Total nodes: {count}"]
-
-        # Category distribution
-        type_index = store._type_index
-        if type_index:
-            lines.append("Category distribution:")
-            for cat, ids in sorted(type_index.items(), key=lambda x: -len(x[1])):
-                pct = len(ids) / count * 100
-                lines.append(f"  {cat}: {len(ids)} ({pct:.0f}%)")
-
-        # Edge stats
-        backend = store._backend
-        edge_count = 0
-        relation_counts: dict[str, int] = {}
-        orphan_count = 0
-        if hasattr(backend, "_graph"):
-            edge_count = backend._graph.number_of_edges()
-            lines.append(f"Total edges: {edge_count}")
-            for _, _, data in backend._graph.edges(data=True):
-                edge_obj = data.get("edge")
-                if edge_obj:
-                    rel = getattr(edge_obj, "relation", "unknown")
-                    relation_counts[rel] = relation_counts.get(rel, 0) + 1
-            if relation_counts:
-                lines.append("Edge relation distribution:")
-                for rel, cnt in sorted(relation_counts.items(), key=lambda x: -x[1]):
-                    lines.append(f"  {rel}: {cnt}")
-            # Orphan count
-            for node_id in backend._graph.nodes():
-                if backend._graph.degree(node_id) == 0:
-                    orphan_count += 1
-            orphan_pct = orphan_count / count * 100 if count else 0
-            lines.append(f"Orphan nodes: {orphan_count} ({orphan_pct:.0f}%)")
-
-        return "\n".join(lines)
+        return "\n".join(
+            [f"Total nodes: {stats.nodes}", *category_lines(stats, "Category distribution:")]
+            + [f"Total edges: {stats.edges}", *edge_lines(stats, "Edge relation distribution:")]
+        )
 
     @tool
     async def wiki_find_orphans(limit: int = 20) -> str:
@@ -301,17 +299,11 @@ def wiki_analysis_tools(store: GraphStore) -> ToolGroup:
         Args:
             limit: Maximum number of orphan nodes to return.
         """
-        backend = store._backend
-        orphans: list[str] = []
-        if hasattr(backend, "_graph"):
-            for node_id in backend._graph.nodes():
-                if backend._graph.degree(node_id) == 0:
-                    node = await backend.get_node(node_id)
-                    if node:
-                        orphans.append(f"[{node.type}] id={node.id}: {_node_text(node)[:100]}")
-                    if len(orphans) >= limit:
-                        break
-
+        stats = await wiki_stats(store)
+        orphans = [
+            f"[{node.type}] id={node.id}: {_node_text(node)[:100]}"
+            for node in stats.orphans[:limit]
+        ]
         if not orphans:
             return "No orphan nodes found — all nodes are connected."
         return f"Orphan nodes ({len(orphans)}):\n" + "\n".join(orphans)
@@ -398,6 +390,27 @@ def wiki_notes_tools(project_id: str) -> ToolGroup:
         return "Notes:\n" + "\n".join(f"  {r['key']} (updated {r['updated_at']})" for r in rows)
 
     return ToolGroup(notes_write, notes_read, notes_list)
+
+
+def category_lines(stats: WikiStats, heading: str) -> list[str]:
+    """Each category with its count and its share of the nodes."""
+    return [
+        heading,
+        *(
+            f"  {name}: {count} ({count / stats.nodes * 100:.0f}%)"
+            for name, count in stats.categories.items()
+        ),
+    ]
+
+
+def edge_lines(stats: WikiStats, heading: str) -> list[str]:
+    """Each relation with its count, if there are any, and the orphans with their share."""
+    relations = [f"  {name}: {count}" for name, count in stats.relations.items()]
+    share = len(stats.orphans) / stats.nodes * 100
+    return [
+        *([heading, *relations] if relations else []),
+        f"Orphan nodes: {len(stats.orphans)} ({share:.0f}%)",
+    ]
 
 
 def _node_text(node: Node) -> str:
