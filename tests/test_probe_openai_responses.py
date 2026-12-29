@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from openai.types.responses import ResponseFunctionToolCall, ResponseReasoningItem
+from scripts import probe_openai_responses
 from scripts.probe_openai_responses import (
     Budget,
     Check,
@@ -102,3 +103,19 @@ def test_filler_is_long_enough_and_fixed() -> None:
     text = filler(9000)
     assert len(text) >= 9000
     assert text == filler(9000)
+
+
+@pytest.mark.parametrize(("oks", "code"), [((False, False), 1), ((True, False), 0)])
+def test_a_run_where_no_request_got_through_fails(
+    tmp_path, monkeypatch, oks: tuple[bool, ...], code: int
+) -> None:
+    def run_checks(self: Prober, *models: str) -> None:
+        for ok in oks:
+            self.samples.append(
+                Sample(scenario="check", endpoint="responses", model="m", effort=None, ok=ok)
+            )
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setattr(Prober, "run_checks", run_checks)
+    asked = ["--skip-latency", "--output-dir", str(tmp_path)]
+    assert probe_openai_responses.main(asked) == code

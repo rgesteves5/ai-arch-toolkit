@@ -6,6 +6,8 @@ import base64
 import struct
 import zlib
 
+import pytest
+from scripts import probe_images
 from scripts.probe_images import (
     Budget,
     Check,
@@ -114,3 +116,22 @@ def test_render_lists_every_outcome() -> None:
     text = render(outcomes, Budget(cap=2.0, spent=0.03), "20261003T000000Z")
     assert "$0.03 of $2.00" in text
     assert "## 1a · openai · usage?" in text
+
+
+@pytest.mark.parametrize(("answers", "code"), [((False, False), 1), ((True, False), 0)])
+def test_a_run_where_no_check_got_an_answer_fails(
+    tmp_path, monkeypatch, answers: tuple[bool, ...], code: int
+) -> None:
+    """A refusal is an answer worth reading; a run of failures only (no network) is not."""
+
+    def check(number: int, answered: bool) -> Check:
+        def run(probe: Probe) -> str:
+            if not answered:
+                raise ConnectionError("no network")
+            return "ok"
+
+        return Check(number=str(number), provider="p", question="q", worst_usd=0.1, run=run)
+
+    checks = tuple(check(number, answered) for number, answered in enumerate(answers))
+    monkeypatch.setattr(probe_images, "CHECKS", checks)
+    assert probe_images.main(["--output-dir", str(tmp_path)]) == code
