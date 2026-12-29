@@ -17,7 +17,9 @@ class ResourcePolicy:
 
     ``allowed_roots`` bounds the files on disk, and ``allowed_packages`` the installed packages
     whose files a ``package://`` reference may read: ``None`` for any, an empty set for none. A
-    package's own name covers those inside it.
+    package's own name covers those inside it. ``allow_symlinks=False`` refuses a path with a link
+    in it, a linked folder on the way included, unless the link is at the top of the file system
+    (``/tmp`` on macOS) or on the way to an allowed root.
     """
 
     allowed_roots: tuple[Path, ...] = ()
@@ -60,8 +62,8 @@ class ResourcePolicy:
         expanded = path.expanduser()
         if not self.allow_absolute_paths and expanded.is_absolute():
             raise ResourcePolicyError(f"absolute resource paths are not allowed: {expanded}")
-        if not self.allow_symlinks and expanded.is_symlink():
-            raise ResourcePolicyError(f"symbolic links are not allowed: {expanded}")
+        if not self.allow_symlinks and (link := self._link_in(expanded)) is not None:
+            raise ResourcePolicyError(f"symbolic links are not allowed: {link}")
         resolved = expanded.resolve()
         if self.allowed_roots and not any(
             resolved == root or resolved.is_relative_to(root) for root in self.allowed_roots
@@ -71,6 +73,25 @@ class ResourcePolicy:
                 f"resource path {resolved} is outside allowed roots: {roots}"
             )
         return resolved
+
+    def _link_in(self, path: Path) -> Path | None:
+        """The first link in ``path`` as it is written, its folders included.
+
+        Two kinds of linked folder are followed: one at the top of the file system, which the
+        system made (``/tmp`` on macOS), and one on the way to an allowed root.
+        """
+        for place in reversed((path, *path.parents)):
+            if not place.is_symlink():
+                continue
+            of_the_system = place.is_absolute() and place.parent == Path(place.anchor)
+            leads_to, stands_in = place.resolve(), place.parent.resolve()
+            to_a_root = any(
+                root.is_relative_to(leads_to) and not stands_in.is_relative_to(root)
+                for root in self.allowed_roots
+            )
+            if place == path or not (of_the_system or to_a_root):
+                return place
+        return None
 
     def check_package(self, package: str) -> None:
         """Reject a package outside an optional allowlist."""

@@ -224,6 +224,50 @@ def test_symlink_can_be_disabled(tmp_path: Path) -> None:
         load_resource(link, policy=ResourcePolicy(allow_symlinks=False))
 
 
+@pytest.fixture
+def linked_folder(tmp_path: Path) -> Path:
+    """``linked/prompts/a.txt``, where ``linked`` is a link to the folder ``real``."""
+    (tmp_path / "real" / "prompts").mkdir(parents=True)
+    (tmp_path / "real" / "prompts" / "a.txt").write_text("content")
+    try:
+        (tmp_path / "linked").symlink_to(tmp_path / "real", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    return tmp_path / "linked"
+
+
+def test_a_linked_folder_on_the_way_is_a_symlink_too(
+    linked_folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    policy = ResourcePolicy(allow_symlinks=False)
+    with pytest.raises(ResourcePolicyError, match=r"symbolic links are not allowed: .*linked$"):
+        load_resource(linked_folder / "prompts" / "a.txt", policy=policy)
+    with pytest.raises(ResourcePolicyError, match="symbolic links"):
+        ResourceResolver(policy=policy).load_directory(linked_folder / "prompts")
+    monkeypatch.chdir(linked_folder.parent)
+    with pytest.raises(ResourcePolicyError, match="symbolic links"):
+        load_resource("linked/prompts/a.txt", policy=policy)
+    assert load_resource("real/prompts/a.txt", policy=policy).text == "content"
+
+
+def test_a_link_on_the_way_to_an_allowed_root_is_followed(linked_folder: Path) -> None:
+    root = linked_folder / "prompts"
+    policy = ResourcePolicy(allow_symlinks=False, allowed_roots=(root,))
+    assert load_resource(root / "a.txt", policy=policy).text == "content"
+    (root / "more").symlink_to(root, target_is_directory=True)
+    with pytest.raises(ResourcePolicyError, match=r"symbolic links are not allowed: .*more$"):
+        load_resource(root / "more" / "a.txt", policy=policy)
+
+
+def test_a_link_of_the_system_is_followed() -> None:
+    """``/tmp`` is a link on macOS, and ``/bin`` on most Linux."""
+    links = [place for place in Path("/").iterdir() if place.is_symlink() and place.is_dir()]
+    if not links:
+        pytest.skip("no link at the top of this file system")
+    path = links[0] / "no-such-file.txt"
+    assert ResourcePolicy(allow_symlinks=False).check_path(path) == path.resolve()
+
+
 def test_remote_resources_are_disabled_before_loader_lookup() -> None:
     with pytest.raises(ResourceLoadError, match="remote resources are disabled"):
         load_resource("https://example.com/prompt.txt")
