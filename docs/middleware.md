@@ -156,7 +156,7 @@ llm = LLM("claude-sonnet-5", middleware=[TracingMiddleware(tracer_name="my-app")
 
 ### MemoryMiddleware & ModerationMiddleware
 
-- **`MemoryMiddleware`** — auto-injects relevant memories into the system prompt and records each turn. See [Memory](memory.md#memorymiddleware).
+- **`MemoryMiddleware`** — auto-injects relevant memories into the system prompt and records each answer. See [Memory](memory.md#memorymiddleware).
 - **`ModerationMiddleware`** — screens input and/or output through a content moderator. See [Moderation](moderation.md).
 
 ---

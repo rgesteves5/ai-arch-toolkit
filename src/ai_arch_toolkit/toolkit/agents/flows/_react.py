@@ -184,7 +184,7 @@ async def _run_tool(tools: ToolGroup, call: ToolCall) -> ToolResult:
 def react_initial_state(task: Content) -> dict[str, Any]:
     """Create the initial operational state for a react_flow.
 
-    A state that a run finished answers nothing more. For the next question in the same
+    A state whose run ended with an answer answers nothing more. For the next question in the same
     conversation, start a new one: ``{"messages": [*state["messages"], user("...")]}``.
 
     Returns:

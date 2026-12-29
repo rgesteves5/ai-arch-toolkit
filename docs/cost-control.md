@@ -103,7 +103,8 @@ if result.flow_result.denied_by is not None:
 
 `denied_by` names the cap that refused the call that stopped the run. It is `None` when no call was
 refused: the run ended on its own, or `max_wall_s` stopped it between two steps, and then the
-trace ends with a `budget_exceeded` step. `result.report.breached` names every cap the run reached,
+trace ends with a `budget_exceeded` step. It is `None` too when the call refused was a batch, which
+has no cap to name. `result.report.breached` names every cap the run reached,
 and `result.report.over_budget` says that there is one, also when the run ended well with its last
 allowed call. With
 `reserve="strict"` a call is refused when its worst case does not fit, so a run capped at $0.05 may
@@ -205,9 +206,9 @@ Flows and agents that run inside the scope spend from it too. In that case a den
 of `flow.run()`, because the scope owns the budget, not the flow.
 
 `BudgetExceeded` is the refusal of the budget itself. It is a kind of `AdmissionDenied`, the refusal
-of the meter: a shared ceiling, a batch, and a call that lost a race for the last place raise the
-plain one. Catch `AdmissionDenied` to handle them all; `dimension` names the cap in both (a batch
-has none).
+of the meter: a shared ceiling and a call that lost a race for the last place raise the plain one,
+and a batch raises another kind, `NotMeteredOperationError`. Catch `AdmissionDenied` to handle them
+all; `dimension` names the cap in each (a batch has none).
 
 ## One ceiling for many runs
 
@@ -242,7 +243,7 @@ provider's documentation:
 - **Unbilled** (a request refused with a 429; Anthropic's error responses; Gemini's 400 and 500):
   costs nothing.
 - **Indeterminate** (other providers' error responses, a timeout or a lost connection after
-  sending, a dropped stream, an error inside a stream): counted at its worst case.
+  sending, a dropped stream, an error other than a 429 inside a stream): counted at its worst case.
 
 An indeterminate failure does not add to `report.cost`, because nothing is known to have been
 charged. Its bound goes into `report.cost_at_most` and counts against `max_cost`. A response that

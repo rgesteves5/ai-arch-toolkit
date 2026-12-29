@@ -85,8 +85,8 @@ flow = Flow(*scrape_steps, FlowStep(step=synthesize, after=names), max_paralleli
   work (tool calls, HTTP, DB), and gives a controlled rollout.
 - **Only affects genuine fan-out** — the parallel branch of a DAG where several
   steps are ready simultaneously. Sequential and single-ready-step execution is
-  unaffected. A flow is a DAG only when some step declares a dependency (`after=`):
-  without one, the steps run in order, one at a time.
+  unaffected. A flow is a DAG only when some step declares a dependency (`after=`,
+  `after_any=` or `after_optional=`): without one, the steps run in order, one at a time.
 - `n` must be `>= 1` (else `ValueError` at construction).
 
 **Use it when** you want to shape one orchestration's width — bound memory, throttle

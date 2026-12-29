@@ -119,10 +119,10 @@ def test_render_lists_every_outcome() -> None:
 
 
 @pytest.mark.parametrize(("answers", "code"), [((False, False), 1), ((True, False), 0)])
-def test_a_run_where_no_check_got_an_answer_fails(
+def test_a_run_where_no_check_ran_to_its_end_fails(
     tmp_path, monkeypatch, answers: tuple[bool, ...], code: int
 ) -> None:
-    """A refusal is an answer worth reading; a run of failures only (no network) is not."""
+    """The report says why each one stopped: no network, or a request the provider refused."""
 
     def check(number: int, answered: bool) -> Check:
         def run(probe: Probe) -> str:

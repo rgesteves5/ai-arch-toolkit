@@ -255,7 +255,7 @@ profiles:                                   # load_agent_manifest(..., profile="
   production:
     limits: { max_cost: 0.25 }
 
-override_policy:                            # governs runtime overrides; no allow, no override
+override_policy:                            # governs runtime overrides; with no allow here or in a parent, none
   allow: [strategy.phases.planner.model.model, limits.max_cost]
   deny: [strategy.knobs]
 ```
@@ -302,8 +302,8 @@ What the manifest layer guarantees:
 - **Models are data** — `manifest.phase_models()` returns the validated
   per-phase model configs; `agent_from_manifest` binds each factory result as
   the `<phase>_llm` dep (an explicit `deps` entry wins; a declared model with
-  neither is an error). An `LLM` takes no `null` and ignores `profile` with a
-  warning: leave both out of `LLM(**cfg)`.
+  neither is an error). An `LLM` ignores `profile` with a warning and refuses a
+  `null` `max_tokens` or `temperature`: leave them out of `LLM(**cfg)`.
 - **Secrets are rejected** — `api_key`-like fields anywhere in a manifest fail
   the load.
 - **Static validation for CI** — registry-aware checks (strategy name, phase

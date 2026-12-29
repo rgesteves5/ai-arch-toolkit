@@ -56,7 +56,8 @@ Generated probe artifacts are local diagnostic files and are ignored by git.
 The tables record each model's latest live run. The text above each table gives the adapter's
 current rules, which follow each provider's documentation per model (OpenAI's efforts were also
 measured live): an option a model does not take raises `RequestError` before anything is sent, or
-is dropped where the text says so. A name that the adapter does not know is left out with a
+is dropped. A `thinking_budget` is dropped with a warning on a model that takes none, `logprobs`
+without one on Claude, Gemini and Grok, and others where the text says so. A name that the adapter does not know is left out with a
 warning. A model that it does not know gets the rules of the provider's current generation; on
 OpenAI it gets looser ones (the row "A model not listed").
 `tests/integration/test_provider_hardening_live.py` holds the cheap owner-run checks of those
@@ -197,7 +198,7 @@ adapter uses. See the [model page](https://developers.openai.com/api/docs/models
 `gpt-6-cyber` (Daybreak Red access, no batch) and `gpt-6-rosalind` (approved life-sciences
 organizations, no model page) are priced only, at $20 and $100, and $15 and $75, per million
 tokens, with long-context rates over 272K (Rosalind at a promotional price through 2026-12-31,
-above); their efforts are not published, so they get the rules of a model not listed (below).
+above); their efforts are not published, so they get the rules of a model not listed (above).
 
 ### GPT-6 Astra (added 2026-09-04)
 

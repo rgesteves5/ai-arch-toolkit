@@ -250,8 +250,8 @@ for st in trace.steps:
 ```
 
 `trace.confidence` is the lowest one of the whole run, every pass of a loop included, and the flows
-a step ran in an attempt it then repeated: a loop that scored 0.1 and then 0.95 reports 0.1. The
-last step's is `result.final_result.confidence`. A nested flow reports the lowest too, so a
+a step ran in an attempt it then repeated: a loop that scored 0.1 and then 0.95 reports 0.1. Of a
+plain step that was retried, only the last attempt counts. The last step's is `result.final_result.confidence`. A nested flow reports the lowest too, so a
 `confidence_threshold` on the step around a loop runs the whole loop again: put the threshold inside
 it, as `reflexion_flow(threshold=...)` does.
 
@@ -361,14 +361,14 @@ A Flow composes Steps into an execution graph. There is no mode to set: the step
 the flow is built, and `flow.is_dag` says whether it runs as a DAG.
 
 - **DAG** — some step declares `after`, `after_any` or `after_optional` (`is_dag` is `True`). The
-  flow runs once; a `when` that returns False skips its step (and, by skip propagation, the steps
-  that depend on it), and `max_iterations` is not used.
+  flow runs once; a `when` that returns False skips its step (and the steps that need it, by the
+  rules of [the table below](#skip-propagation-and-weak-dependencies)), and `max_iterations` is not used.
 - **Cyclic** — no step declares any of them, but some step has a `when` condition. `max_iterations`
   is required.
 - **Sequential** — neither: one pass over the steps, in the order they were declared.
 
 A step that ends in error stops a sequential or cyclic flow unless its policy's `on_exhausted` is
-`"continue"` or `"fallback"`; in a DAG it only skips the steps that depend on it.
+`"continue"` or `"fallback"`; in a DAG it only skips the steps that need it.
 
 ### Sequential
 
@@ -702,8 +702,9 @@ Steps: `llm_call` (when: needs_llm_call) → `execute_tools` (when: has_tool_cal
 
 On the last turn the model is told to answer without tools (`final_answer_hint`); a tool it asks
 for all the same does not run, as no turn is left to read its result. The run leaves the whole
-conversation under `messages`, the answer included. The state keeps the marks of a finished run, so
-running it again calls nothing. Ask the next question on a new state:
+conversation under `messages`, the answer included. The exception is a model that still asks for a
+tool on that last turn: its text is only under `answer`. A state whose run ended with an answer keeps
+the marks of a finished run, so running it again calls nothing. Ask the next question on a new state:
 
 ```python
 state = State(operational={"messages": [*state["messages"], user("And on Mars?")]})

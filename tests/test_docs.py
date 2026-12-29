@@ -2,9 +2,10 @@
 
 For every page of ``docs/``:
 
-1. A Python block that imports from ``ai_arch_toolkit`` parses, and every name it imports is
-   there. A block with no such import (a signature, a fragment) is not read.
-2. Every link to another page or to a heading points at one that exists.
+1. A Python block that imports from ``ai_arch_toolkit`` parses, and every name of its
+   ``from … import`` lines is there. A block with no such import (a signature, a fragment) is
+   not read.
+2. Every inline link to another page or to a heading points at one that exists.
 
 Nothing in a guide is run: no LLM is built, no network is touched.
 """

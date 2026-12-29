@@ -18,8 +18,8 @@ Many examples default to inexpensive models (`gpt-4.1-mini`,
 Check provider pricing before running the full set.
 
 API keys: as written, the examples call OpenAI and Anthropic (`OPENAI_API_KEY`,
-`ANTHROPIC_API_KEY`), and 49 also needs `BRAVE_SEARCH_API_KEY` or
-`TAVILY_API_KEY`. `.env.example` names the keys of the other providers, for when
+`ANTHROPIC_API_KEY`). Example 49 runs a local model and needs only
+`BRAVE_SEARCH_API_KEY` or `TAVILY_API_KEY`. `.env.example` names the keys of the other providers, for when
 you change the model. Pure-Python examples (no LLM call) work without any key.
 
 ## By topic

@@ -61,7 +61,7 @@ On OpenAI, the aspect ratio and the resolution together become the `size`:
 - `muse-image-2.0` draws the size asked, the same way: 262,144 to 4,608,000 pixels, with ratios
   from 1:4 to 4:1. `muse-image-1.0` reads only the ratio.
 
-Gemini takes its documented ratios (`1:8` to `8:1` on 3.1 Flash and Nano Banana, `1:1` to `21:9`
+Gemini takes its documented ratios (`1:8` to `8:1` on 3.1 Flash and Nano Banana, `9:16` to `21:9`
 on the others) and sizes (`512` on 3.1 Flash only, `8K` on Nano Banana 3 only, `1K` only on Flash
 Lite). xAI takes the ratios its SDK
 converts.
@@ -71,7 +71,7 @@ converts.
 `Usage` keeps image tokens apart from text tokens: `image_input_tokens`, `image_output_tokens`,
 and `image_count` for a provider that bills per image. `ModelPricing` has the matching rates:
 `image_input`, `image_output`, their `batch_` variants, and `per_image`. An image rate left out
-falls back to the text rate. Image tokens count against a budget's token caps. A strict budget
+falls back to the text rate, and a batch image rate to the image rate. Image tokens count against a budget's token caps. A strict budget
 reserves, for each image asked, the model's per-image price plus the image output tokens its
 provider publishes for the model, the quality and the size asked: OpenAI's calculator, and
 Gemini's count per image size. A quality or a size left to the model reserves the dearest it can pick (`auto` has

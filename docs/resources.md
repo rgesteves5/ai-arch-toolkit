@@ -122,7 +122,9 @@ resource = load_resource("prompts/system.md", policy=policy)
 Without a policy, the default one applies: a file of up to 5 MiB (5,242,880 bytes), from any folder
 the process can read, by an absolute path or through a symbolic link too, from any installed
 package, and nothing remote. Give a policy with `allowed_roots` when the path comes from outside
-your program; `allow_symlinks=False` and `allow_absolute_paths=False` close the other two.
+your program: it checks where the path really leads. `allow_absolute_paths=False` refuses an absolute
+path. `allow_symlinks=False` refuses a path that is itself a link, but still follows a linked folder
+on the way to it.
 
 Prompt manifests restrict relative resources to the manifest directory by default. Remote
 resources are disabled; custom loaders must be registered explicitly.

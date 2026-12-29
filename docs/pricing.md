@@ -21,14 +21,16 @@ such a reply is bounded at its worst case and counted in `unmeasured_delivery_co
 ([Cost Control & Budgets](cost-control.md)). A model billed per image reports its usage by the
 images it drew, with or without tokens.
 
-`response.cost` always uses the bundled registry. Inside a run with prices of its own
-(`RunConfig(pricer=...)`), and for a call with a provider-hosted tool, read the cost from the meter:
-the response shows the registry's price of the tokens alone.
+`response.cost` never follows the prices of a run (`RunConfig(pricer=...)`): inside such a run, read
+the cost from the meter. For a call with a hosted web search or code execution, `response.cost` is
+the price of the tokens alone. The meter counts the whole call as an unknown cost
+(`cost_uncertain`) and adds nothing to `report.cost`.
 
 Image models are priced too. Their image tokens take `image_input` and `image_output` (USD per
 1M, with `batch_image_input` and `batch_image_output`; left out, a batch image rate falls back to
 the image rate, and an image rate to the text rate), and a model billed per image takes `per_image`
-(and `batch_per_image`), in USD per image:
+(and `batch_per_image`), in USD per image. The batch rates apply only when `batch_input` is set too,
+and 0 will do:
 
 ```python
 pricing.register("my-image-model", ModelPricing(input=5.0, image_output=30.0))
@@ -111,8 +113,8 @@ per unit its service bills: a request for Brave Search, a credit for Tavily (D56
 budget or a shared `max_cost`, the meter holds one unit before the call, and refuses a call that
 does not fit. With any budget, or with none, it charges the units
 the service billed when the call ends. A request the service refused (no key, a 401, a 429, a
-network error) costs nothing. A tool without an entry stays free, or takes what a custom pricer
-gives it. A tool stopped by its time limit is charged what was billed until then; a second request
+network error) costs nothing. A tool that bills nothing is free without an entry, or takes what a
+custom pricer gives it. A tool that bills under a name with no entry has an unknown cost. A tool stopped by its time limit is charged what was billed until then; a second request
 still under way is not in the report.
 
 ```python

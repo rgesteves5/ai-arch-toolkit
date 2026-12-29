@@ -352,8 +352,8 @@ pip install "ai-arch-toolkit[graph] @ git+https://github.com/rgesteves5/ai-arch-
 The Memory system (`toolkit/memory/`) has its own facade, `GraphStore`. It shares `Graph`'s basic
 node and edge methods (`add`, `get`, `list`, `count`, `connect`, `edges`, `neighbors`, `save`, …)
 but not the algorithms, `copy()`, or the counting and filtering ones (`has`, `degree`, `node_count`,
-`edge_count`, `is_empty`, `get_stats`, `list_edges`, `get_edges_between`, `filter_nodes`,
-`filter_edges`), and adds memory-specific features. It takes a
+`edge_count`, `is_empty`, `get_stats`, `list_edges`, `get_edges_between`, `get_orphan_nodes`,
+`filter_nodes`, `filter_edges`), and adds memory-specific features. It takes a
 `MemoryBackend`, a backend that can also search, such as the memory package's own
 `NetworkXBackend` (the core one plus keyword search):
 

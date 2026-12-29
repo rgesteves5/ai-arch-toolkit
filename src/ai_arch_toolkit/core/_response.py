@@ -179,8 +179,9 @@ class Response:
     """Immutable LLM response with string-like convenience.
 
     ``cost`` is what the provider said the call cost, or else its tokens at the bundled price
-    table; ``None`` is an unknown cost. It leaves out what a provider-hosted tool charges apart
-    (the run's meter says that the cost is unknown), and does not follow the ``pricer`` of a run.
+    table; ``None`` is an unknown cost. It leaves out what a hosted web search or code execution
+    charges apart (the run's meter says that the cost is unknown), and does not follow the
+    ``pricer`` of a run.
     """
 
     text: str = ""

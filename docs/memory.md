@@ -271,7 +271,7 @@ mw = MemoryMiddleware(
 )
 llm = LLM("claude-sonnet-5", middleware=[mw])
 # The top-k memories for the latest user message are now prepended to the
-# system prompt, and each turn is recorded back into the store.
+# system prompt, and each answer is recorded back into the store.
 ```
 
 The recall query is the text of the latest `user` message: string content, or the text parts of a list — plain strings, `cache()` parts and dicts that carry a `text` key — joined by a space. Images and documents are left out, so `user(["What is my cat called?", image(...)])` searches for its question; a message with no text part yields no query, and nothing is injected. A turn with a query or a reply text is recorded as `{"query": ..., "response_summary": ...}`, the summary being the reply's first 200 characters.
@@ -292,21 +292,22 @@ is among them depends on where moderation stands: see
 
 **An old or loosely related memory.** Memories do not expire, and without embeddings one shared word,
 even "the", is enough to find one; a mark stays part of its word, so `tide?` does not find `tide`.
-A `find` of your own sets the limits:
+A `find` of your own can limit the age. `search` gives the best match first, so keep its order:
 
 ```python
 from datetime import UTC, datetime, timedelta
 
-from ai_arch_toolkit.toolkit.memory import composite_score
-
 async def recent_facts(query: str, k: int = 5):
     limit = datetime.now(UTC) - timedelta(days=90)
     hits = await store.search(query, type="fact", k=50)
-    kept = [hit for hit in hits if hit.node.timestamp >= limit]
-    return sorted(kept, key=composite_score, reverse=True)[:k]
+    return [hit for hit in hits if hit.node.timestamp >= limit][:k]
 
 mw = MemoryMiddleware(find=recent_facts, record=history.append)
 ```
+
+The comparison needs timestamps with a time zone, which the store writes by itself. With embeddings,
+`hit.score` says how close a memory is, so a `find` can also leave out the low ones. Without them,
+every hit has the same score.
 
 **Once per run of an agent.** A question is any new `user` message. `react` sends one, but a strategy
 such as `plan_execute` writes a message for each step, and each is searched and recorded. To remember

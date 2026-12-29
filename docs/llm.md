@@ -33,8 +33,9 @@ See [Model Compatibility](model-compatibility.md) for per-provider support and [
 
 Every call starts from the `LLM`'s defaults: `temperature=0.0`, `max_tokens=4096`, and any other
 keyword argument given to the constructor (a provider parameter such as `top_p`); a call's own
-keyword arguments override them. An option that the adapter knows and the model does not take raises
-`RequestError`. A name that the adapter does not know is ignored with a warning, because the options
+keyword arguments override them. Most options that the adapter knows and the model does not take
+raise `RequestError`. A few are left out instead, such as `thinking_budget`, with a warning, and
+`temperature` or `logprobs`, with none. A name that the adapter does not know is ignored with a warning, because the options
 of a call also go to its fallbacks, which may be of another provider. So a misspelt option
 (`max_tokenz=500`) does not stop the call: watch for the warning.
 
@@ -161,7 +162,7 @@ billing uses delivery. The base constructor requires `delivery=`.
 | `RequestError` | `ValueError` | Refused before anything was sent (`not_sent`): common validation, a model rule of the adapter, or the SDK's own checks |
 | `UnpricedModelError` | `RequestError` | A metered call to a model without a price ([Pricing](pricing.md#unpriced-models-under-a-meter)) |
 | `APIError` | `APIError` | Retains `status_code` and `body`; `unbilled` or `indeterminate` by provider (below) |
-| `RateLimitError` | `APIError` | Retains `retry_after`; `unbilled`, except one an OpenAI-compatible server reports inside a 200 answer (`indeterminate`) |
+| `RateLimitError` | `APIError` | Retains `retry_after`; `unbilled`, with two exceptions (below) |
 | `TransportError` | `ConnectionError` | No usable HTTP response; `not_sent` when connecting failed, else `indeterminate` |
 | `ProviderTimeout` | `TimeoutError` | Provider I/O timeout; `not_sent` when connecting timed out, else `indeterminate` |
 | `ResponseError` | `ProviderError` | An unusable successful response or stream, or a failure reported without a status (`indeterminate`) |
@@ -186,8 +187,8 @@ documented billing:
 | Meta | `indeterminate` (failed requests "may still incur charges") | `indeterminate` |
 
 An OpenAI-compatible server follows the OpenAI row. A 429 is
-`unbilled`, inside a stream too, except one that an OpenAI-compatible server reports inside a 200
-answer (`indeterminate`). Any other error that arrives inside a stream is `indeterminate`.
+`unbilled`, inside a stream too. Two are `indeterminate`: one that an OpenAI-compatible server
+reports inside a 200 answer, and one that Gemini answers after the first part of a long answer. Any other error that arrives inside a stream is `indeterminate`.
 xAI's gRPC transport does not say whether a failed connection sent the request, so its
 `TransportError` and `ProviderTimeout` are always `indeterminate`.
 When a failed response reports its usage (Meta's `response.failed`), the error carries it as
@@ -241,8 +242,8 @@ HTTP response — a refused or dropped connection, a timeout — is retried: the
 adapters raise `TransportError` or `ProviderTimeout`, which also trigger fallbacks and remain
 catchable as `ConnectionError` or `TimeoutError`.
 
-When the provider says how long to wait (`Retry-After`), that wait is used, up to `max_delay`. A
-provider that asks for five minutes is called again after 60 seconds with the default. Raise
+When a 429 says how long to wait (`Retry-After`), that wait is used, up to `max_delay`. The other
+statuses, and xAI, wait by the backoff. A provider that asks for five minutes is called again after 60 seconds with the default. Raise
 `max_delay` to obey a longer wait.
 
 Fallbacks supplied as `LLM` objects use their own retry configuration, so pass
@@ -351,8 +352,8 @@ budget checks, not billing.
 
 To check a count against the model's limits before sending, read them from the
 [Model Catalog](model-catalog.md) (`model_catalog.get(model).context_window`, or the input and
-output limits where the provider gives them apart). The `LLM` never reads the catalog: an option
-a model does not take still raises `RequestError` from its adapter.
+output limits where the provider gives them apart). The `LLM` never reads the catalog: the
+adapter alone decides what happens to an option that a model does not take.
 
 ---
 
@@ -456,7 +457,8 @@ response = await llm.complete("Weather in Paris?", tools=[get_weather], tool_cho
 | `"required"` | The model must call one |
 | a tool's name | The model must call that one |
 
-A model that takes no forced choice (the newest Claude models, Meta's) raises `RequestError` before
+A model that takes no forced choice (Claude Opus and Sonnet from 5.5 on, Fable and Mythos from 5.1
+on, Meta's) raises `RequestError` before
 anything is sent; `model_catalog.get(model).tool_choice_modes` lists what a model takes
 ([Model Catalog](model-catalog.md); there, `named` means a tool's name).
 
@@ -489,7 +491,7 @@ a summary to show in `Response.thinking`), `thinking_effort` sets how hard the m
 `thinking_budget` caps thinking tokens on the models that take a budget. Each adapter applies
 them by the model's documented rules and raises `RequestError` before sending when the model
 does not take a value; a model the adapter does not know gets the rules of the provider's
-current generation.
+current generation (on OpenAI, looser ones: every effort).
 
 | Provider and models | `thinking=True` | `thinking_effort` | `thinking_budget` |
 |---|---|---|---|

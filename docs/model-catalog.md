@@ -97,7 +97,8 @@ narrowed.
 
 Some facts the adapter's tables do not hold stay `None`: whether an adaptive Claude model
 thinks unasked (`thinking_mode`), whether a Gemini 2.5 model that can stop thinking does so by
-default, and the `thinking_mode` of Gemini's image models and of `muse-image-1.0`.
+default, and what Gemini's image models and `muse-image-1.0` do about thinking, structured output,
+JSON mode and streaming.
 
 ## Which models
 
