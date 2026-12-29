@@ -99,7 +99,8 @@ A stream that breaks raises from the loop, after the text that came; nothing is 
 text was read. An OpenAI-compatible server may leave out the finish reason or the closing `[DONE]`.
 An answer that ends with neither, and without the token counts sent after it, was cut:
 `ResponseError`. So was one of Claude that ends with neither its stop reason nor an event after its
-last block, also in a long `complete()`, which goes by stream.
+last block, also in a long `complete()`, which goes by stream. A stream that a compatible server
+compresses cannot be checked, and one of Gemini is not: half an answer then counts as whole.
 
 A cut answer goes to the `fallback` when nothing of it was read yet; `retry=` does not ask for it
 again, because it may have been billed. In a budget it counts at the most it could have cost, as a
@@ -400,7 +401,7 @@ for res in llm.batch_results_sync(batch_id):
 ```
 
 - **`BatchRequest`** — `messages`, plus optional `system`, `tools`, `custom_id`, `kwargs` (e.g. `max_tokens`). `custom_id` ties a request to its result. The messages, the tools and the `output_schema` in `kwargs` take the forms `complete()` takes: text, images and documents, `@tool` functions, a `ToolGroup`, a Pydantic model. An entry of `tools` that is not a tool raises `RequestError`, and nothing is sent.
-- **`BatchResult`** — `custom_id`, `response` (a `Response`, or `None` on failure), `error`. A request that failed, or whose answer cannot be read, is one result with its `error`; the others stay. Its `custom_id` is empty when the line itself is not JSON.
+- **`BatchResult`** — `custom_id`, `response` (a `Response`, or `None` on failure), `error`. A request that failed, or whose answer cannot be read, is one result with its `error`; the others stay. On OpenAI and compatible servers, a line that is not JSON is one too, with an empty `custom_id`; on Anthropic it makes the whole call raise.
 - Ask for the results once the status is `"completed"` (OpenAI) or `"ended"` (Anthropic). Before
   that, OpenAI's `batch_results()` is an empty list, as it is for a batch refused whole, with the
   reason or the status in the log; Anthropic's raises.

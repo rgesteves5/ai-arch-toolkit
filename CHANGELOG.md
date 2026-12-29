@@ -139,16 +139,17 @@ These cases are stricter than before. Each one says what to do.
 - **A gate or an approver that raises** gives a failed call, and the exception no longer leaves
   `execute()`, `async_execute()` or `run_tools()`. Read `result.error` in place of catching it. A
   budget denial, a cancellation, `KeyboardInterrupt` and `SystemExit` still leave the call.
-- **Cut answers.** A stream that ends with no sign of its end raises `ResponseError`, where it gave
-  the half answer as a whole one. For Claude the sign is the stop reason or an event after the last
+- **Cut answers.** A stream of Claude or of an OpenAI-compatible server that ends with no sign of its
+  end raises `ResponseError`, where it gave the half answer as a whole one. For Claude the sign is the stop reason or an event after the last
   block; for an OpenAI-compatible server it is a finish reason, `[DONE]`, or the token counts sent
-  after an answer. In a budget a cut answer counts at the most it could have cost: lower `max_tokens`,
+  after an answer (a compressed stream cannot be checked). In a budget a cut answer counts at the most it could have cost: lower `max_tokens`,
   or raise the limit, if a run stops earlier.
 - **Cut tool calls.** A call that `max_tokens`, a full context or a content filter cut does not run,
   and the model gets an error. Raise `max_tokens` when it happens. A few whole calls are refused too,
   since nothing tells them from a cut one: a last call without inputs that ends exactly at the limit
   or before the filter and, in a Claude answer that did not stream, any last call that ends exactly at
-  the limit.
+  the limit. One whole-looking call still runs: the last one, with inputs, of a Claude answer that did
+  not stream and that the content filter stopped.
 - **Inputs that could not be read** run no tool, not even one that takes any argument name. A tool that
   repaired the text it got under `_raw` no longer receives it: repair `call.input["_raw"]` before you
   execute the call.
@@ -160,18 +161,18 @@ These cases are stricter than before. Each one says what to do.
   limit, or lower `max_tokens`, to keep the answer.
 - **Batches.** `batch_submit()` is refused under a `SharedBudget` with a cap, as under a run's own
   budget; `RunConfig(allow_unmetered_batch=True)` sends it uncounted. An entry of `tools` that is not a
-  tool raises `RequestError`. A line of the results that cannot be read is one `BatchResult` with an
-  `error`, where the whole call raised: check `error` on each.
+  tool raises `RequestError`. An answer in the results that cannot be read is one `BatchResult` with
+  an `error`, where the whole call raised: check `error` on each.
 - **`iter_sync()`.** Leaving `for event in flow.iter_sync(state)` stops the run, as `iter()` does. Code
   that breaks out of the loop and counts on the remaining steps must read the events to the end, or
   call `run_sync()`. A run whose execution you keep in a variable still goes on.
 - **A `gpt-oss` fallback given by name** uses the server of a model that has a `base_url`, and its key,
-  not OpenAI's. Pass `LLM("gpt-oss-120b")` to send it to OpenAI.
+  not OpenAI's. Pass an `LLM` with a `base_url` to send it to another server.
 - **`on_error` of a middleware.** An async one now runs, and a cancelled call ends only after it. A
   middleware is told only when its own `before` ended and its `after` did not: one whose own hook
   raises cleans up itself.
 - **`ResourcePolicy(allow_symlinks=False)`** refuses a path that goes through a linked folder, not only
-  one that is a link. Give the real path, or name the folder in `allowed_roots`.
+  one that is a link, and `load_prompt` holds a prompt file and its includes to it. Give the real path, or name the folder in `allowed_roots`.
 
 #### Renamed and removed tools
 
@@ -1273,11 +1274,11 @@ tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,0
   - A `gpt-oss` model given by name as the fallback of a model with a `base_url` stays on that server.
     It went to OpenAI's cloud, with the conversation and the key of the environment.
 - **Batches.** `batch_submit()` takes `BatchRequest` objects, and each line takes the text, images,
-  tools and `output_schema` that `complete()` takes. One unreadable line of the results no longer loses
-  the others, nor does a U+2028 character inside an answer.
+  tools and `output_schema` that `complete()` takes. One unreadable answer in the results no longer
+  loses the others (nor, on OpenAI, does a line that is not JSON), nor does a U+2028 character inside an answer.
 - **Secrets in traces and tool errors.** A cookie, or any other name that is a secret as a key, is also
-  hidden in JSON that a trace holds as text. An `Authorization` header is hidden with any scheme, and
-  whole: `Splunk` and `SharedKey` credentials showed, and so did the `response` of `Digest` and the
+  hidden in JSON that a trace holds as text, and so are the `Cookie` and `Authorization` headers of a
+  request in it. An `Authorization` header is hidden with any scheme, and whole: `Splunk` and `SharedKey` credentials showed, and so did the `response` of `Digest` and the
   `Signature` of `AWS4-HMAC-SHA256`. `secretary` and `secretaria` are no secrets.
 - `ResourcePolicy(allow_symlinks=False)` refuses a linked folder on the way to a file. It refused only
   a path that was a link itself.
