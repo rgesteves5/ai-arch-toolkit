@@ -129,6 +129,50 @@ flows, manifests) needs these changes; each one is detailed below.
   `messages`, `system` and `tools` with `ValueError` (in a manifest, `AgentManifestError`): give
   the agent its tools and its system prompt where they belong.
 
+#### Checks, limits and cut answers
+
+These cases are stricter than before. Each one says what to do.
+
+- **Moderation.** `ModerationMiddleware` checks the person's question also when an agent's loop adds
+  its turn counter or its last-turn note, so a run may stop where it did not. It makes no more checks
+  than before.
+- **A gate or an approver that raises** gives a failed call, and the exception no longer leaves
+  `execute()`, `async_execute()` or `run_tools()`. Read `result.error` in place of catching it. A
+  budget denial, a cancellation, `KeyboardInterrupt` and `SystemExit` still leave the call.
+- **Cut answers.** A stream that ends with no sign of its end raises `ResponseError`, where it gave
+  the half answer as a whole one. For Claude the sign is the stop reason or an event after the last
+  block; for an OpenAI-compatible server it is a finish reason, `[DONE]`, or the token counts sent
+  after an answer. In a budget a cut answer counts at the most it could have cost: lower `max_tokens`,
+  or raise the limit, if a run stops earlier.
+- **Cut tool calls.** A call that `max_tokens`, a full context or a content filter cut does not run,
+  and the model gets an error. Raise `max_tokens` when it happens. A few whole calls are refused too,
+  since nothing tells them from a cut one: a last call without inputs that ends exactly at the limit
+  or before the filter and, in a Claude answer that did not stream, any last call that ends exactly at
+  the limit.
+- **Inputs that could not be read** run no tool, not even one that takes any argument name. A tool that
+  repaired the text it got under `_raw` no longer receives it: repair `call.input["_raw"]` before you
+  execute the call.
+- **A step's `Policy(max_cost=...)`** also covers a fallback that ran after an error or a timeout. A
+  first try of $0.30 and a fallback of $0.30 do not fit $0.40: the step fails with `cost_exceeded`,
+  where it gave the fallback's answer. A failed call that may have been billed counts at its worst
+  case. After a timeout the flow then stops, unless `on_exhausted` is `"continue"` or `"fallback"`;
+  after an error it goes on without the answer. A fallback's own `max_cost` is applied too. Raise the
+  limit, or lower `max_tokens`, to keep the answer.
+- **Batches.** `batch_submit()` is refused under a `SharedBudget` with a cap, as under a run's own
+  budget; `RunConfig(allow_unmetered_batch=True)` sends it uncounted. An entry of `tools` that is not a
+  tool raises `RequestError`. A line of the results that cannot be read is one `BatchResult` with an
+  `error`, where the whole call raised: check `error` on each.
+- **`iter_sync()`.** Leaving `for event in flow.iter_sync(state)` stops the run, as `iter()` does. Code
+  that breaks out of the loop and counts on the remaining steps must read the events to the end, or
+  call `run_sync()`. A run whose execution you keep in a variable still goes on.
+- **A `gpt-oss` fallback given by name** uses the server of a model that has a `base_url`, and its key,
+  not OpenAI's. Pass `LLM("gpt-oss-120b")` to send it to OpenAI.
+- **`on_error` of a middleware.** An async one now runs, and a cancelled call ends only after it. A
+  middleware is told only when its own `before` ended and its `after` did not: one whose own hook
+  raises cleans up itself.
+- **`ResourcePolicy(allow_symlinks=False)`** refuses a path that goes through a linked folder, not only
+  one that is a link. Give the real path, or name the folder in `allowed_roots`.
+
 #### Renamed and removed tools
 
 | Before | Now |
@@ -578,6 +622,9 @@ tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,0
   [docs/agents.md](docs/agents.md#file-backed-agent-manifests).
 
 ### Changed
+- A synchronous tool call that is refused because its approval handler is async logs a warning.
+- `batch_results()` on an OpenAI batch without results logs the batch's status.
+- `TracingMiddleware` leaves `llm.cost` out of the span when the cost is unknown, instead of writing 0.
 - Dependencies upgraded (`uv lock --upgrade`, 2026-12-22): `anthropic` 2.24, `openai` 3.74,
   `google-genai` 3.12, `protobuf` 7.37, `ruff` 0.17.8; `xai-sdk` stays at 1.21. The lowest
   supported versions are the same, and the suite passes on them.
@@ -1207,6 +1254,39 @@ tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,0
   - `select` or `serialize_as` on an inline template (they were ignored).
 
 ### Fixed
+- **Checks, limits and cut answers.** The Upgrade notes name each case that is stricter now.
+  - `ModerationMiddleware` checks the person's question, and the tool results, when the loop adds its
+    turn counter or its last-turn note: it checked the note.
+  - A gate or an approval handler that raises, or a gate that answers with no gate result, no longer
+    breaks the turn: the call fails with `runtime_error`, or with the type of the `ToolFailure`
+    raised, the tool does not run, and the other calls keep their results. A tool error without a
+    message shows its type's name.
+  - A stream that ends with no sign of its end is an error, not a complete answer: from Claude, also in
+    a long `complete()`, and from an OpenAI-compatible server.
+  - A tool call cut by `max_tokens` no longer runs without the inputs it lacks, with any provider that
+    reports the cut (Claude, OpenAI, Meta, Grok, compatible servers). A call whose arguments could not
+    be read never runs its tool, and their text stays out of traces.
+  - A step's `max_cost` covers every fallback, and a fallback's own `max_cost` is applied. A fallback
+    that fails after a low confidence keeps its own error.
+  - `batch_submit()` is refused under a `SharedBudget` that has a cap: the batch went out and the
+    shared budget did not count it.
+  - A `gpt-oss` model given by name as the fallback of a model with a `base_url` stays on that server.
+    It went to OpenAI's cloud, with the conversation and the key of the environment.
+- **Batches.** `batch_submit()` takes `BatchRequest` objects, and each line takes the text, images,
+  tools and `output_schema` that `complete()` takes. One unreadable line of the results no longer loses
+  the others, nor does a U+2028 character inside an answer.
+- **Secrets in traces and tool errors.** A cookie, or any other name that is a secret as a key, is also
+  hidden in JSON that a trace holds as text. An `Authorization` header is hidden with any scheme, and
+  whole: `Splunk` and `SharedKey` credentials showed, and so did the `response` of `Digest` and the
+  `Signature` of `AWS4-HMAC-SHA256`. `secretary` and `secretaria` are no secrets.
+- `ResourcePolicy(allow_symlinks=False)` refuses a linked folder on the way to a file. It refused only
+  a path that was a link itself.
+- An async `on_error` hook runs; it was never awaited. The hook is no longer called on a middleware that
+  did not begin, or that had finished.
+- Leaving a `for` loop over `iter_sync()` without holding the execution stops the run: the remaining
+  steps ran, and were billed.
+- The process that `regex_search` starts ends by itself when the program ended first, and no longer
+  receives the program's environment.
 - **Two lines of this file were wrong**, and stay below as they were. `stop` and `stop_sequences` name
   the same thing only where the provider takes stop sequences: OpenAI's own host and the Grok models
   that reason refuse `stop` and ignore `stop_sequences` with a warning, and Meta ignores both with a
