@@ -21,13 +21,13 @@ This document summarizes the **ai-arch-toolkit** package: its structure, feature
 13. **Metering and budgets** — a neutral meter in core, run-wide caps (`BudgetPolicy`) in the toolkit
 
 Most of the public API is re-exported from the top level; the subpackages export their own
-parts (`Agent` and `ReasoningSpec` only from `ai_arch_toolkit.toolkit.agents`):
+parts (the agent-file functions only from `ai_arch_toolkit.toolkit.agents`):
 
 ```python
-from ai_arch_toolkit import LLM, tool, ToolGroup, ...
+from ai_arch_toolkit import LLM, Agent, ReasoningSpec, ToolGroup, tool
 from ai_arch_toolkit.core import State, Step, Result, Policy
 from ai_arch_toolkit.toolkit.flow import Flow, FlowStep, Scope
-from ai_arch_toolkit.toolkit.agents.flows import react_flow, react_initial_state, ...
+from ai_arch_toolkit.toolkit.agents.flows import react_flow, react_initial_state
 ```
 
 ---
@@ -45,7 +45,7 @@ Stateless, async-first foundation. All new code should build on this.
 ### Providers
 
 - **`BaseProvider`** ABC → `AnthropicProvider`, `OpenAIProvider`, `OpenAICompatibleProvider`, `XAIProvider`, `GeminiProvider`, `MetaProvider`; `OpenAIProvider` and `MetaProvider` are two profiles over a shared Responses API core (`_responses.py`)
-- Factory: `create_provider()` routes by model prefix (`claude-` → Anthropic, `gpt-`/`chat-`/`o1-`/`o3-`/`o4-` and the bare `o1`/`o3`/`o4` → OpenAI, `grok-` → xAI, `gemini-` → Gemini, `muse-spark-` → Meta); an unknown model with `base_url=` falls back to the OpenAI-compatible adapter (Ollama, LM Studio, vLLM). Within OpenAI the host decides the API: OpenAI's own host (no `base_url`, or `api.openai.com`) goes through the Responses API, any other `base_url` through Chat Completions, with no OpenAI model rule
+- Factory: `create_provider()` routes by model prefix (`claude-` → Anthropic, `gpt-`/`chat-`/`chatgpt-image-`/`o1-`/`o3-`/`o4-` and the bare `o1`/`o3`/`o4` → OpenAI, `grok-` → xAI, `gemini-` → Gemini, `muse-spark-`/`muse-wonder-`/`muse-ember-`/`muse-image-` → Meta); an unknown model with `base_url=` falls back to the OpenAI-compatible adapter (Ollama, LM Studio, vLLM). Within OpenAI the host decides the API: OpenAI's own host (no `base_url`, or `api.openai.com`) goes through the Responses API, any other `base_url` through Chat Completions, with no OpenAI model rule
 
 ```python
 from ai_arch_toolkit import LLM
@@ -93,7 +93,7 @@ Core primitives for the Flow orchestration system:
 | `_retry.py` | `RetryConfig` + `with_retry()` for exponential backoff |
 | `_pricing.py` | `PricingRegistry` with `_default_pricing.toml`, `pricing` singleton |
 | `_model_catalog.py` | `ModelCatalog` with `_default_catalog.toml` and each adapter's `model_facts`, `model_catalog` singleton ([Model Catalog](model-catalog.md)) |
-| `_server_tools.py` | `ServerTool`, `code_execution()`, `web_search()` for provider-hosted tools |
+| `_server_tools.py` | `ServerTool`, `code_execution()`, `web_search()`, `image_generation()` for provider-hosted tools |
 | `_batch.py` | `BatchRequest`, `BatchResult` for batch API jobs |
 | `_sync.py` | `_run_sync()` and `_stream_sync()` helpers used by LLM and agents |
 | `_exceptions.py` | `ProviderError` and its subclasses: `RequestError`, `UnpricedModelError`, `APIError`, `RateLimitError`, `TransportError`, `ProviderTimeout`, `ResponseError` |
@@ -123,7 +123,8 @@ Convenience utilities built on core/ primitives.
 Composable orchestration framework built on core/ primitives. See [Flow Architecture](flow-architecture.md) for details.
 
 - **`Flow`** — composes Steps into sequential, cyclic, or DAG execution graphs.
-- **`FlowStep`** — wraps a Step with optional `when` conditions and `after` dependencies.
+- **`FlowStep`** — wraps a Step with optional `when` conditions and `after`, `after_any` and
+  `after_optional` dependencies.
 - **`FlowResult`** — total cost, duration, usage, and full Trace.
 - **`FlowEvent`** — streaming events (`flow_start`, `step_start`, `step_end` with the step's `step_trace`, `step_skipped`, `flow_end`, plus `retry`, `fallback`, `timeout`, `policy_decision`, and the `llm_event`s of the LLM calls in an iterated run).
 - **`Scope`** — controls what keys a Step can see (include/exclude/transform/enrich).
@@ -132,7 +133,7 @@ Composable orchestration framework built on core/ primitives. See [Flow Architec
 Three execution modes (auto-detected):
 - **Sequential**: steps run in order
 - **Cyclic**: steps loop with `when` conditions (requires `max_iterations`)
-- **DAG**: steps with `after` dependencies run in parallel where possible
+- **DAG**: steps with dependencies (any of the three) run in parallel where possible
 
 ### Agent Flows (`toolkit/agents/flows/`)
 
@@ -199,6 +200,7 @@ filesystem access, arbitrary URL fetching, and Python execution require explicit
 | Scholarly & research | `_arxiv.py`, `_pubmed.py`, `_europe_pmc.py`, `_semantic_scholar.py`, `_crossref.py`, `_ror.py`, `_datacite.py`, `_open_library.py`, `_internet_archive.py` |
 | Biomedical & chemistry | `_uniprot.py`, `_pdb.py`, `_chembl.py`, `_rxnorm_dailymed.py`, `_clinical_trials.py` |
 | Earth, life & public data | `_gbif.py`, `_open_food_facts.py`, `_openfda_food.py`, `_foodon.py`, `_earthquake.py`, `_eonet.py`, `_world_bank.py`, `_who_gho.py`, `_eurostat.py`, `_nvd.py` |
+| Web search | `_web_search.py` (Brave, Tavily; each needs a key and is billed) |
 | `tools.dangerous` (opt-in) | `_filesystem.py`, `_shell.py`, `_python.py`, `_web.py`, and `csv_read` from `_json.py`: filesystem, shell, Python execution, arbitrary URL fetching; `_filesystem_policy.py` (`FilesystemPolicy`, `PathScopeGate`) and `_filesystem_write.py` (`filesystem_tools`: the reads and the writes bound to a policy's folders) |
 
 All use `@tool` decorator from core/. One that cannot answer raises a typed `ToolFailure`, which the executor returns as a failed `ToolResult`.
@@ -257,6 +259,7 @@ src/ai_arch_toolkit/
 │   ├── graph/           # General-purpose graph layer
 │   │   ├── _types.py    # Node[T], Edge, NodeID, Direction
 │   │   ├── _backends.py # GraphBackend, GraphAlgorithms protocols
+│   │   ├── _facade.py   # The methods Graph and GraphStore share
 │   │   ├── _store.py    # Graph facade
 │   │   └── _networkx.py # NetworkXBackend (import-guarded)
 │   ├── _middleware.py    # Middleware protocol
@@ -268,6 +271,7 @@ src/ai_arch_toolkit/
 │   ├── _batch.py        # Batch API types
 │   ├── _sync.py         # Async-to-sync bridging
 │   └── _exceptions.py   # ProviderError and its subclasses
+├── nanope/              # Showcase projects built on the toolkit
 └── toolkit/             # Convenience utilities built on core/
     ├── agents/          # Agent, ReasoningSpec, strategy registry, agent manifests
     │   └── flows/       # Flow-based agent factories
@@ -297,7 +301,7 @@ src/ai_arch_toolkit/
 Supporting directories:
 
 - **`examples/`** — runnable examples covering LLMs, agents, resources, prompts, knowledge, and flows
-- **`tests/`** — `tests/` (core), `tests/agents/`, `tests/agents/flows/`, `tests/toolkit/`, `tests/graph/`, `tests/memory/`, `tests/knowledge/`, `tests/flow/`
+- **`tests/`** — `tests/` (core), and a folder for each part: `agents/` (with `flows/`), `budget/`, `flow/`, `graph/`, `integration/`, `knowledge/`, `memory/`, `metering/`, `moderation/`, `nanope/`, `prompts/`, `resources/`, `toolkit/`
 - **`research/`** — standalone Markdown reference guides (not part of the package)
 - **`docs/`** — MkDocs site source
 
@@ -327,7 +331,7 @@ Supporting directories:
 | **Knowledge** | `KnowledgeRegistry` with category/tag filtering and Resource integration. |
 | **Prompts** | Literal sections, typed templates, manifests, layouts, spans, fingerprints. |
 | **Moderation** | `Moderator` protocol with `LLMModerator`, `OpenAIModerator`, and `ModerationMiddleware`. |
-| **Server tools** | `code_execution()`, `web_search()` for provider-hosted capabilities. |
+| **Server tools** | `code_execution()`, `web_search()`, `image_generation()` for provider-hosted capabilities. |
 | **Metering & budgets** | LLM and tool calls inside a `MeterScope` are metered (a flow or agent run opens one, or joins the one around it); run-wide caps with `BudgetPolicy`; a `BudgetReport` on each run. |
 
 ---

@@ -15,9 +15,8 @@ generate the pdoc site above.
 
 Most public types are re-exported from `ai_arch_toolkit` (top-level) or from
 `ai_arch_toolkit.core` / `ai_arch_toolkit.toolkit`; the rest come from their own subpackage,
-such as `ai_arch_toolkit.toolkit.resources` or `ai_arch_toolkit.toolkit.knowledge`. Among them
-are the recommended entry point, `Agent` (see [Toolkit — Agents](#toolkit-agents)), and
-`generate_review_flow`: import them from `ai_arch_toolkit.toolkit.agents`.
+such as `ai_arch_toolkit.toolkit.resources` or `ai_arch_toolkit.toolkit.knowledge`. The
+recommended entry point is `Agent` (see [Toolkit — Agents](#toolkit-agents)).
 
 ### Core — LLM & Providers
 
@@ -71,7 +70,7 @@ are the recommended entry point, `Agent` (see [Toolkit — Agents](#toolkit-agen
 | `GraphAlgorithms` | Protocol — optional algorithms (from `ai_arch_toolkit.core.graph`) |
 | `NetworkXBackend` | Default in-memory backend, generic in its node type (`ai_arch_toolkit.core.graph`; needs the `graph` extra) |
 
-**Graph facade methods** (all but `to_dict` have `_sync` counterparts):
+**Graph facade methods** (each async one has a `_sync` counterpart):
 
 - **Node ops**: `add`, `get`, `update`, `remove`, `list`, `count`, `has`, `degree`, `add_many`, `remove_many`, `clear`
 - **Edge ops**: `connect`, `disconnect`, `edges`, `neighbors`, `get_edges_between`, `list_edges`
@@ -116,9 +115,9 @@ The neutral meter under every budget. See [Cumulative budgets](safety.md#cumulat
 
 ### Toolkit — Agents
 
-The recommended entry point. Import these from `ai_arch_toolkit.toolkit.agents`; they are not
-re-exported from `ai_arch_toolkit` or `ai_arch_toolkit.toolkit`. See
-[Agent & ReasoningSpec](agents.md).
+The recommended entry point. `Agent`, `AgentResult` and `ReasoningSpec` are also re-exported from
+`ai_arch_toolkit` and `ai_arch_toolkit.toolkit`; the agent-file and registry functions come only
+from `ai_arch_toolkit.toolkit.agents`. See [Agent & ReasoningSpec](agents.md).
 
 | Symbol | Description |
 |--------|-------------|
@@ -130,9 +129,8 @@ re-exported from `ai_arch_toolkit` or `ai_arch_toolkit.toolkit`. See
 
 ### Toolkit — Agent Flows
 
-Import the nine factories from `ai_arch_toolkit.toolkit.agents`. All but `generate_review_flow`
-(and `generate_review_initial_state`) are also re-exported from `ai_arch_toolkit` and
-`ai_arch_toolkit.toolkit`.
+Import the nine factories from `ai_arch_toolkit.toolkit.agents`. They are also re-exported from
+`ai_arch_toolkit` and `ai_arch_toolkit.toolkit`.
 
 | Flow Factory | Architecture |
 |-------------|-------------|
