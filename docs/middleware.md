@@ -43,6 +43,10 @@ middleware: concurrent calls share the middleware, not the request.
 
 A middleware defines both hooks (or their async variants, below): `before` returns a (possibly new) `Request`; `after` returns a (possibly new) `Response`. A hook with nothing to do returns its argument.
 
+The hooks also run for `generate_image()`. An image model takes no system prompt and no tools, so a
+middleware that adds either makes that call fail with `RequestError`: give the `LLM` that draws its
+own list of middleware.
+
 ---
 
 ## Async middleware
