@@ -39,7 +39,7 @@ uv lock --check                              # verify pyproject.toml and uv.lock
 ```
 
 CI runs four jobs in parallel — blocking `lint` and `typecheck` jobs, `test`
-across Ubuntu and macOS on Python 3.13 and 3.14, and `floors`, which installs
+on Ubuntu with Python 3.13 and 3.14, and `floors`, which installs
 the lowest version of every direct dependency (`--resolution lowest-direct`)
 and runs the suite, so the floors in `pyproject.toml` stay true. Hermetic
 integration tests run in the normal matrix. Live-provider tests never run in
