@@ -671,3 +671,31 @@ async def test_nested_flow_budget_denial_surfaces_at_the_owner():
     parent = Flow(inner, name="parent", budget_policy=BudgetPolicy(max_llm_calls=0))
     result = await parent.run(State())
     assert "budget_exceeded" in result.results  # surfaced in the parent's results
+
+
+@pytest.mark.parametrize(
+    ("policy", "reached"),
+    [
+        (BudgetPolicy(max_llm_calls=2), True),
+        (BudgetPolicy(max_cost=_CALL * 2.5, reserve="strict"), False),  # refused before the cap
+    ],
+)
+async def test_a_step_that_catches_a_refusal_ends_well_and_the_run_does_not_say_so(
+    policy: BudgetPolicy, reached: bool
+) -> None:
+    llm = make_llm()
+    refused: list[Exception] = []
+
+    async def partial(_snap: StateSnapshot) -> Result:
+        for _ in range(3):
+            try:
+                await llm.complete("hi", max_tokens=4)
+            except Exception as exc:  # a refusal is one too
+                refused.append(exc)
+        return Result(value="partial")
+
+    result = await Flow(Step(name="s", fn=partial), name="f", budget_policy=policy).run(State())
+
+    assert refused
+    assert (result.error, result.denied_by) == (None, None)
+    assert result.meter is not None and result.meter.over_budget is reached

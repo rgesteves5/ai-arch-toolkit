@@ -464,6 +464,21 @@ result = flow.run_sync(state)
 
 Enforcement happens **at the charge site**: the meter denies the operation that would breach a cap, the call never happens, and nothing is charged. The denial (`BudgetExceeded`, a neutral `AdmissionDenied`; the plain `AdmissionDenied` when the meter's re-check under its lock catches a race) is terminal; the owning (outermost) flow converts it to `policy_decision="budget_exceeded"` in the trace, so `flow.run()` returns a normal `FlowResult` rather than raising. A flow run inside `budget_scope(...)` does not own the meter: there the denial propagates out of `flow.run()`.
 
+The denial is an exception, so a step that catches `Exception` around its calls catches it too. The
+spend stays within the cap, but the step ends well, and `result.error` and `result.denied_by` are
+empty. Nothing then says that a call was refused: `result.meter.over_budget` says that a cap was
+reached, which a run can do with no refusal, and a strict budget refuses before that. Let the denial
+through, unless a partial answer is what you want:
+
+```python
+try:
+    response = await llm.complete(prompt)
+except AdmissionDenied:  # from ai_arch_toolkit.core
+    raise
+except Exception:
+    response = None
+```
+
 How *tight* the cap is depends on the dimension:
 
 - **Call caps are hard** — `max_llm_calls` / `max_tool_calls` are checked against committed + outstanding *counts* under the meter's lock, so they are exact even under concurrent (parallel-DAG) execution: a run can never overshoot them.
