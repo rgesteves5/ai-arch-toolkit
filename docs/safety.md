@@ -129,7 +129,7 @@ A gate runs *before* a tool executes and can **pass** (return `None`), **block**
 
 > Don't pass your own `ApprovalGate` in `gates=`; use `approval_handler=`. The group appends its own approval gate, so a hand-placed one would be double-gated and denied.
 
-Beyond gates, `ToolGroup(max_calls=N)` caps how many tools the group runs in one pass — the call past the cap is blocked with `max_calls_exceeded`. The counter is not a gate: it is taken once the call has passed validation and the gates, in one step, so calls made at the same time, from several threads or event loops, never exceed it. Call `group.reset()` to reuse the group for a fresh run.
+Beyond gates, `ToolGroup(max_calls=N)` caps how many tools the group runs in its whole life, over every run and thread that shares it — the call past the cap is blocked with `max_calls_exceeded`, and the model goes on without it. The counter is not a gate: it is taken once the call has passed validation and the gates, in one step, so calls made at the same time, from several threads or event loops, never exceed it. Call `group.reset()` to start counting again, when no other run uses the group. For a cap per run, pass `BudgetPolicy(max_tool_calls=N)` to the run: past that one the run stops (see [Cumulative budgets](#cumulative-budgets)).
 
 ### Dangerous tools
 

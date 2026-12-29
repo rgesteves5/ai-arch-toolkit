@@ -165,7 +165,7 @@ ToolGroup(
     *fns,                          # the tool callables
     approval_handler=None,         # ApprovalHandler for tools requiring approval (see safety.md)
     gates=(),                      # extra pre-execution ToolGate instances (see safety.md)
-    max_calls=None,                # cap executions, counted until group.reset()
+    max_calls=None,                # cap executions, over all runs, until group.reset()
     max_output_chars=None,         # ceiling on every tool's max_output_chars
     timeout_s=None,                # ceiling on every tool's timeout_s
 )
