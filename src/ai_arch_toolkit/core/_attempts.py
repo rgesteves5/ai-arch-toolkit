@@ -34,7 +34,14 @@ from ai_arch_toolkit.core._middleware import Request, _run_aafter, _run_abefore,
 from ai_arch_toolkit.core._parts import whole_text
 from ai_arch_toolkit.core._pricing import pricing
 from ai_arch_toolkit.core._providers._base import Answer, BaseProvider
-from ai_arch_toolkit.core._response import Attempt, Response, StreamEvent, ThinkingBlock, Usage
+from ai_arch_toolkit.core._response import (
+    Attempt,
+    Response,
+    StreamEvent,
+    ThinkingBlock,
+    UnreadInput,
+    Usage,
+)
 from ai_arch_toolkit.core._retry import _wait_before_retry
 from ai_arch_toolkit.core._stream_lifecycle import close_async
 
@@ -131,6 +138,9 @@ def _request_size(request: Request) -> _Size:
         if media:
             text["content"] = [part for part in parts if not _is_media(part)]
         size.add(text)
+        for call in message.get("tool_calls") or ():  # the printed form of these hides their text
+            if isinstance(call, dict) and isinstance(unread := call.get("input"), UnreadInput):
+                size.add(dict(unread))
         if (raw := message.get("_raw")) is not None:
             size.chars += len(str(raw))
             size.tokens += replayed_tokens(raw)
