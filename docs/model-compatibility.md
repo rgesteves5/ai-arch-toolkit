@@ -396,7 +396,8 @@ Three API rules to know:
   since the model thought
   ([prefix checks](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)).
   Append `response.to_message()` and add to the end, as the agents do. The `react` knob
-  `strip_tools_on_final` empties the tool list on the last turn, so do not set it on these models;
+  `strip_tools_on_final` empties the tool list on the last turn, so do not set it on these models,
+  nor on Opus 5.5, Sonnet 5.5, Haiku 5.5 or Fable 5.1, which may answer the same;
   `final_answer_hint` is safe.
 - **An answer that never matched its `output_schema`** ends with `schema_enforcement_failed`. It
   is billed, and its text is no answer: the adapter raises `ResponseError`, which carries the
