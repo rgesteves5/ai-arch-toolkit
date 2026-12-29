@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import subprocess
 import sys
@@ -21,12 +22,15 @@ from ai_arch_toolkit.toolkit.tools._window import list_window
 # So the match runs in a child Python process (-I -S: stdlib only, no site), which is killed
 # past _MATCH_S seconds while this process waits without the GIL. That bounds every pattern: the
 # worst case allowed is 5 s of a child's CPU, and a match costs the child's start, about 25 ms.
+# Should this process end first (the executor gave the call up, and the program is done), nobody
+# is left to kill the child: it ends by itself at twice that time, by a timer that needs no GIL.
 # The heaviest pattern with one quantifier measured on 20,000 characters, [a-z]+\d on "a" * 20000
 # (n² steps), takes 1.8 s, well within. The guards below still refuse at once what is too long,
 # back-references, and the shapes that backtrack exponentially.
 _MATCH_S = 5.0
 _WORKER = """
-import json, re, sys
+import faulthandler, json, re, sys
+faulthandler.dump_traceback_later(float(sys.argv[1]), exit=True)
 job = json.load(sys.stdin)
 first, last, total, spans = job["offset"], job["offset"] + job["count"], 0, []
 for match in re.finditer(job["pattern"], job["text"]):
@@ -35,6 +39,12 @@ for match in re.finditer(job["pattern"], job["text"]):
     total += 1
 json.dump({"total": total, "spans": spans}, sys.stdout)
 """
+# All the child gets of this program's environment, whose keys are no business of a match: what
+# some Pythons need to start, which is where their shared libraries are and the root of Windows.
+# By their whole names, for a key may start with LD_ too.
+_TO_START = re.compile(
+    r"PATH|SYSTEMROOT|LD_PRELOAD|DYLD_INSERT_LIBRARIES|(?:LD|DYLD)_(?:\w+_)?PATH", re.IGNORECASE
+)
 _MAX_PATTERN_CHARS = 500
 _MAX_TEXT_CHARS = 20_000
 # A page of matches: at most this many, within this many characters (one match at least).
@@ -103,7 +113,8 @@ def _matches(text: str, pattern: str, offset: int) -> tuple[int, _Spans]:
     job = {"pattern": pattern, "text": text, "offset": offset, "count": _PAGE_MATCHES}
     try:
         done = subprocess.run(
-            [_interpreter(), "-I", "-S", "-c", _WORKER],
+            [_interpreter(), "-I", "-S", "-c", _WORKER, str(2 * _MATCH_S)],
+            env={name: at for name, at in os.environ.items() if _TO_START.fullmatch(name)},
             input=json.dumps(job),  # ASCII: any character, a lone surrogate too, is escaped
             capture_output=True,
             encoding="utf-8",

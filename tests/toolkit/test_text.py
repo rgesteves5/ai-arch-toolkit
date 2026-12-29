@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -21,6 +23,14 @@ from ai_arch_toolkit.toolkit.tools._text import (
     regex_search,
     text_stats,
 )
+
+
+def _runs(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def _invalid(call, *args) -> str:
@@ -252,6 +262,61 @@ class TestPolynomialBacktracking:
         ]
 
         assert _text(regex_search(text, pattern)).split("\n")[1:] == expected
+
+    def test_the_child_ends_by_itself_when_the_program_ended_first(self) -> None:
+        # The group gives the call up, the program ends, and nobody is left to kill the child.
+        code = (
+            "import asyncio, subprocess\n"
+            "from ai_arch_toolkit.core import ToolCall, ToolGroup\n"
+            "from ai_arch_toolkit.toolkit.tools import _text\n"
+            "class Popen(subprocess.Popen):\n"
+            "    def __init__(self, *args, **options):\n"
+            "        super().__init__(*args, **options)\n"
+            "        print(self.pid, flush=True)\n"
+            "subprocess.Popen = Popen\n"
+            "_text._MATCH_S = 1.5\n"
+            "call = ToolCall(id='c', name='regex_search',\n"
+            "                input={'text': 'a' * 20000, 'pattern': 'a*a*b'})\n"
+            "group = ToolGroup(_text.regex_search, timeout_s=0.5)\n"
+            "print(asyncio.run(group.async_execute(call)).error.type)\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, timeout=30, check=False
+        )
+        child, answer = done.stdout.split()
+
+        assert answer == "timeout"
+        try:
+            deadline = time.monotonic() + 20  # it has 3 s
+            while _runs(int(child)) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert not _runs(int(child))
+        finally:
+            if _runs(int(child)):
+                os.kill(int(child), signal.SIGKILL)
+
+    def test_the_child_gets_what_a_python_needs_to_start_and_no_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        needed = {
+            "PATH",
+            "SYSTEMROOT",
+            "LD_LIBRARY_PATH",
+            "DYLD_LIBRARY_PATH",
+            "DYLD_FALLBACK_LIBRARY_PATH",
+            "DYLD_FRAMEWORK_PATH",
+        }
+        keys = {"SOME_API_KEY", "LD_SDK_KEY", "PATH_TOKEN"}
+        for name in needed | keys:
+            monkeypatch.setenv(name, os.environ.get(name, "/nowhere"))
+        monkeypatch.setattr(
+            text_tools, "_WORKER", "import os\nraise SystemExit('names: ' + ' '.join(os.environ))"
+        )
+
+        with pytest.raises(ToolFailure, match="names: ") as caught:
+            regex_search("abc", "b")
+        names = set(caught.value.error.message.partition("names: ")[2].split())
+        assert needed <= names and not keys & names
 
     def test_a_program_with_no_python_to_start_is_an_upstream_failure(
         self, monkeypatch: pytest.MonkeyPatch
