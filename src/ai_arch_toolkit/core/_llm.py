@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator, Sequence
 from typing import Any, ClassVar, Literal, cast
 
 from ai_arch_toolkit.core._attempts import Arguments, Execution
+from ai_arch_toolkit.core._batch import BatchRequest
 from ai_arch_toolkit.core._content import ImagePart, user
 from ai_arch_toolkit.core._exceptions import ProviderError, RequestError
 from ai_arch_toolkit.core._images import ImageFormat, ImageRequest, ImageResolution
@@ -26,8 +27,9 @@ from ai_arch_toolkit.core._response import (
     _resolve_output_schema,
 )
 from ai_arch_toolkit.core._retry import RetryConfig
+from ai_arch_toolkit.core._server_tools import ServerTool
 from ai_arch_toolkit.core._sync import _run_sync, _stream_sync
-from ai_arch_toolkit.core._tools import Tools, prepare_tools
+from ai_arch_toolkit.core._tools import ToolGroup, Tools, prepare_tools
 
 PROVIDER_ERRORS: tuple[type[Exception], ...] = (ProviderError,)
 
@@ -93,6 +95,46 @@ def _check_output_options(extra: dict[str, Any], *, json_mode: bool, structured:
     for name in _OUTPUT_LIMITS & extra.keys():
         if not isinstance(extra[name], int) or extra[name] <= 0:  # a whole float is an int by now
             raise RequestError(f"{name} must be a positive integer, got {extra[name]!r}")
+
+
+def _batch_tools(tools: Tools, custom_id: str) -> list[dict[str, Any]] | None:
+    """``tools`` as a call sends them, refusing what a call leaves out with a warning: a batch
+    would run, and be billed, without that tool. Dicts alone are in the adapters' form already and
+    go as they came."""
+    given = tools if isinstance(tools, list | tuple) else [tools]
+    for tool in given:
+        named = isinstance(tool, dict) and (tool.get("name") or tool.get("_server_tool"))
+        if not (named or isinstance(tool, ToolGroup | ServerTool) or callable(tool)):
+            raise RequestError(
+                f"batch request {custom_id!r}: {tool!r} is not a tool: pass a @tool function, a "
+                "ToolGroup, a server tool as web_search() gives it, or a dict with a name"
+            )
+    if all(isinstance(tool, dict) for tool in given):
+        return [tool for tool in given if isinstance(tool, dict)]
+    return prepare_tools(tools)
+
+
+def _batch_line(request: BatchRequest | dict[str, Any]) -> dict[str, Any]:
+    """A batch's request as the adapters read it: its fields, with the messages, the tools and the
+    ``output_schema`` in the form a call gives them."""
+    if isinstance(request, BatchRequest):
+        line: dict[str, Any] = {
+            "messages": request.messages,
+            "system": request.system,
+            "tools": request.tools,
+            "custom_id": request.custom_id,
+            "kwargs": request.kwargs,
+        }
+    else:
+        line = dict(request)
+    if isinstance(messages := line.get("messages"), str):
+        line["messages"] = [user(messages)]
+    if tools := line.get("tools"):
+        line["tools"] = _batch_tools(tools, line.get("custom_id", ""))
+    options = line.get("kwargs") or {}
+    if (schema := options.get("output_schema")) is not None:
+        line["kwargs"] = {**options, "output_schema": _resolve_output_schema(schema)}
+    return line
 
 
 class LLM:
@@ -470,10 +512,14 @@ class LLM:
                 "or run the batch without a controller"
             )
 
-    async def batch_submit(self, requests: list[dict[str, Any]]) -> str:
-        """Submit a batch of requests. Returns a batch ID."""
+    async def batch_submit(self, requests: Sequence[BatchRequest | dict[str, Any]]) -> str:
+        """Submit a batch of requests. Returns a batch ID.
+
+        Each is a ``BatchRequest``, or a dict with its fields. Its messages, its tools and the
+        ``output_schema`` of its ``kwargs`` take the forms :meth:`complete` takes.
+        """
         self._reject_batch_under_enforcement()
-        return await self._provider.batch_submit(whole_text(requests))
+        return await self._provider.batch_submit(whole_text([_batch_line(r) for r in requests]))
 
     async def batch_status(self, batch_id: str) -> str:
         """Check batch processing status."""
@@ -483,7 +529,7 @@ class LLM:
         """Retrieve batch results."""
         return await self._provider.batch_results(batch_id)
 
-    def batch_submit_sync(self, requests: list[dict[str, Any]]) -> str:
+    def batch_submit_sync(self, requests: Sequence[BatchRequest | dict[str, Any]]) -> str:
         """Synchronous version of ``batch_submit()``."""
         return _run_sync(self.batch_submit(requests))
 

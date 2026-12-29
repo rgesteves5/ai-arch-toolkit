@@ -362,7 +362,6 @@ adapter alone decides what happens to an option that a model does not take.
 For high-volume, non-interactive workloads, submit many requests as a single batch (cheaper and higher-throughput on providers that support it — **Anthropic, OpenAI**, and OpenAI-compatible servers that have a Batch API; Gemini, xAI and Meta raise `NotImplementedError`).
 
 ```python
-import dataclasses
 from ai_arch_toolkit import LLM, BatchRequest, user
 
 llm = LLM("claude-sonnet-5")
@@ -376,8 +375,8 @@ requests = [
     ),
 ]
 
-# Submit (takes plain dicts — convert BatchRequest with dataclasses.asdict)
-batch_id = llm.batch_submit_sync([dataclasses.asdict(r) for r in requests])
+# Submit (a dict with the same fields is taken too)
+batch_id = llm.batch_submit_sync(requests)
 
 # Poll
 status = llm.batch_status_sync(batch_id)   # provider status string, e.g. "in_progress" / "ended"
@@ -390,7 +389,7 @@ for res in llm.batch_results_sync(batch_id):
         print(res.custom_id, "ERROR:", res.error)
 ```
 
-- **`BatchRequest`** — `messages`, plus optional `system`, `tools`, `custom_id`, `kwargs` (e.g. `max_tokens`). `custom_id` ties a request to its result.
+- **`BatchRequest`** — `messages`, plus optional `system`, `tools`, `custom_id`, `kwargs` (e.g. `max_tokens`). `custom_id` ties a request to its result. The messages, the tools and the `output_schema` in `kwargs` take the forms `complete()` takes: text, images and documents, `@tool` functions, a `ToolGroup`, a Pydantic model. An entry of `tools` that is not a tool raises `RequestError`, and nothing is sent.
 - **`BatchResult`** — `custom_id`, `response` (a `Response`, or `None` on failure), `error`.
 - Async equivalents: `batch_submit()`, `batch_status()`, `batch_results()`.
 - A batch goes straight to the provider's batch endpoint. Middleware, `retry=`, fallbacks, and the
