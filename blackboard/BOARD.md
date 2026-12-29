@@ -408,15 +408,7 @@ que ficou aberto está em "Por fazer".
   `regex_search` procura num Python filho, morto aos 5 s. O dono pode preferir outra coisa.
 - **ai-network:** passar-lhe as quebras desta vaga (a tabela de migração do `CHANGELOG`: oito tools
   fundidas, o `ror_search` sem `max_results`, as regras dos nomes e das colisões da C02).
-- **nanope, depois das T05 a T09:** trocar as tools que saíram pelas que as substituem, pela
-  tabela de migração do `CHANGELOG`: as da família wiki (`define_word`, `wikipedia_search`,
-  `wikipedia_article`, `wikipedia_related`, T05) e as de geo e tempo (`reverse_geocode`,
-  `get_weather_by_coords`, `get_forecast_by_coords`, `weather_units`, T08). Sítios:
-  `advanced_multi_purpose_configurable_agent` (`_tools.py`, `_profiles.py`, README) e
-  `research_center/_agents.py`. As tools com janela, chamadas directamente, devolvem um
-  `ToolResult` (o texto em `.value`): o `research_center` chama `http_get` e `scrape_text` assim.
-  Até lá, os testes de `tests/nanope` que constroem as tools saltam (`tests/nanope/pending.py`)
-  e voltam a correr sozinhos.
+- **nanope, depois das T05 a T09:** feito a 2026-12-24 (`FINDINGS.md`, no fim).
 - **Anthropic:** quando houver créditos, correr
   `uv run pytest tests/integration/test_provider_contracts_live.py -m live_api -k anthropic -q`
   (usa o `claude-haiku-4-5`, que leva `temperature` no corpo do pedido). Confirma a correcção do

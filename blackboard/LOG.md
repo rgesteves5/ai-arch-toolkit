@@ -953,3 +953,11 @@ R01 publicada em `main` (`b3dae3f`); a R02 começa com a leitura obrigatória da
 - Muda para quem usa: o `Agent.as_step()` devolve só a resposta, e o Grok multi-agent é recusado sob
   um orçamento estrito ou partilhado, porque não aceita limite de saída.
 - Ficou um achado novo, sem tarefa: dois agentes em paralelo escrevem a mesma `answer`.
+
+## 2026-12-24 · O `nanope` como demonstração (Claude, a pedido do dono)
+
+- O dono decidiu que o `nanope` fica no pacote: serve de demonstração, em "nano projectos". Pediu a
+  correcção dos dois que não funcionavam, o agente configurável e o `research_center`.
+- Os 59 testes que saltavam correm, e há um novo que leva o `research_center` da Wikipédia ao relatório
+  com um modelo simulado. Esse mostrou o 30.º caso criado pelas correcções de Dezembro.
+- Sem pedidos pagos. O resto está no fim do `FINDINGS.md`.
