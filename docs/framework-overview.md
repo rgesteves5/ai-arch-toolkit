@@ -213,7 +213,7 @@ All use `@tool` decorator from core/. One that cannot answer raises a typed `Too
 
 Graph-backed memory for LLM agents, built on `core/graph/`.
 
-- **`GraphStore`** — built on the same facade base as `Graph`, with a memory-specific `Node` (adds `timestamp`, `source`, `confidence`, `access_count`, `last_accessed`, `embedding`), keyword/vector search, and access tracking. It and the views are async-only.
+- **`GraphStore`** — built on the same facade base as `Graph`, with a memory-specific `Node` (adds `timestamp`, `source`, `confidence`, `access_count`, `last_accessed`, `embedding`), keyword/vector search, and access tracking. It and the views have `_sync` wrappers.
 - **Views**: `TemporalView` (recent, since), `RelationalView` (neighbors, path), `PropertyView` (by_confidence, by_source, most_accessed), `SimilarityView` (vector search).
 - **`MemoryMiddleware`** — auto-injects relevant memories into LLM context.
 - **Presets**: `conversational()` and `cognitive()` for common configurations.

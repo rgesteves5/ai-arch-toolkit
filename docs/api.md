@@ -165,7 +165,7 @@ See [Cumulative budgets](safety.md#cumulative-budgets).
 
 | Symbol | Description |
 |--------|-------------|
-| `GraphStore` | Graph-backed memory store with search and access tracking; it and the views are async-only (no `_sync` wrappers) |
+| `GraphStore` | Graph-backed memory store with search and access tracking; it and the views have `_sync` wrappers |
 | `Node` (memory) | Memory node: adds `timestamp`, `source`, `confidence`, `embedding`, `access_count` |
 | `TemporalView` | Query by recency (`recent`, `since`) |
 | `RelationalView` | Graph traversal (`neighbors`, `path`) |
