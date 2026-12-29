@@ -77,8 +77,8 @@ class ResourcePolicy:
     def _link_in(self, path: Path) -> Path | None:
         """The first link in ``path`` as it is written, its folders included.
 
-        Two kinds of linked folder are followed: one at the top of the file system, which the
-        system made (``/tmp`` on macOS), and one on the way to an allowed root.
+        Two kinds are followed: one at the top of the file system, which the system made
+        (``/tmp`` on macOS), and one that leads to an allowed root, or on the way to it.
         """
         for place in reversed((path, *path.parents)):
             if not place.is_symlink():
@@ -89,7 +89,7 @@ class ResourcePolicy:
                 root.is_relative_to(leads_to) and not stands_in.is_relative_to(root)
                 for root in self.allowed_roots
             )
-            if place == path or not (of_the_system or to_a_root):
+            if not (of_the_system or to_a_root):
                 return place
         return None
 

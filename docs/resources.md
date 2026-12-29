@@ -124,8 +124,8 @@ the process can read, by an absolute path or through a symbolic link too, from a
 package, and nothing remote. Give a policy with `allowed_roots` when the path comes from outside
 your program: it checks where the path really leads. `allow_absolute_paths=False` refuses an absolute
 path. `allow_symlinks=False` refuses a path that is a link or goes through a linked folder. Two kinds
-of linked folder are followed: one at the top of the file system, such as `/tmp` on macOS, and one on
-the way to an allowed root.
+of linked folder are followed: one at the top of the file system, such as `/tmp` on macOS, and one that
+leads to an allowed root.
 
 Prompt manifests restrict relative resources to the manifest directory by default. Remote
 resources are disabled; custom loaders must be registered explicitly.

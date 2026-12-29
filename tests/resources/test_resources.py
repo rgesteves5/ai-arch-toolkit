@@ -254,6 +254,8 @@ def test_a_link_on_the_way_to_an_allowed_root_is_followed(linked_folder: Path) -
     root = linked_folder / "prompts"
     policy = ResourcePolicy(allow_symlinks=False, allowed_roots=(root,))
     assert load_resource(root / "a.txt", policy=policy).text == "content"
+    named = ResourcePolicy(allow_symlinks=False, allowed_roots=(linked_folder,))
+    assert named.check_path(linked_folder) == linked_folder.resolve()
     (root / "more").symlink_to(root, target_is_directory=True)
     with pytest.raises(ResourcePolicyError, match=r"symbolic links are not allowed: .*more$"):
         load_resource(root / "more" / "a.txt", policy=policy)
@@ -264,8 +266,8 @@ def test_a_link_of_the_system_is_followed() -> None:
     links = [place for place in Path("/").iterdir() if place.is_symlink() and place.is_dir()]
     if not links:
         pytest.skip("no link at the top of this file system")
-    path = links[0] / "no-such-file.txt"
-    assert ResourcePolicy(allow_symlinks=False).check_path(path) == path.resolve()
+    for path in (links[0], links[0] / "no-such-file.txt"):
+        assert ResourcePolicy(allow_symlinks=False).check_path(path) == path.resolve()
 
 
 def test_remote_resources_are_disabled_before_loader_lookup() -> None:

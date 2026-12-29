@@ -16,6 +16,7 @@ from ai_arch_toolkit.toolkit.prompts import (
     PromptValidationError,
     load_prompt,
 )
+from ai_arch_toolkit.toolkit.resources import ResourcePolicy, ResourceResolver
 
 
 def write(path: Path, content: str) -> Path:
@@ -341,6 +342,28 @@ def test_manifest_top_level_must_be_object(tmp_path: Path) -> None:
     path = write(tmp_path / "list.prompt.json", "[]")
     with pytest.raises(PromptValidationError, match="must contain an object"):
         load_prompt(path)
+
+
+@pytest.mark.parametrize("named", ["link.prompt.json", "linked/a.prompt.json", "b.prompt.json"])
+def test_a_manifest_reached_through_a_link_is_refused_when_links_are(
+    tmp_path: Path, named: str
+) -> None:
+    """The file itself, one in a linked folder, and one that includes it from there."""
+    write(tmp_path / "real" / "a.prompt.json", json.dumps({"version": 1, "sections": []}))
+    includes = {"version": 1, "include": ["linked/a.prompt.json"], "sections": []}
+    write(tmp_path / "b.prompt.json", json.dumps(includes))
+    try:
+        (tmp_path / "linked").symlink_to(tmp_path / "real", target_is_directory=True)
+        (tmp_path / "link.prompt.json").symlink_to(tmp_path / "real" / "a.prompt.json")
+    except OSError:
+        pytest.skip("symlinks are not available")
+
+    load_prompt(tmp_path / named, resolver=ResourceResolver())
+    with pytest.raises(PromptLoadError, match="symbolic links are not allowed"):
+        load_prompt(
+            tmp_path / named,
+            resolver=ResourceResolver(policy=ResourcePolicy(allow_symlinks=False)),
+        )
 
 
 def test_manifest_path_cannot_escape_default_root(tmp_path: Path) -> None:
