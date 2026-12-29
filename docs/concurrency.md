@@ -65,10 +65,11 @@ Bounds how many of a single flow's **ready steps** execute at once. Each flow ha
 its own independent limit.
 
 ```python
-from ai_arch_toolkit.toolkit.flow import Flow
+from ai_arch_toolkit.toolkit.flow import Flow, FlowStep
 
 # A DAG that fans out 100 scrape steps — run them 5 at a time (be polite):
-flow = Flow(*scrape_steps, synthesize, max_parallelism=5)
+names = tuple(step.name for step in scrape_steps)
+flow = Flow(*scrape_steps, FlowStep(step=synthesize, after=names), max_parallelism=5)
 ```
 
 **Behaviour & logic**
@@ -82,7 +83,8 @@ flow = Flow(*scrape_steps, synthesize, max_parallelism=5)
   calls, HTTP, DB), and gives a controlled rollout.
 - **Only affects genuine fan-out** — the parallel branch of a DAG where several
   steps are ready simultaneously. Sequential and single-ready-step execution is
-  unaffected.
+  unaffected. A flow is a DAG only when some step declares a dependency (`after=`):
+  without one, the steps run in order, one at a time.
 - `n` must be `>= 1` (else `ValueError` at construction).
 
 **Use it when** you want to shape one orchestration's width — bound memory, throttle
@@ -96,9 +98,11 @@ They are orthogonal, so combine them for the common local-model swarm case:
 
 ```python
 from ai_arch_toolkit import inference_limit
-from ai_arch_toolkit.toolkit.flow import Flow
+from ai_arch_toolkit.toolkit.flow import Flow, FlowStep
 
-swarm = Flow(*agent_steps, join, max_parallelism=5)   # ≤ 5 agents live at once (memory)
+names = tuple(step.name for step in agent_steps)
+last = FlowStep(step=join, after=names)
+swarm = Flow(*agent_steps, last, max_parallelism=5)   # ≤ 5 agents live at once (memory)
 
 with inference_limit(2):                               # ≤ 2 inferences hit the GPU at once
     result = swarm.run_sync(state)

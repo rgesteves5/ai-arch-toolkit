@@ -83,8 +83,8 @@ engine does not fork per step: deep copies on every step would make long runs qu
 | Strategy | Behavior |
 |----------|----------|
 | `"last_wins"` | Last value wins on conflict (default) |
-| `"collect"` | Values gathered in a new list, after the ones the key held |
-| `"raise"` | Raises `MergeConflictError` on conflict |
+| `"collect"` | Values gathered in a new list, after the ones the key held (one value for a new key stays as it is) |
+| `"raise"` | Raises `MergeConflictError` when two of the results merged together write one key, with equal values too; a key the state already held is replaced |
 
 **The contract**: a flow always merges with `"last_wins"`, so when parallel steps write the same
 key, the one declared last wins. Use `after=` to serialize dependent steps, or write to different
@@ -161,7 +161,7 @@ Step runs → success?
   Yes → confidence >= threshold?
     Yes → cost <= max_cost? → done   (also checked on an escalated result and on a fallback's)
     No  → retry while retries remain / escalate / fallback (per on_low_confidence);
-          with no retry left and no fallback, the result is kept
+          with no retry left, or no fallback to run, the result is kept
   No (error) → retries left?
     Yes → exponential backoff → retry
     No  → halt / continue / fallback (per on_exhausted)
@@ -169,11 +169,11 @@ Step runs → success?
 Timeout? → halt / fallback (per on_timeout)
 ```
 
-All decisions except `continue` are recorded in the Trace; a halt after a timeout shows only as
-`timeout`. A step timeout is never retried, even when `retry` is configured: `on_timeout` chooses
-between `halt` and `fallback`. Only the policy's own `timeout` is a step timeout: a `TimeoutError`
-raised inside the step, such as a provider's `ProviderTimeout`, is an error like any other, and
-is retried.
+All decisions except `continue` are recorded in the Trace; a halt after a timeout or a passed cost
+limit shows only as `timeout` or `cost_exceeded`. A step timeout is never retried, even when `retry`
+is configured: `on_timeout` chooses between `halt` and `fallback`. Only the policy's own `timeout`
+is a step timeout: a `TimeoutError` raised inside the step, such as a provider's `ProviderTimeout`,
+is an error like any other, and is retried.
 
 ### Policy on a Flow
 
@@ -351,11 +351,11 @@ enricher's output.
 A Flow composes Steps into an execution graph. There is no mode to set: the steps decide it when
 the flow is built, and `flow.is_dag` says whether it runs as a DAG.
 
-- **DAG** — some step declares `after` dependencies (`is_dag` is `True`). The flow runs once; a
-  `when` that returns False skips its step (and, by skip propagation, the steps that depend on it),
-  and `max_iterations` is not used.
-- **Cyclic** — no step has `after`, but some step has a `when` condition. `max_iterations` is
-  required.
+- **DAG** — some step declares `after`, `after_any` or `after_optional` (`is_dag` is `True`). The
+  flow runs once; a `when` that returns False skips its step (and, by skip propagation, the steps
+  that depend on it), and `max_iterations` is not used.
+- **Cyclic** — no step declares any of them, but some step has a `when` condition. `max_iterations`
+  is required.
 - **Sequential** — neither: one pass over the steps, in the order they were declared.
 
 A step that ends in error stops a sequential or cyclic flow unless its policy's `on_exhausted` is
@@ -437,7 +437,8 @@ fetch_news   ──┘
 By default all ready steps run at once. Pass `Flow(..., max_parallelism=n)` to cap how many of *this flow's* steps run concurrently — useful to throttle parallel non-LLM work (tool/HTTP calls). It is **per-flow** (a nested flow has its own limit, so it never deadlocks), which is a different axis from the global, run-wide `inference_limit(n)` that caps concurrent LLM calls. See [Concurrency & Throttling](concurrency.md).
 
 ```python
-flow = Flow(*many_steps, summarize, max_parallelism=5)  # ≤ 5 steps live at once
+names = tuple(step.name for step in many_steps)
+flow = Flow(*many_steps, FlowStep(step=summarize, after=names), max_parallelism=5)  # ≤ 5 at once
 ```
 
 #### How parallel state works
@@ -613,7 +614,9 @@ Each flow factory has a companion `*_initial_state(task)` helper that creates th
 
 ### Usage pattern
 
-Every flow factory follows the same pattern:
+The flow factories follow the same pattern, with two exceptions. `reflexion_flow` also needs
+`evaluator=`. `generate_review_flow` takes two models, and its options come in pairs
+(`gen_tools=`, `review_tools=`, `gen_system=`).
 
 ```python
 from ai_arch_toolkit.core import LLM, State, ToolGroup
