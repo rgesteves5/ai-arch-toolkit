@@ -312,6 +312,11 @@ only, send the image in a user message after it. A part that is none of these (a
 block) raises `RequestError`, and half of a surrogate pair, which no request can carry, is replaced
 by `\ufffd`.
 
+The table is about messages you write. `ToolGroup`, `run_tools()` and the agents send what a tool
+returns as text, so an image a tool returns reaches the model as a few words of JSON
+(`[{"source": "<4096 bytes>", "media_type": "image/png"}]`), and the model does not see it. To show
+it, let the tool return the file's path or address, and send the image in a user message.
+
 ---
 
 ## Token counting
