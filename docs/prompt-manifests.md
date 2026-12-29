@@ -47,6 +47,42 @@ Paths are relative to the manifest and constrained to its directory by default. 
 fields, invalid selectors, missing variables, duplicate sections, and cycles fail before an
 LLM call.
 
+## Selectors and layouts, the long way
+
+`select` takes a string, as above, or an object with a `type`:
+
+```yaml
+source:
+  path: notes.md
+  select: { type: heading, heading: Rules, occurrence: 2, include_heading: false }
+```
+
+| `type` | Fields |
+|---|---|
+| `json_pointer` | `value` (`/writing/rules`; empty for the whole document) |
+| `heading` | `heading`, `occurrence` (which one, when several match), `include_heading` |
+| `lines` | `start`, `end` (the first line is 1; both lines are included) |
+| `block` | `start_marker`, `end_marker`, `include_markers` |
+
+`layout` takes a name (`text`, `markdown`, `xml`, `json`) or an object with a `type`:
+
+```yaml
+layout:
+  type: markdown
+  heading_level: 2
+  between:
+    - { from: role, to: rules, separator: "\n\n---\n\n" }
+```
+
+| `type` | Fields |
+|---|---|
+| `text` | `separator`; `between` (a list of `from`, `to`, `separator`); `before` and `after` (a section's name and the text beside it) |
+| `markdown` | The same, and `heading_level` (1 to 6), `include_headings` |
+| `xml` | `root_tag`, `section_tag`, `separator`, `include_stability`, `metadata_attributes` |
+| `json` | `mode`, `indent`, `include_stability`, `ensure_ascii` |
+
+[Prompt Layouts](prompt-layouts.md) shows what each one writes.
+
 ## Subsections
 
 A section may declare nested `sections`. A parent with content renders it before its

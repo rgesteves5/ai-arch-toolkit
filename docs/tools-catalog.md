@@ -271,7 +271,8 @@ one item per line, tables one row per line.
   with the total
 - `gbif_species` — Read a GBIF taxon by its key: status, common name, classification, parent
 - `gbif_occurrence_search` — Search GBIF occurrence records by taxon, country or year, with the
-  total; GBIF's search reaches the first 100,000 records
+  total; GBIF's search reaches the first 100,000 records. Only records with coordinates count,
+  unless `has_coordinate=False` asks for all of them
 
 **Food products** — `_open_food_facts.py`
 
