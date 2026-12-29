@@ -1033,7 +1033,29 @@ class TestAGateThatRaises:
         assert "the check broke" in result.error.message
         assert "sk-supersecret" not in result.error.message
         assert scope.snapshot().tool_calls == 0
-        assert "_Broken raised" in caplog.text
+        assert "_Broken raised" in caplog.text and "the check broke" in caplog.text
+        assert "check_sync" in caplog.text  # where the mistake is
+        assert "sk-supersecret" not in caplog.text
+
+    async def test_a_broken_preview_does_not_log_what_it_was_given(self, mode, caplog):
+        def shows(arguments):
+            try:
+                raise KeyError(arguments["header"])
+            except KeyError as error:
+                raise ValueError("cannot show it") from error
+
+        @tool(requires_approval=True, preview=shows)
+        def call(header: str) -> str:
+            """Call."""
+            return "called"
+
+        group = ToolGroup(call, approval_handler=lambda _request: ApprovalDecision.approve())
+        header = "Authorization: Bearer sk-supersecretvalue123456"
+        result = await _run(group, ToolCall(id="t", name="call", input={"header": header}), mode)
+
+        assert result.ok
+        assert "cannot show it" in caplog.text and "KeyError" in caplog.text
+        assert "sk-supersecret" not in caplog.text
 
     async def test_so_does_an_approval_handler(self, mode):
         def ask(_request):

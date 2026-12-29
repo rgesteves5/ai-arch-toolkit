@@ -20,7 +20,7 @@ from ai_arch_toolkit.core._metering._money import Money
 from ai_arch_toolkit.core._metering._operation import MeterOperation, OperationRequest
 from ai_arch_toolkit.core._metering._scope import current_meter, current_span_id
 from ai_arch_toolkit.core._pricing import pricing
-from ai_arch_toolkit.core._redaction import Redactor
+from ai_arch_toolkit.core._redaction import Redactor, redacted_traceback
 from ai_arch_toolkit.core._response import ToolCall, Usage
 from ai_arch_toolkit.core._sync import _run_sync
 from ai_arch_toolkit.core._tools._approval import ApprovalHandler
@@ -329,7 +329,8 @@ def _gate_raised(
     """
     if isinstance(exc, AdmissionDenied):
         raise exc
-    logger.warning("tool %r did not run: %s raised", call.name, type(gate).__name__, exc_info=exc)
+    crash = redacted_traceback(exc, redactor)
+    logger.warning("tool %r did not run: %s raised\n%s", call.name, type(gate).__name__, crash)
     return _with_audit(_result_from_exception(call.name, exc, redactor), audit, redactor)
 
 

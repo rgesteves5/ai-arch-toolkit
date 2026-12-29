@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import traceback
 from dataclasses import asdict, dataclass, is_dataclass
 from enum import StrEnum
 from typing import Any, Literal
@@ -92,6 +93,13 @@ def _unread_keys(value: dict[Any, Any]) -> frozenset[Any]:
 def redact_text(text: str, policy: RedactionPolicy | None = None) -> str:
     """Redact secrets from text with the default redaction policy."""
     return Redactor(policy).redact_text(text)
+
+
+def redacted_traceback(exc: BaseException, redactor: Redactor | None = None) -> str:
+    """``exc`` and where it was raised, as Python prints them, with the secrets redacted: what a
+    log takes of an exception that may quote a tool call's arguments, in place of ``exc_info``."""
+    text = "".join(traceback.format_exception(exc)).rstrip()
+    return (redactor or Redactor()).redact_text(text)
 
 
 def redact(value: Any, policy: RedactionPolicy | None = None) -> Any:
