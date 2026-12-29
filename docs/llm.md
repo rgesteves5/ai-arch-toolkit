@@ -95,7 +95,8 @@ for event in llm.stream_events_sync("Hello"):   # sync rich events (SyncRichStre
 the stream path and hands every `StreamEvent` to `sink(event, call_id)` as it arrives, and returns
 the same `Response` (D54). A flow being iterated binds one around each step, which is how
 `flow.iter()` and `agent.iter()` deliver the model's text as it is made. The binding follows the
-context into the tasks and threads started inside it; `llm_events_to(None)` unbinds.
+context into the tasks started inside it and the threads that copy it (`asyncio.to_thread`), not
+into a plain `threading.Thread`; `llm_events_to(None)` unbinds.
 
 ```python
 from ai_arch_toolkit.core import llm_events_to
@@ -106,9 +107,9 @@ with llm_events_to(lambda event, call: print(event.text, end="") if event.kind =
 
 The messages argument is a string (one user message) or a list of message dicts, and a message's content is `Content` — a string or a multimodal list. See [Content & Messages](content.md).
 
-`system=` never replaces the `system()` messages in `messages`, or the other way round: Anthropic, Gemini and xAI receive one system prompt with `system=` first and the `system()` messages after it, separated by a blank line, while the OpenAI and Meta adapters send `system=` as the Responses API's `instructions` and keep each `system()` message at its position — batch requests included. An OpenAI-compatible server (Chat Completions) gets `system=` as a leading system message, and each `system()` message at its position.
+`system=` never replaces the `system()` messages in `messages`, or the other way round: Anthropic, Gemini and xAI receive one system prompt with `system=` first and the `system()` messages after it, separated by a blank line, while the OpenAI and Meta adapters send `system=` as the Responses API's `instructions` (from GPT-6.2 on, and for an OpenAI model not listed, as a `developer` message that opens the input) and keep each `system()` message at its position — batch requests included. An OpenAI-compatible server (Chat Completions) gets `system=` as a leading system message, and each `system()` message at its position.
 
-A system message's content is text: a string, or a list of strings and `cache()` parts, joined by a blank line. The Anthropic adapter keeps a `cache()` part's cache marker, sending the system prompt as text blocks, so a long system prompt can be cached; the other adapters send its text. An image or a document in a system message raises `TypeError` — send it in a user message.
+A system message's content is text: a string, or a list of strings and `cache()` parts, joined by a blank line. The Anthropic adapter keeps a `cache()` part's cache marker, sending the system prompt as text blocks, so a long system prompt can be cached; the other adapters send its text. An image or a document in a system message raises `RequestError` — send it in a user message.
 
 ---
 
@@ -122,8 +123,8 @@ response.tool_calls     # tuple of ToolCall(id, name, input); every id is non-em
 response.thinking       # tuple of ThinkingBlock (extended thinking)
 response.images         # tuple of GeneratedImage(data, media_type, revised_prompt): drawn images
 response.parsed         # structured output (if output_schema used)
-response.parse_error    # why the answer does not fit the output_schema; "" when it does
-response.usage          # Usage(input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, image_*)
+response.parse_error    # why the answer does not fit the output_schema; "" when it does (see Structured output)
+response.usage          # Usage(input_tokens, output_tokens, cache_write_tokens, cache_write_1h_tokens, cache_read_tokens, image_*)
 response.cost           # exact provider cost when reported, otherwise estimated USD
 response.provider_cost  # exact provider-reported USD, or None
 response.stop_reason    # the provider's own value: "end_turn" (Anthropic), "completed" (OpenAI, Meta), "stop" (OpenAI-compatible servers), etc.
@@ -155,7 +156,7 @@ billing uses delivery. The base constructor requires `delivery=`.
 | `RequestError` | `ValueError` | Refused before anything was sent (`not_sent`): common validation, a model rule of the adapter, or the SDK's own checks |
 | `UnpricedModelError` | `RequestError` | A metered call to a model without a price ([Pricing](pricing.md#unpriced-models-under-a-meter)) |
 | `APIError` | `APIError` | Retains `status_code` and `body`; `unbilled` or `indeterminate` by provider (below) |
-| `RateLimitError` | `APIError` | Retains `retry_after`; `unbilled` on every provider |
+| `RateLimitError` | `APIError` | Retains `retry_after`; `unbilled`, except one an OpenAI-compatible server reports inside a 200 answer (`indeterminate`) |
 | `TransportError` | `ConnectionError` | No usable HTTP response; `not_sent` when connecting failed, else `indeterminate` |
 | `ProviderTimeout` | `TimeoutError` | Provider I/O timeout; `not_sent` when connecting timed out, else `indeterminate` |
 | `ResponseError` | `ProviderError` | An unusable successful response or stream, or a failure reported without a status (`indeterminate`) |
@@ -179,7 +180,9 @@ documented billing:
 | xAI | `indeterminate` (a request that breaks its usage guidelines is billed) | `indeterminate` |
 | Meta | `indeterminate` (failed requests "may still incur charges") | `indeterminate` |
 
-A 429 is `unbilled` everywhere, and an error that arrives inside a stream is `indeterminate`.
+An OpenAI-compatible server follows the OpenAI row. A 429 is
+`unbilled`, inside a stream too, except one that an OpenAI-compatible server reports inside a 200
+answer (`indeterminate`). Any other error that arrives inside a stream is `indeterminate`.
 xAI's gRPC transport does not say whether a failed connection sent the request, so its
 `TransportError` and `ProviderTimeout` are always `indeterminate`.
 When a failed response reports its usage (Meta's `response.failed`), the error carries it as
@@ -340,7 +343,7 @@ a model does not take still raises `RequestError` from its adapter.
 
 ## Batch API
 
-For high-volume, non-interactive workloads, submit many requests as a single batch (cheaper and higher-throughput on providers that support it — **Anthropic and OpenAI**; other providers raise `NotImplementedError`).
+For high-volume, non-interactive workloads, submit many requests as a single batch (cheaper and higher-throughput on providers that support it — **Anthropic, OpenAI**, and OpenAI-compatible servers that have a Batch API; Gemini, xAI and Meta raise `NotImplementedError`).
 
 ```python
 import dataclasses
@@ -409,8 +412,9 @@ response = await llm.complete("Weather in Paris", output_schema=schema)
 
 An answer that does not fit is still returned: a turn cut at `max_tokens`, or one from a server that
 ignores the schema. `response.parse_error` then says what is wrong, and `parsed` holds the plain data
-when the text is JSON (`{"name": 3}`, not a `Person`) or `None` when it is not. Check it before
-using `parsed`:
+when the text is JSON (`{"name": 3}`, not a `Person`) or `None` when it is not. With a plain
+`OutputSchema`, `parse_error` only says that the text is not JSON: nothing compares the data with
+the schema, so check it yourself, or pass a model class. Check `parse_error` before using `parsed`:
 
 ```python
 if response.parse_error:
@@ -448,12 +452,12 @@ current generation.
 | Provider and models | `thinking=True` | `thinking_effort` | `thinking_budget` |
 |---|---|---|---|
 | Anthropic: Claude 5 family, Mythos Preview, Opus 4.8, 4.7, 4.6, Sonnet 4.6 | adaptive thinking, summarized | `low` to `max` (no `xhigh` on Mythos Preview and the 4.6 models), applies alone | ignored, with a warning |
-| Anthropic: Opus, Sonnet, Haiku 4.5 and older | a budget of 10,000 tokens | a budget (2,048, 5,000 or 10,000), turns thinking on | at least 1,024; turns thinking on |
+| Anthropic: Opus, Sonnet, Haiku 4.5 and the listed models before them | a budget of 10,000 tokens | a budget (2,048, 5,000 or 10,000), turns thinking on | at least 1,024; turns thinking on |
 | OpenAI (`api.openai.com`) | sends `reasoning.effort` (`high` unless an effort is given) and asks for reasoning summaries (none at `none`); `RequestError` on a model that does not reason | checked per model, applies alone (`"none"` stops a model that reasons by default) | ignored, with a warning |
-| OpenAI-compatible servers (`base_url=` on another host) | sends `reasoning_effort` (`high` unless an effort is given); the server's reasoning deltas become thinking | only with `thinking=True`, any effort the SDK names | ignored, with a warning |
+| OpenAI-compatible servers (`base_url=` on another host) | sends `reasoning_effort` (`high` unless an effort is given); the server's reasoning deltas become thinking | any effort the SDK names, applies alone | ignored, with a warning |
 | Gemini 3 | thought summaries, and level `high` when no effort is given | the model's thinking levels, applies alone | ignored, with a warning |
 | Gemini 2.5 | thought summaries, and a budget of 10,000 when no effort is given | a budget (2,048, 5,000 or 10,000) | within the model's documented range |
-| xAI | nothing more; `RequestError` on a model that does not reason | `reasoning_effort` where the model documents one, applies alone | ignored, with a warning |
+| xAI | nothing more (4 agents on the multi-agent Grok); `RequestError` on a model that does not reason | `reasoning_effort` where the model documents one, applies alone (on the multi-agent Grok it picks the agents: 4, or 16 from `high` on) | ignored, with a warning |
 | Meta (Muse) | reasoning summaries | `minimal` to `xhigh`, and `max` from `muse-spark-1.3` on; applies alone | ignored, with a warning |
 
 On OpenAI's own host, tool calls go at any effort. Without `thinking` or `thinking_effort` no
