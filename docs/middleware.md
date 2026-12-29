@@ -16,7 +16,7 @@ class CostTracker:
         return request
 
     def after(self, request: Request, response: Response) -> Response:
-        self.total_cost += response.cost or 0.0
+        self.total_cost += response.cost or 0.0  # an unknown cost (None) is left out of the total
         print(f"Call cost: ${response.cost or 0.0:.4f} | Total: ${self.total_cost:.4f}")
         return response
 
@@ -147,7 +147,7 @@ llm = LLM("claude-sonnet-5", middleware=[RateLimitMiddleware(requests_per_minute
 
 ### TracingMiddleware
 
-Emits an OpenTelemetry span per LLM call, tagged with input/output tokens, cost, and duration; a failed call's span records its error. It's a **no-op if OpenTelemetry isn't installed**, so it's safe to leave in.
+Emits an OpenTelemetry span per LLM call, tagged with input/output tokens, cost (left out when it is unknown), and duration; a failed call's span records its error. It's a **no-op if OpenTelemetry isn't installed**, so it's safe to leave in.
 
 ```python
 from ai_arch_toolkit import LLM, TracingMiddleware

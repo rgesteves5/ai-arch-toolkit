@@ -57,7 +57,8 @@ class TracingMiddleware:
             return response
         span.set_attribute("llm.input_tokens", response.usage.input_tokens)
         span.set_attribute("llm.output_tokens", response.usage.output_tokens)
-        span.set_attribute("llm.cost", response.cost or 0)
+        if response.cost is not None:  # unknown is not free: the span then says no cost
+            span.set_attribute("llm.cost", response.cost)
         span.set_attribute("llm.duration_s", time.monotonic() - start)
         span.end()
         return response
