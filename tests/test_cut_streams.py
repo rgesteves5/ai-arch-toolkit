@@ -19,6 +19,7 @@ import pytest
 
 from ai_arch_toolkit import LLM, Response
 from ai_arch_toolkit.core._exceptions import ResponseError
+from ai_arch_toolkit.core._providers._openai_compatible import _Body
 from ai_arch_toolkit.core._retry import RetryConfig
 from ai_arch_toolkit.toolkit.budget import BudgetExceeded, BudgetPolicy, budget_scope
 from tests.fake_provider import Reply, fake_llm
@@ -200,7 +201,15 @@ async def test_a_reader_that_stops_early_closes_the_body():
     async with _llm(body).stream("hi") as stream:
         async for _ in stream:
             break
-    assert set(body.closed) == {"reading", "body"}
+    assert "body" in body.closed  # the connection; older SDKs leave their paused reader to Python
+
+
+async def test_a_reader_closed_early_closes_what_it_reads():
+    pieces = _Pieces([TEXT, TEXT, STOP, DONE])
+    reader = aiter(_Body(httpx2.Response(200, stream=pieces)))
+    assert await anext(reader) == TEXT
+    await reader.aclose()
+    assert pieces.closed == ["reading"]
 
 
 def test_the_sync_form_says_so_too():
