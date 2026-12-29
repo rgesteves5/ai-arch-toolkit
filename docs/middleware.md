@@ -68,7 +68,8 @@ class AsyncMiddleware:
 The framework auto-detects async variants and falls back to the sync hooks if they're absent.
 
 A middleware may also define `on_error(request, error)`, plain or async: it runs when the call fails
-or is cancelled after this middleware's `before`, in place of `after`. Use it to release or close
+or is cancelled after this middleware's `before`, in place of `after`. One whose own `before` or
+`after` raises is not told: it cleans up itself. Use it to release or close
 what `before` opened. The error is raised all the same. Keep an async one short: a call that is
 cancelled, or stopped by the time limit of its step or its flow, ends only after it. A second
 cancellation cuts it short, and the other middleware are still told.

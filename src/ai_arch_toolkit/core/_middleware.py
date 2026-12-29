@@ -45,7 +45,7 @@ class Middleware(Protocol):
     precedence. Every call (``complete()``, streams, and their sync wrappers)
     runs the hooks through the async runners, which fall back to the sync ones.
     ``after`` runs for a call that answers; an optional ``on_error(request, error)``, plain or
-    async, for one that fails or is abandoned.
+    async, for one that fails or is abandoned after its ``before``.
     """
 
     def before(self, request: Request) -> Request:

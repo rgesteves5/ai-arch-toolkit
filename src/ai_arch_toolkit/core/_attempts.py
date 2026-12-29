@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
 import logging
@@ -484,6 +485,7 @@ class _Chain:
         self.request, self.arguments = request, arguments
         self.prepared = prepared
         self.response: Response | None = None
+        self.begun: list[Any] = []  # middleware whose ``before`` ran and whose ``after`` did not
 
     async def items(self, pending: _PhysicalAttempt | None = None) -> AsyncIterator[Item]:
         """The candidate's items between its middleware's hooks; a failure is told to them."""
@@ -492,14 +494,16 @@ class _Chain:
                 async for item in source:
                     yield item
         except BaseException as error:
-            await _run_on_error(self.owner._middleware, self.request, error)
+            await _run_on_error(self.begun, self.request, error)
             raise
 
     async def _items(self, pending: _PhysicalAttempt | None) -> AsyncIterator[Item]:
         execution = self.execution
         execution.visited.add(id(self.owner))
         before = dataclasses.replace(self.request, kwargs=dict(self.request.kwargs))
-        self.request = await _run_abefore(self.owner._middleware, self.request)
+        for middleware in self.owner._middleware:
+            self.request = await _run_abefore([middleware], self.request)
+            self.begun.append(middleware)
         # A rewritten request is prepared again; a refusal releases a stream's reservation.
         if self.prepared is None or self.owner._middleware:
             self.prepared = prepare(self.owner._provider, self.request)
@@ -526,7 +530,17 @@ class _Chain:
             assert execution.active is not None
             execution.active.settle()
         self.response = dataclasses.replace(self.response, attempts=execution.attempts())
-        self.response = await _run_aafter(self.owner._middleware, self.request, self.response)
+        while self.begun:
+            await self._finish(self.begun.pop())
+
+    async def _finish(self, middleware: Any) -> None:
+        """Run one ``after``. One that is cancelled did not finish, so it is still told."""
+        assert self.response is not None
+        try:
+            self.response = await _run_aafter([middleware], self.request, self.response)
+        except asyncio.CancelledError:
+            self.begun.append(middleware)
+            raise
 
     async def _fallback_items(self, before: Request, error: Exception) -> AsyncIterator[Item]:
         arguments = self.arguments.rewritten(before, self.request)

@@ -1,4 +1,5 @@
-"""``on_error``, plain or async, is told of a call that failed or was given up."""
+"""``on_error``, plain or async, is told of a call that failed or was given up after its
+``before``, in place of its ``after``."""
 
 from __future__ import annotations
 
@@ -156,3 +157,48 @@ async def test_a_call_the_fallback_answers_is_no_error(kind: Callable[..., Any])
     llm, _ = fake_llm(Lost("gone"), middleware=[kind("a", log)], fallback=backup)
     await llm.complete("hi")
     assert log == ["a.before", "backup.before", "backup.after", "a.after"]
+
+
+@pytest.mark.parametrize("kind", [Hook, AsyncHook])
+async def test_a_hook_that_never_began_is_not_told(kind: Callable[..., Any]):
+    log: list[str] = []
+    chain = [kind("a", log), kind("b", log, fails="before"), kind("c", log)]
+    llm, provider = fake_llm(middleware=chain)
+    with pytest.raises(ValueError, match=r"b\.before"):
+        await llm.complete("hi")
+    assert log == ["a.before", "a.on_error"]
+    assert provider.calls == 0
+
+
+@pytest.mark.parametrize("kind", [Hook, AsyncHook])
+async def test_a_hook_that_finished_is_not_told(kind: Callable[..., Any]):
+    log: list[str] = []
+    chain = [kind("a", log), kind("b", log, fails="after"), kind("c", log)]
+    llm, _ = fake_llm(middleware=chain)
+    with pytest.raises(ValueError, match=r"b\.after"):
+        await llm.complete("hi")
+    assert log == ["a.before", "b.before", "c.before", "c.after", "a.on_error"]
+
+
+async def test_a_hook_cancelled_in_its_after_is_told():
+    log: list[str] = []
+
+    class Writes(Hook):
+        async def aafter(self, request: Request, response: Response) -> Response:
+            self._tell("writing")
+            await asyncio.sleep(1)
+            return response
+
+    llm, _ = fake_llm(middleware=[Hook("a", log), Writes("b", log), Hook("c", log)])
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.02):
+            await llm.complete("hi")
+    assert log[3:] == ["c.after", "b.writing", "b.on_error", "a.on_error"]
+
+
+async def test_the_llms_own_list_is_never_touched():
+    log: list[str] = []
+    chain = [Hook("a", log), Hook("b", log)]
+    llm, _ = fake_llm(middleware=chain)
+    await asyncio.gather(*(llm.complete("hi") for _ in range(3)))
+    assert llm._middleware == chain and len(log) == 12
