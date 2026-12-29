@@ -1,7 +1,8 @@
-"""A stream of an OpenAI-compatible server that ends before its answer does is an error.
+"""A stream that ends before its answer does is an error.
 
-The real SDK reads each body. A server may leave out the finish reason or the closing ``[DONE]``;
-an answer with neither, nor the usage sent after its last piece, was cut.
+The real SDK reads each body. An OpenAI-compatible server may leave out the finish reason or the
+closing ``[DONE]``; an answer with neither, nor the usage sent after its last piece, was cut. So
+was one of Claude with neither its stop reason nor an event of the end.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import json
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
+import anthropic
 import httpx2
 import openai
 import pytest
@@ -18,6 +20,7 @@ import pytest
 from ai_arch_toolkit import LLM, Response
 from ai_arch_toolkit.core._exceptions import ResponseError
 from ai_arch_toolkit.core._retry import RetryConfig
+from ai_arch_toolkit.toolkit.budget import BudgetExceeded, BudgetPolicy, budget_scope
 from tests.fake_provider import Reply, fake_llm
 
 DONE = b"data: [DONE]\n\n"
@@ -203,3 +206,104 @@ async def test_a_reader_that_stops_early_closes_the_body():
 def test_the_sync_form_says_so_too():
     with pytest.raises(ResponseError, match=CUT), _llm([TEXT]).stream_sync("hi") as stream:
         list(stream)
+
+
+def _event(kind: str, **fields: Any) -> bytes:
+    return f"event: {kind}\ndata: {json.dumps({'type': kind, **fields})}\n\n".encode()
+
+
+def _block(block: dict[str, Any], delta: dict[str, Any]) -> bytes:
+    start = _event("content_block_start", index=0, content_block=block)
+    return start + _event("content_block_delta", index=0, delta=delta)
+
+
+def _end(stop_reason: str | None) -> bytes:
+    delta = {"stop_reason": stop_reason, "stop_sequence": None}
+    return _event("message_delta", delta=delta, usage={"output_tokens": 2})
+
+
+START = _event(
+    "message_start",
+    message={
+        "id": "m",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-opus-5-6",
+        "content": [],
+        "stop_reason": None,
+        "stop_sequence": None,
+        "usage": {"input_tokens": 3, "output_tokens": 1},
+    },
+)
+SAYS = START + _block({"type": "text", "text": ""}, {"type": "text_delta", "text": "the answer"})
+CALLS = START + _block(
+    {"type": "tool_use", "id": "tc", "name": "delete", "input": {}},
+    {"type": "input_json_delta", "partial_json": '{"path": "/a'},
+)
+BLOCK_STOP = _event("content_block_stop", index=0)
+STOPPED = _event("message_stop")
+
+
+def _claude(body: Sequence[bytes], **options: Any) -> LLM:
+    """A Claude model whose every request is answered by ``body``, as a stream."""
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        assert json.loads(request.content)["stream"]
+        headers = {"content-type": "text/event-stream"}
+        return httpx2.Response(200, headers=headers, stream=_Pieces(body))
+
+    llm = LLM("claude-opus-5-6", api_key="k", **options)
+    llm._provider._client = anthropic.AsyncAnthropic(  # type: ignore[attr-defined]
+        api_key="k",
+        max_retries=0,
+        http_client=anthropic.DefaultAsyncHttpxClient(transport=httpx2.MockTransport(answer)),
+    )
+    return llm
+
+
+LONG = {"max_tokens": 64_000}  # the SDK sends such a request only by stream
+
+
+@pytest.mark.parametrize(
+    ("body", "stop_reason"),
+    [
+        ([SAYS, BLOCK_STOP, _end("end_turn"), STOPPED], "end_turn"),
+        ([SAYS, BLOCK_STOP, _end("end_turn")], "end_turn"),
+        ([SAYS, BLOCK_STOP, _end("max_tokens")], "max_tokens"),
+        ([SAYS, BLOCK_STOP, _end("pause_turn")], "pause_turn"),
+        ([SAYS, BLOCK_STOP, _end("refusal")], "refusal"),
+        ([SAYS, BLOCK_STOP, _end(None)], ""),
+        ([SAYS, BLOCK_STOP, STOPPED], ""),
+    ],
+)
+async def test_one_sign_of_claudes_end_is_enough(body, stop_reason):
+    text, response = await _read(_claude(body))
+    whole = await _claude(body, **LONG).complete("hi")
+    assert text == response.text == whole.text == "the answer"
+    assert response.stop_reason == whole.stop_reason == stop_reason
+
+
+@pytest.mark.parametrize("body", [[START], [SAYS], [SAYS, BLOCK_STOP], [CALLS]])
+async def test_a_cut_answer_of_claude_is_an_error(body):
+    with pytest.raises(ResponseError, match=CUT) as caught:
+        await _read(_claude(body))
+    assert caught.value.delivery == "indeterminate"
+    with pytest.raises(ResponseError, match=CUT):
+        await _claude(body, **LONG).complete("hi")
+
+
+async def test_a_claude_stream_cut_before_its_first_text_goes_to_the_fallback():
+    backup, provider = fake_llm(Reply(response=Response(text="from the backup")))
+    text, _ = await _read(_claude([START], fallback=backup))
+    assert text == "from the backup" and provider.calls == 1
+
+
+async def test_a_cut_answer_counts_at_its_worst_case_in_a_budget():
+    llm = _claude([SAYS], max_tokens=1_000)
+    with budget_scope(BudgetPolicy(max_cost=0.01)) as scope:
+        with pytest.raises(ResponseError, match=CUT):
+            await _read(llm)
+        # $20 per million tokens out: up to 1,000 of them may have been billed.
+        assert scope.snapshot().uncertain_cost.to_float() == pytest.approx(0.02, rel=0.02)
+        with pytest.raises(BudgetExceeded):
+            await _read(llm)

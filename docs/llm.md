@@ -98,7 +98,8 @@ for event in llm.stream_events_sync("Hello"):   # sync rich events (SyncRichStre
 A stream that breaks raises from the loop, after the text that came; nothing is asked again once a
 text was read. An OpenAI-compatible server may leave out the finish reason or the closing `[DONE]`.
 An answer that ends with neither, and without the token counts sent after it, was cut:
-`ResponseError`.
+`ResponseError`. So was one of Claude that ends with neither its stop reason nor an event after its
+last block, also in a long `complete()`, which goes by stream.
 
 A cut answer goes to the `fallback` when nothing of it was read yet; `retry=` does not ask for it
 again, because it may have been billed. In a budget it counts at the most it could have cost, as a

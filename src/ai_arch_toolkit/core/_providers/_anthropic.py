@@ -122,6 +122,9 @@ _SAMPLING_VERSION = {"anthropic-version": "2023-06-01"}
 _EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 _MIN_BUDGET = 1024  # https://platform.claude.com/docs/en/build-with-claude/extended-thinking
 
+# The events after an answer's last block: its stop reason with its final counts, then the end.
+_END = ("message_delta", "message_stop")
+
 # Failures before the request reached the server; any other transport failure may be billed.
 _NOT_SENT = (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout)
 _TIMEOUTS = (httpx2.TimeoutException, anthropic.APITimeoutError)
@@ -603,6 +606,15 @@ def _stream_event(event: Any, calls: CallPieces) -> StreamEvent | None:
     return None
 
 
+def _whole(message: Message, *, closed: bool) -> Message:
+    """``message``, unless its stream was cut. The stop reason "is null only in the
+    ``message_start`` event" (the SDK's ``Message``); an event of the end (``_END``) is enough for
+    a server of this API that leaves the reason out."""
+    if message.stop_reason is None and not closed:
+        raise ResponseError("the stream ended without a final message")
+    return _enforced(message)
+
+
 def _enforced(message: Message) -> Message:
     """``message``, unless its structured output never matched the schema.
 
@@ -861,26 +873,31 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
         Such a request goes by stream, whose final message is the answer: the SDK's own limit
         decides, whatever it becomes.
         """
-        messages = self._messages()
         try:
-            return _enforced(await messages.create(**prepared.params))
+            return _enforced(await self._messages().create(**prepared.params))
         except ValueError:
             if dispatched():  # a response that could not be read: the request is never resent
                 raise
-        async with messages.stream(**prepared.params) as stream:
-            return _enforced(await stream.get_final_message())
+        final: Message | None = None
+        async for item in self.open_stream(prepared):
+            if isinstance(item, Done):
+                final = item.final
+        assert final is not None  # a stream that was cut raises
+        return final
 
     async def open_stream(
         self, prepared: Prepared[Params]
     ) -> AsyncIterator[StreamEvent | Done[Message]]:
         # The SDK accumulates the final message, cumulative usage deltas included.
         calls = CallPieces()
+        closed = False
         async with self._messages().stream(**prepared.params) as stream:
             mark_dispatched()  # a response has begun: the request was sent
             async for event in stream:
+                closed = closed or event.type in _END
                 if (decoded := _stream_event(event, calls)) is not None:
                     yield decoded
-            yield Done(_enforced(await stream.get_final_message()))
+            yield Done(_whole(await stream.get_final_message(), closed=closed))
 
     def assemble(self, final: Message, prepared: Prepared[Params]) -> Response:
         return _parse_sdk_response(final, self._model, output_schema=prepared.output_schema)
