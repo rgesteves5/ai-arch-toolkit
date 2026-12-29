@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from ai_arch_toolkit.core import LLM
+from ai_arch_toolkit.core import LLM, ApprovalDecision
 from ai_arch_toolkit.core._state import State
 from ai_arch_toolkit.core._tools._group import ToolGroup
 from ai_arch_toolkit.toolkit.agents.flows._react import react_flow, react_initial_state
@@ -19,7 +19,8 @@ SYSTEM = (
 
 async def run():
     llm = LLM("gemini-3.1-flash-lite", temperature=0.0, max_tokens=4096)
-    tools = ToolGroup(python_repl)
+    # python_repl needs approval, and it takes no imports, files or network.
+    tools = ToolGroup(python_repl, approval_handler=lambda _: ApprovalDecision.approve())
     flow = react_flow(
         llm,
         tools,
