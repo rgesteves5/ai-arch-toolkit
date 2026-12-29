@@ -173,6 +173,15 @@ async def test_a_compressed_body_cannot_be_judged_and_is_taken():
     assert text == "the answer"
 
 
+@pytest.mark.parametrize("coding", ["identity", "Identity, identity", ""])
+async def test_a_body_that_says_it_is_not_compressed_is_judged(coding):
+    headers = {"content-encoding": coding}
+    with pytest.raises(ResponseError, match=CUT):
+        await _read(_llm([TEXT], headers=headers))
+    text, _ = await _read(_llm([TEXT, DONE], headers=headers))
+    assert text == "the answer"
+
+
 async def test_a_cut_answer_is_not_asked_again():
     asked = [[_chunk({"role": "assistant"})], [TEXT, DONE]]
     llm = _llm(*asked, retry=RetryConfig(max_retries=1, base_delay=0.001))

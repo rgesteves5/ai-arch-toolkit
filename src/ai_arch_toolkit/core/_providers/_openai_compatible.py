@@ -483,7 +483,8 @@ class _Body(httpx2.AsyncByteStream):
 
     def __init__(self, response: httpx2.Response) -> None:
         self._stream = cast("httpx2.AsyncByteStream", response.stream)
-        self.closed_by_mark = "content-encoding" in response.headers
+        codings = response.headers.get("content-encoding", "").lower().split(",")
+        self.closed_by_mark = any(coding.strip() not in ("", "identity") for coding in codings)
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         end = b"\n"  # the body begins a line; a piece may not
