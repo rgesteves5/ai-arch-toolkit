@@ -256,7 +256,7 @@ def review(request):  # request.arguments holds the query as the model wrote it
 group = ToolGroup(reviewed_search, approval_handler=review)  # no handler: every call denied
 ```
 
-The handler is the one [Human approval](#human-approval) describes: it may also be async, on the async path.
+The handler is the one [Human approval](#human-approval) describes: it may also be async, on the async path. This one holds the program while the person reads, as `input()` does.
 
 ### Human approval
 
@@ -291,6 +291,22 @@ Only the status `"approved"` runs the tool. An `ApprovalDecision` built with any
 A handler that raises does not run the tool either, and neither does a gate that raises or answers with anything but a gate result. The crash is logged, and the call fails with `runtime_error`, or with the type of the `ToolFailure` that was raised, so the other calls of the turn keep their results. A budget denial and a cancellation still propagate.
 
 The handler may be sync or async — with one caveat: on the **synchronous** execution path (`group.execute()`, `execute_tool()`) an async handler cannot be awaited, so it is **auto-denied** with reason `"Synchronous execution cannot await approval handler"`, and logged as a warning. Use the async path (`async_execute()` / `async_execute_tool()`) whenever your handler is a coroutine.
+
+The handler runs where the call runs, so a plain one holds the event loop until it returns: while it waits in `input()`, every other agent, timer and time limit of the program waits too. That is fine in a script with one agent; elsewhere, make it async. `timeout_s` counts from the start of the tool, so nothing limits the wait for an answer. Write that limit in the handler:
+
+```python
+import asyncio
+
+async def ask(request):
+    try:
+        async with asyncio.timeout(300):
+            answer = await ask_in_chat(request.preview)   # yours: a chat, a web form, a queue
+    except TimeoutError:
+        return ApprovalDecision.deny(reason="nobody answered in time")
+    return ApprovalDecision.approve() if answer == "yes" else ApprovalDecision.deny()
+```
+
+A question on the terminal cannot be taken back. `await asyncio.to_thread(input, "Run it? ")` leaves the loop free, but the thread goes on waiting after such a limit, and the program does not end until someone presses Enter.
 
 ### Dry run
 
