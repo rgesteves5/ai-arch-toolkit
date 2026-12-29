@@ -406,42 +406,41 @@ async def batch_status(client: openai.AsyncOpenAI, batch_id: str) -> str:
     return batch.status
 
 
-async def batch_output(
-    client: openai.AsyncOpenAI, batch_id: str
-) -> tuple[str, list[dict[str, Any]]]:
-    """The batch's endpoint and the entries of its output file and of its error file, which holds
+async def batch_output(client: openai.AsyncOpenAI, batch_id: str) -> tuple[str, list[str]]:
+    """The batch's endpoint and the lines of its output file and of its error file, which holds
     the requests that failed or expired (none before it has one;
     https://developers.openai.com/api/docs/guides/batch)."""
     batch = await client.batches.retrieve(batch_id)
     if batch.errors is not None and batch.errors.data:
         logger.warning("batch %s was refused: %s", batch_id, batch.errors.data)
-    entries: list[dict[str, Any]] = []
+    lines: list[str] = []
     for file_id in (batch.output_file_id, batch.error_file_id):
         if file_id:
             content = await client.files.content(file_id)
-            entries += [json.loads(line) for line in content.text.splitlines() if line.strip()]
-    return batch.endpoint, entries
+            # Not splitlines(): an answer may hold U+2028 or U+0085, which JSON does not escape.
+            lines += [line for line in content.text.split("\n") if line.strip()]
+    return batch.endpoint, lines
 
 
 def batch_results(
-    entries: list[dict[str, Any]], parse: Callable[[dict[str, Any]], Response]
+    lines: list[str], parse: Callable[[dict[str, Any]], Response]
 ) -> list[BatchResult]:
-    """One result per output entry: its error, or its body read by ``parse``."""
-    return [_batch_result(entry, parse) for entry in entries]
+    """One result per output line: its error, or its body read by ``parse``."""
+    return [_batch_result(line, parse) for line in lines]
 
 
-def _batch_result(
-    entry: dict[str, Any], parse: Callable[[dict[str, Any]], Response]
-) -> BatchResult:
-    """A failed request, or one whose answer cannot be read, is its own error: never the
-    batch's."""
-    custom_id = entry.get("custom_id", "")
-    body = (entry.get("response") or {}).get("body") or {}
-    if error := entry.get("error") or body.get("error"):
-        return BatchResult(custom_id=custom_id, error=str(error))
-    if not body:
-        return BatchResult(custom_id=custom_id, error="empty response")
+def _batch_result(line: str, parse: Callable[[dict[str, Any]], Response]) -> BatchResult:
+    """A failed request, or a line that cannot be read, is its own error: never the batch's.
+    A line that is not JSON has no id to give."""
+    custom_id = ""
     try:
+        entry = json.loads(line)
+        custom_id = entry.get("custom_id", "")
+        body = (entry.get("response") or {}).get("body") or {}
+        if error := entry.get("error") or body.get("error"):
+            return BatchResult(custom_id=custom_id, error=str(error))
+        if not body:
+            return BatchResult(custom_id=custom_id, error="empty response")
         return BatchResult(custom_id=custom_id, response=parse(body))
     except Exception as unread:
         return BatchResult(custom_id=custom_id, error=f"unreadable response: {unread}")
@@ -603,8 +602,8 @@ class OpenAICompatibleProvider(
     async def batch_results(self, batch_id: str) -> list[Any]:
         """Retrieve completed batch results."""
         with self._mapped():
-            _, entries = await batch_output(self._client, batch_id)
-        return batch_results(entries, lambda body: chat_batch_response(body, self._model))
+            _, lines = await batch_output(self._client, batch_id)
+        return batch_results(lines, lambda body: chat_batch_response(body, self._model))
 
 
 def _forward(params: Params, options: Options) -> None:

@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
+from ai_arch_toolkit.core._batch import BatchResult
 from ai_arch_toolkit.core._content import CachePart, DocumentPart, ImagePart
 from ai_arch_toolkit.core._exceptions import (
     APIError,
@@ -94,6 +95,7 @@ with require_sdk("anthropic"):
         MessageCreateParamsBase,
         MessageCreateParamsNonStreaming,
     )
+    from anthropic.types.messages import MessageBatchIndividualResponse
     from anthropic.types.messages.batch_create_params import Request as BatchRequest
 
 logger = logging.getLogger(__name__)
@@ -959,27 +961,27 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
 
     async def batch_results(self, batch_id: str) -> list[Any]:
         """Retrieve completed batch results."""
-        from ai_arch_toolkit.core._batch import BatchResult
-
-        results: list[BatchResult] = []
         with self._mapped():
-            async for entry in await self._messages().batches.results(batch_id):
-                result = entry.result
-                if result.type == "succeeded":
-                    try:
-                        message = _enforced(result.message)
-                    except ResponseError as failed:
-                        results.append(BatchResult(custom_id=entry.custom_id, error=str(failed)))
-                        continue
-                    answer = self._answer(message, Prepared(cast("Params", {})), batch=True)
-                    results.append(
-                        BatchResult(custom_id=entry.custom_id, response=answer.response)
-                    )
-                elif result.type == "errored":
-                    results.append(BatchResult(custom_id=entry.custom_id, error=str(result.error)))
-                else:
-                    results.append(BatchResult(custom_id=entry.custom_id, error=result.type))
-        return results
+            entries = await self._messages().batches.results(batch_id)
+            return [self._batch_result(entry) async for entry in entries]
+
+    def _batch_result(self, entry: MessageBatchIndividualResponse) -> BatchResult:
+        """A failed request, or one whose answer cannot be read, is its own error: never the
+        batch's."""
+        custom_id = ""
+        try:
+            custom_id, result = entry.custom_id, entry.result
+            if result.type == "errored":
+                return BatchResult(custom_id=custom_id, error=str(result.error))
+            if result.type != "succeeded":
+                return BatchResult(custom_id=custom_id, error=result.type)
+            message = _enforced(result.message)
+            answer = self._answer(message, Prepared(cast("Params", {})), batch=True)
+            return BatchResult(custom_id=custom_id, response=answer.response)
+        except ResponseError as failed:
+            return BatchResult(custom_id=custom_id, error=str(failed))
+        except Exception as unread:
+            return BatchResult(custom_id=custom_id, error=f"unreadable response: {unread}")
 
 
 def _http() -> Any:
