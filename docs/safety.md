@@ -299,7 +299,7 @@ from ai_arch_toolkit import DryRunGate
 group = ToolGroup(run_command, gates=[DryRunGate(dry_run=True)])
 ```
 
-A dry-run result is `ok=True` with `value="[dry-run] would call <tool>"`, carries `metadata["governance"] == {"outcome": "dry_run", "executed": False}`, and records the arguments that *would* have run under `metadata["audit"]["arguments"]`. For a tool with a preview hook it also records what the call would do, the text an approver would see, under `metadata["audit"]["preview"]` (redacted like the rest of the audit). Nothing runs, nothing is metered, and no approver is asked. Placed after a `PathScopeGate`, a dry run of `write_file` shows the diff of the change with the paths canonical and nothing written.
+A dry-run result is `ok=True` with `value="[dry-run] would call <tool>"`, carries `metadata["governance"] == {"outcome": "dry_run", "executed": False}`, and records the arguments that *would* have run under `metadata["audit"]["arguments"]`. For a tool with a preview hook it also records what the call would do, the text an approver would see, under `metadata["audit"]["preview"]` (redacted like the rest of the audit). Nothing runs, nothing is metered, and no approver is asked. Only a dry run carries that outcome: a blocked call says why in `result.error.type`, and a call that ran, whether it worked or not, has no `metadata["governance"]`. Placed after a `PathScopeGate`, a dry run of `write_file` shows the diff of the change with the paths canonical and nothing written.
 
 ### Custom gates
 

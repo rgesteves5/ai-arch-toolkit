@@ -26,6 +26,9 @@ from ai_arch_toolkit.core._tools._approval import (
 )
 from ai_arch_toolkit.core._tools._definition import ToolDefinition
 
+# Why a call did not run, as a gate or the executor says it. The toolkit never writes "executed"
+# (a call that ran has no outcome) nor "budget_exceeded" (a budget denial is raised, not returned):
+# both are there for the gates of an app.
 type GovernanceOutcome = Literal[
     "executed",
     "approval_denied",
