@@ -445,7 +445,7 @@ request to the transport, so a failure before that point is `not_sent`.
 | Failure | Disposition | Failed-attempt cost | Automatic recovery |
 |---|---|---|---|
 | Request refused before sending (`RequestError`: common validation, a model rule of the adapter, the SDK's own checks, `UnpricedModelError`) | `not_sent` | Known zero; no operation opens, except when the SDK refuses the request while sending it (after `prepare()`), which counts as a started call | Fix the request; no provider retry/fallback |
-| HTTP 429 (`RateLimitError`) | `unbilled` | Known zero | Retry or fallback before delivery |
+| HTTP 429 (`RateLimitError`) | `unbilled`; `indeterminate` inside a 200 answer of an OpenAI-compatible server, or after the first part of a long Gemini answer | Known zero when unbilled; else unknown, bounded with a budget estimator | Retry or fallback before delivery |
 | HTTP 5xx (`APIError`, including 529) | `unbilled` (Anthropic; Gemini's 500), else `indeterminate` | Known zero when unbilled; else unknown, bounded with a budget estimator | Retry for configured statuses; fallback before delivery |
 | Other HTTP errors (`APIError`, including 4xx) | `unbilled` (Anthropic; Gemini's 400), else `indeterminate` | Known zero when unbilled; else unknown, bounded with a budget estimator | Fallback before delivery; retry only for configured statuses |
 | Connection failure (`TransportError`) | `not_sent` while connecting (never on xAI, whose gRPC errors do not say), else `indeterminate` | Known zero when not sent; else unknown, bounded with a budget estimator | Retry or fallback before delivery |

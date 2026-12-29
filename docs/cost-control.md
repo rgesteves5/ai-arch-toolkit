@@ -25,7 +25,7 @@ LLM call and the tool executor), and it admits each call before the call is sent
 - **A hard cost ceiling when you need one.** With `reserve="strict"`, each call holds its worst
   case before it is sent, so calls running in parallel cannot pass `max_cost` together.
 - **Failed calls count.** A timeout or a dropped stream that the provider may have billed counts at
-  its worst case, not at zero. A 429 costs nothing. Each adapter follows its provider's billing
+  its worst case, not at zero. A request refused with a 429 costs nothing. Each adapter follows its provider's billing
   documentation.
 - **Paid tools on the same meter.** Brave Search and Tavily, and your own paid APIs, are priced in
   the same table as the models, and charged the units the service billed.
@@ -239,7 +239,8 @@ A failed call may or may not have been billed. Each adapter classifies the failu
 provider's documentation:
 
 - **Not sent** (refused before sending): costs nothing.
-- **Unbilled** (a 429; Anthropic's error responses; Gemini's 400 and 500): costs nothing.
+- **Unbilled** (a request refused with a 429; Anthropic's error responses; Gemini's 400 and 500):
+  costs nothing.
 - **Indeterminate** (other providers' error responses, a timeout or a lost connection after
   sending, a dropped stream, an error inside a stream): counted at its worst case.
 
