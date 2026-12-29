@@ -281,8 +281,10 @@ memories found for its question, so the system prompt, and the provider's cache 
 same; a turn that calls tools is not recorded, only the answer is.
 
 The memories go into the **system** prompt, a line each, with the line breaks inside them removed.
-With `record` wired to the same store, what a person writes in one conversation is part of the
-system prompt of a later one: keep a store per person, or per group that trusts each other.
+With the wiring above, a recorded turn is an `interaction` node and `find` reads only `fact` nodes,
+so it is saved and not injected later. When `find` searches the recorded type too
+(`SimilarityView(store)`), what a person writes in one conversation is part of the system prompt of
+a later one: keep a store per person, or per group that trusts each other.
 
 > Injection happens in the **async** hooks (`abefore` / `aafter`), which run for every call — `complete()`, `stream()`, `stream_events()`, and their sync wrappers; the sync hooks are no-ops.
 
