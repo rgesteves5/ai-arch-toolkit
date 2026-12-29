@@ -137,7 +137,7 @@ async def _run_attempts(
 ) -> tuple[Result, int]:
     """The retry/timeout/confidence/cost loop. ``span_id`` scopes this step's metered cost."""
     max_attempts = policy.retry.max_retries + 1
-    written = 0.0  # the costs that failed attempts wrote on their results
+    written = 0.0  # the costs that the attempts so far wrote on their results
     for attempt in range(1, max_attempts + 1):
         retry_left = attempt < max_attempts
         result = await _attempt(step, snapshot, policy, t0)
@@ -149,8 +149,8 @@ async def _run_attempts(
             return fallback or Result(
                 error="Step timed out", duration=time.monotonic() - t0
             ), attempt
+        written += result.cost
         if result.is_error:
-            written += result.cost
             if retry_left:
                 await _retry(attempt, policy, record)
                 continue
@@ -163,14 +163,15 @@ async def _run_attempts(
                 continue
             if policy.on_low_confidence == "escalate":
                 record("escalate")
-                return _within_cost(result, policy, span_id, t0, record), attempt
+                return _within_cost(result, policy, span_id, written, t0, record), attempt
             fallback = await _fallback(
                 step, policy, snapshot, t0, record, policy.on_low_confidence
             )
-            if fallback is not None and fallback.is_error:
-                return fallback, attempt
-            result = fallback or result
-        return _within_cost(result, policy, span_id, t0, record), attempt
+            if fallback is not None:
+                if fallback.is_error:
+                    return fallback, attempt
+                result, written = fallback, written + fallback.cost
+        return _within_cost(result, policy, span_id, written, t0, record), attempt
     return Result(error="No result produced", duration=time.monotonic() - t0), max_attempts
 
 
@@ -301,10 +302,12 @@ def _within_cost(
     result: Result,
     policy: Policy,
     span_id: str | None,
+    written: float,
     t0: float,
     record: Callable[[PolicyDecision], None],
 ) -> Result:
-    """``result``, or a cost error when it and the step's metered spend pass ``max_cost``.
+    """``result``, or a cost error when the step's metered spend and the costs ``written`` on its
+    results, this one's and those of the attempts it replaces, pass ``max_cost``.
 
     Fails CLOSED when the span incurred an unbounded (unknown) cost: an unpriced model or a server
     tool cannot be bounded, so a ``max_cost`` step must not pass.
@@ -312,7 +315,7 @@ def _within_cost(
     if policy.max_cost is None:
         return result
     span_cost, cost_unknown = _span_spend(span_id)
-    effective_cost = result.cost + span_cost
+    effective_cost = written + span_cost
     if not cost_unknown and effective_cost <= policy.max_cost:
         return result
     record("cost_exceeded")

@@ -191,9 +191,13 @@ larger `max_tokens`. Leave room for it in the limit of a step that has a fallbac
 answer, but not the answer of a fallback that ran after an error or a timeout.
 
 A cost that a function writes on its result, `Result(cost=...)`, counts too, for example the price of
-a service that the meter does not see. When a fallback runs after an error or a timeout, what the
-failed attempts spent and what the fallback spent are added up. If one of the two both wrote a cost
-and was measured, the larger number counts, because it may be the same money.
+a service that the meter does not see. So does the cost of an attempt that was tried again: a
+failure of $0.10 and then an answer of $0.10 count $0.20. These costs are added to what the meter
+measured, so do not write a model call there, or it counts twice.
+
+When a fallback runs after an error or a timeout, what the failed attempts spent and what the
+fallback spent are added up. If one of the two both wrote a cost and was measured, only the larger
+number counts, because it may be the same money.
 
 ## Budgets outside a flow
 

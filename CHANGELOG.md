@@ -156,10 +156,12 @@ These cases are stricter than before. Each one says what to do.
 - **A step's `Policy(max_cost=...)`** also covers a fallback that ran after an error or a timeout. A
   first try of $0.30 and a fallback of $0.30 do not fit $0.40: the step fails with `cost_exceeded`,
   where it gave the fallback's answer. A cost that the fallback writes on its result is added to what
-  the failed attempts spent. A failed call that may have been billed counts at its worst case. After
-  a timeout the flow then stops, unless `on_exhausted` is `"continue"` or `"fallback"`; after an
-  error it goes on without the answer. A fallback's own `max_cost` is applied too. Raise the limit,
-  or lower `max_tokens`, to keep the answer.
+  the failed attempts spent. The limit also counts the cost that an attempt wrote on its result
+  before the step tried again: a failure of $0.10 and then an answer of $0.10 do not fit $0.15. A
+  failed call that may have been billed counts at its worst case. After a timeout the flow then
+  stops, unless `on_exhausted` is `"continue"` or `"fallback"`; after an error it goes on without the
+  answer. A fallback's own `max_cost` is applied too. Raise the limit, or lower `max_tokens`, to keep
+  the answer.
 - **Batches.** `batch_submit()` is refused under a `SharedBudget` with a cap, as under a run's own
   budget; `RunConfig(allow_unmetered_batch=True)` sends it uncounted. An entry of `tools` that is not a
   tool raises `RequestError`. An answer in the results that cannot be read is one `BatchResult` with
@@ -1269,8 +1271,9 @@ tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,0
   - A tool call cut by `max_tokens` no longer runs without the inputs it lacks, with any provider that
     reports the cut (Claude, OpenAI, Meta, Grok, compatible servers). A call whose arguments could not
     be read never runs its tool, and their text stays out of traces.
-  - A step's `max_cost` covers every fallback, and a fallback's own `max_cost` is applied. A fallback
-    that fails after a low confidence keeps its own error.
+  - A step's `max_cost` covers every fallback and the cost each attempt wrote on its result, and a
+    fallback's own `max_cost` is applied. A fallback that fails after a low confidence keeps its own
+    error.
   - `batch_submit()` is refused under a `SharedBudget` that has a cap: the batch went out and the
     shared budget did not count it.
   - A `gpt-oss` model given by name as the fallback of a model with a `base_url` stays on that server.
