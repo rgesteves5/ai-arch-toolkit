@@ -181,7 +181,7 @@ class Trace:
 
     @property
     def confidence(self) -> float | None:
-        """Minimum confidence across all non-skipped steps."""
+        """Minimum confidence across all non-skipped steps, every pass of a loop included."""
         values = [
             st.confidence
             for st in self._iter_all(self.steps)

@@ -249,6 +249,12 @@ for st in trace.steps:
     print(st.metered)           # what the meter measured in this step (a MeterSnapshot)
 ```
 
+`trace.confidence` is the lowest one of the whole run, every pass of a loop included, and the flows
+a step ran in an attempt it then repeated: a loop that scored 0.1 and then 0.95 reports 0.1. The
+last step's is `result.final_result.confidence`. A nested flow reports the lowest too, so a
+`confidence_threshold` on the step around a loop runs the whole loop again: put the threshold inside
+it, as `reflexion_flow(threshold=...)` does.
+
 For **spend**, read the run's meter — the single source of truth — not the `Result` annotations:
 `result.meter` (a `BudgetReport`), or the `result.total_cost` / `result.usage` shortcuts for the
 whole run, and `st.metered` for one step. A step runs in a meter span of its own, so `st.metered`
