@@ -19,9 +19,9 @@ uv sync --extra dev                          # install dev deps (all providers, 
 uv run pytest                                # full test suite
 uv run pytest tests/test_llm.py              # single file
 uv run pytest -k "pattern"                   # tests matching a pattern
-uv run ruff check --fix src tests examples   # lint + auto-fix
-uv run ruff format src tests examples        # format — run after every edit
-uv run pyright src                           # type-check (CI runs exactly this)
+uv run ruff check --fix src tests examples scripts   # lint + auto-fix
+uv run ruff format src tests examples scripts        # format — run after every edit
+uv run pyright src examples                  # type-check (CI runs exactly this)
 uv run python examples/01_hello_world.py     # run an example (needs API keys)
 ```
 

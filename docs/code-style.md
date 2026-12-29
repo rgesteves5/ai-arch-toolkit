@@ -11,8 +11,8 @@ facades, internal helpers, frozen data contracts, and explicit factories.
   `from __future__ import annotations`.
 - Ruff is the formatter and linter. The repo uses `target-version = "py313"`,
   line length 99, and rules `E F W I UP B SIM RUF`.
-- Run `uv run ruff format src tests examples` after edits. Run
-  `uv run ruff check src tests examples` before handing off a code change.
+- Run `uv run ruff format src tests examples scripts` after edits. Run
+  `uv run ruff check src tests examples scripts` before handing off a code change.
 - `src/ai_arch_toolkit/nanope` is excluded from the strict repo-wide Ruff and
   Pyright checks because its demo projects, a Reflex app among them, have
   idioms of their own.

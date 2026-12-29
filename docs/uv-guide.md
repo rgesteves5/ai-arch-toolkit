@@ -105,16 +105,16 @@ Changes are written to `pyproject.toml` and `uv.lock` automatically.
 
 ```bash
 # Lint (check only)
-uv run ruff check src/ tests/ examples/
+uv run ruff check src/ tests/ examples/ scripts/
 
 # Lint with auto-fix
-uv run ruff check --fix src/ tests/ examples/
+uv run ruff check --fix src/ tests/ examples/ scripts/
 
 # Format (check only)
-uv run ruff format --check src/ tests/ examples/
+uv run ruff format --check src/ tests/ examples/ scripts/
 
 # Format (apply)
-uv run ruff format src/ tests/ examples/
+uv run ruff format src/ tests/ examples/ scripts/
 ```
 
 ### Testing

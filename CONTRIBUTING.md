@@ -25,23 +25,24 @@ when it is unset), `XAI_API_KEY`, and/or `MODEL_API_KEY` (Meta). Load them with
 ## Day-to-day commands
 
 ```bash
-uv run pytest                                # full suite (5700+ tests; live_api too if keys set)
+uv run pytest                                # full suite (9,800+ tests; live_api too if keys set)
 uv run pytest tests/test_llm.py              # one file
 uv run pytest -k "stream"                    # by pattern
 uv run pytest -m "integration and not live_api"  # deterministic system tests
 uv run pytest -m live_api                    # real APIs (needs keys; costs money; never in CI)
 
-uv run ruff check src tests examples         # lint
-uv run ruff format src tests examples        # auto-format
-uv run pyright src                           # type-check (standard mode)
+uv run ruff check src tests examples scripts   # lint
+uv run ruff format src tests examples scripts  # auto-format
+uv run pyright src examples                  # type-check (standard mode)
 uv run pre-commit run --all-files            # everything pre-commit will run
 uv lock --check                              # verify pyproject.toml and uv.lock agree
 ```
 
-CI runs four jobs in parallel — blocking `lint` and `typecheck` jobs, `test`
-on Ubuntu with Python 3.13 and 3.14, and `floors`, which installs
-the lowest version of every direct dependency (`--resolution lowest-direct`)
-and runs the suite, so the floors in `pyproject.toml` stay true. Hermetic
+CI runs five jobs in parallel. `lint` and `typecheck` check the style and the
+types. `test` runs the suite on Ubuntu with Python 3.13 and 3.14. `floors`
+installs the lowest version of every direct dependency (`--resolution lowest-direct`)
+and runs the suite, so the floors in `pyproject.toml` stay true. `package`
+installs the built wheel alone and checks it (`scripts/check_package.py`). Hermetic
 integration tests run in the normal matrix. Live-provider tests never run in
 CI; run them locally.
 
@@ -54,6 +55,10 @@ CI; run them locally.
   reach 3+ fields).
 - PEP 695 `type` aliases for shared shapes:
   `type Content = str | list[ContentPart]`.
+- Functions stay small. `tests/test_quality_budget.py` runs ruff's complexity rules over `core/`
+  and `toolkit/` (complexity 10, 12 branches, 50 statements) against the list in
+  `tests/quality_baseline.json`. A new function over a limit fails, and so does a listed one that
+  grows. When you shrink a listed one, lower its number, or remove its line, in the same commit.
 - Every package `__init__.py` declares `__all__`; internal modules are
   `_`-prefixed and reach the world only via re-export.
 - Docstrings are Google-style. Don't restate types — the annotations are the
@@ -190,8 +195,8 @@ docstrings/comments, and when to use classes vs functions — see
 
 ## Tests must pass before pushing
 
-Run `uv lock --check`, `uv run pytest`, `uv run ruff check src tests examples`,
-`uv run ruff format --check src tests examples` and `uv run pyright src`
+Run `uv lock --check`, `uv run pytest`, `uv run ruff check src tests examples scripts`,
+`uv run ruff format --check src tests examples scripts` and `uv run pyright src examples`
 locally. `pre-commit` runs the lint/format hooks on every commit, but the full
 test suite is still on you.
 
