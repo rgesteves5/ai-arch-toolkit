@@ -1211,6 +1211,9 @@ tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,0
   the same thing only where the provider takes stop sequences: OpenAI's own host and the Grok models
   that reason refuse `stop` and ignore `stop_sequences` with a warning, and Meta ignores both with a
   warning. `gemini-4-argon` left the inventory of the model probe as well as the catalog.
+- **Python 3.15.** `package://` reads a file in a folder without `__init__.py` again. On 3.15 it
+  raised `ResourceLoadError` unless the package was already imported. CI runs the suite on 3.15 in
+  place of 3.14.
 - **The nano projects run again** (`nanope/`, not public API). They named eight tools that were
   replaced (the table in the Upgrade notes), so the research center did not import and the
   configurable agent could not build its tools; the 59 tests that skipped for it run.
