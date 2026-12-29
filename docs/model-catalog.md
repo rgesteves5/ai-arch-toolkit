@@ -36,14 +36,14 @@ tools. Whether to ask, probe, or drop a model with an unknown fact is the app's 
 
 A set (`input_modalities`, `output_modalities`, `tool_choice_modes`, `server_tools`) lists what
 its source states. For a published modality list, a modality the provider's page does not name
-is not stated (Gemini 2.5 Flash's page lists no PDF, for example). A modality the adapter does
+is not stated (Muse Image's page lists no PDF, for example). A modality the adapter does
 not carry is left out with `kind="adapter"` (see below): it does not reach the model, or does
 not come back.
 
 The three limits are kept as each provider publishes them. OpenAI gives a context window shared
 by input and output, and for some models a maximum input; Gemini gives an input and an output
-limit and no context window; Anthropic, xAI and Meta give a context window, and Anthropic a
-maximum output.
+limit or, for the Gemini 4 models and Helium, only a context window; Anthropic, xAI and Meta give a
+context window, and Anthropic and Meta's Muse Ember a maximum output.
 
 ## The facts
 
@@ -78,12 +78,10 @@ A fact says what works through the toolkit's adapter, not what the model can do 
   frozenset()`, though xAI runs web search;
 - Meta's Muse Spark reads video and audio, but no content part of the toolkit carries them:
   its `input_modalities` is `{"text", "image", "pdf"}`, with `kind="adapter"`;
-- the image models take no tools (`tools` is `False`). Gemini's and Meta's also complete, so a
-  PDF reaches them (Gemini 3.1 Flash Image: `{"text", "image", "pdf"}`, video left out);
-  OpenAI's and xAI's only draw, from a prompt and input images;
-- GPT Image 1.5's page says it writes images and text, but the Images API, the adapter's only
-  way to it, answers with images: its `output_modalities` is `{"image"}`, with
-  `kind="adapter"`.
+- the image models take no tools (`tools` is `False`). Gemini's and `muse-image-1.0` also
+  complete, so a PDF reaches those of Gemini's that read one (Gemini 3.1 Flash Image:
+  `{"text", "image", "pdf"}`, video left out); the others only draw, from a prompt and input
+  images.
 
 A list the provider states, on its page (`kind="docs"`) or from its models endpoint
 (`kind="api"`), is narrowed this way; a list the app observed (a probe's, an override) never
@@ -98,8 +96,8 @@ installed SDK that fails to import, its facts are `None`, and the published moda
 narrowed.
 
 Some facts the adapter's tables do not hold stay `None`: whether an adaptive Claude model
-thinks unasked (`thinking_mode`), and whether a Gemini 2.5 model that can stop thinking does
-so by default.
+thinks unasked (`thinking_mode`), whether a Gemini 2.5 model that can stop thinking does so by
+default, and the `thinking_mode` of Gemini's image models and of `muse-image-1.0`.
 
 ## Which models
 
