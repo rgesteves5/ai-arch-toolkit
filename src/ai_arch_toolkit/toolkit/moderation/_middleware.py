@@ -17,6 +17,7 @@ from ai_arch_toolkit.core._parts import (
     web_url,
 )
 from ai_arch_toolkit.core._response import Response
+from ai_arch_toolkit.toolkit._turns import is_turn_note
 
 if TYPE_CHECKING:
     from ai_arch_toolkit.core._moderation import Moderator
@@ -38,8 +39,9 @@ class ModerationMiddleware:
     fully consumed, so streamed text is seen before the output check completes.
 
     The input is the latest user message; in a tool loop, whose every turn sends it again, it is
-    screened once. ``tool_results=True`` also screens what each turn's tools returned, before the
-    model reads it.
+    screened once. The loop's own notes ("this is your last turn") are passed over: the message
+    before them is the person's. ``tool_results=True`` also screens what each turn's tools
+    returned, before the model reads it.
 
     Example::
 
@@ -113,7 +115,7 @@ class ModerationMiddleware:
         answered = False
         for message in reversed(messages):
             role = message.get("role")
-            if role == "user":
+            if _asks(message):
                 text = _written(message.get("content"))
                 if not (answered and text in self._screened):
                     texts.append(text)
@@ -127,11 +129,16 @@ class ModerationMiddleware:
     def _remember(self, messages: list[dict[str, Any]]) -> None:
         """Keep the last user messages that went through, so a tool loop asks about each once."""
         for message in reversed(messages):
-            if message.get("role") == "user":
+            if _asks(message):
                 self._screened[_written(message.get("content"))] = None
                 break
         while len(self._screened) > _REMEMBERED:
             self._screened.pop(next(iter(self._screened)), None)
+
+
+def _asks(message: dict[str, Any]) -> bool:
+    """Whether a person wrote the message: a tool loop's own notes are user messages too."""
+    return message.get("role") == "user" and not is_turn_note(message.get("content"))
 
 
 def _written(content: Any) -> str:
