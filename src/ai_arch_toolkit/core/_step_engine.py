@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import logging
 import random
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from ai_arch_toolkit.core._exceptions import error_text
@@ -162,8 +164,9 @@ async def _run_attempts(
             fallback = await _fallback(
                 step, policy, snapshot, t0, record, policy.on_low_confidence
             )
-            if fallback is not None:
-                return _within_cost(fallback, policy, span_id, t0, record), attempt
+            if fallback is not None and fallback.is_error:
+                return fallback, attempt
+            result = fallback or result
         return _within_cost(result, policy, span_id, t0, record), attempt
     return Result(error="No result produced", duration=time.monotonic() - t0), max_attempts
 
@@ -218,7 +221,7 @@ async def _fallback(
     if strategy != "fallback" or fallback is None:
         return None
     record("fallback")
-    return await _run_fallback(fallback, snapshot, t0)
+    return await _run_fallback(fallback, snapshot, t0, record)
 
 
 async def _recovered(
@@ -238,7 +241,18 @@ async def _recovered(
     the fallback wrote on its result is not added to the metered one: it may be the same money.
     """
     result = await _fallback(step, policy, snapshot, t0, record, strategy)
-    if result is None or result.is_error or policy.max_cost is None:
+    return result and _within_known_cost(result, policy, span_id, t0, record)
+
+
+def _within_known_cost(
+    result: Result,
+    policy: Policy,
+    span_id: str | None,
+    t0: float,
+    record: Callable[[PolicyDecision], None],
+) -> Result:
+    """A fallback's ``result``, or a cost error when its known spend is over ``max_cost``."""
+    if result.is_error or policy.max_cost is None:
         return result
     cost = max(result.cost, _span_spend(span_id)[0])
     if cost <= policy.max_cost:
@@ -322,21 +336,21 @@ def _span_spend(span_id: str | None) -> tuple[float, bool]:
     return (snap.cost + snap.uncertain_cost).to_float(), unbounded
 
 
-async def _run_fallback(step: Step, snapshot: StateSnapshot, t0: float) -> Result:
-    """Execute a fallback step, respecting its own policy timeout."""
-    deadline = asyncio.timeout(step.policy.timeout if step.policy else None)
+async def _run_fallback(
+    step: Step, snapshot: StateSnapshot, t0: float, record: Callable[[PolicyDecision], None]
+) -> Result:
+    """Execute a fallback step, once, within the limits of its own policy: its ``timeout`` and
+    its ``max_cost``, which counts what the fallback itself is known to have spent."""
+    policy = step.policy or Policy()
+    deadline = asyncio.timeout(policy.timeout)
+    # A span of its own, to tell its spend from the step's, only when a limit asks for it.
+    limited = policy.max_cost is not None
     try:
-        async with deadline:
-            result = await _call(step, snapshot)
-        return Result(
-            value=result.value,
-            artifacts=result.artifacts,
-            usage=result.usage,
-            cost=result.cost,
-            confidence=result.confidence,
-            error=result.error,
-            duration=time.monotonic() - t0,
-        )
+        with open_span("fallback") if limited else contextlib.nullcontext() as span_id:
+            async with deadline:
+                result = await _call(step, snapshot)
+            result = _within_known_cost(result, policy, span_id, t0, record)
+        return replace(result, duration=time.monotonic() - t0)
     except AdmissionDenied:
         raise  # terminal, even inside a fallback
     except Exception as exc:

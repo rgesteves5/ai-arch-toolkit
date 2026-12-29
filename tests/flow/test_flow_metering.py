@@ -503,6 +503,95 @@ async def test_policy_max_cost_fails_closed_on_undrained_stream():
     assert snap.llm_calls == 0 and snap.unknown_cost_count == 0
 
 
+@pytest.mark.parametrize(("limit", "error"), [(1e-9, "Cost exceeded limit 1e-09"), (1.0, None)])
+async def test_a_fallbacks_own_max_cost_counts_what_it_spent(
+    limit: float, error: str | None
+) -> None:
+    llm, _ = fake_llm()
+
+    async def broken(_snap: StateSnapshot) -> Result:
+        await llm.complete("first")
+        return Result(error="broken")
+
+    async def backup(_snap: StateSnapshot) -> Result:
+        return Result(value=(await llm.complete("second")).text)
+
+    step = Step(
+        name="s",
+        fn=broken,
+        policy=Policy(on_exhausted="fallback"),
+        fallback=Step(name="backup", fn=backup, policy=Policy(max_cost=limit)),
+    )
+
+    result = await Flow(step, name="f").run(State())
+
+    ended = result.results["s"].error
+    assert (ended is None) if error is None else (ended or "").startswith(error)
+    metered = result.trace.steps[0].metered
+    assert metered is not None and metered.llm_calls == 2
+
+
+async def test_a_fallback_over_its_own_limit_is_counted_once_after_a_weak_answer() -> None:
+    """The step's own limit is not checked on top of it: one reason, and the money really spent."""
+    policy = Policy(max_cost=_CALL * 1.5, confidence_threshold=0.5, on_low_confidence="fallback")
+    llm = make_llm()
+
+    async def weak(_snap: StateSnapshot) -> Result:
+        await llm.complete("hi")
+        return Result(value="weak", confidence=0.1)
+
+    async def backup(_snap: StateSnapshot) -> Result:
+        return Result(value=(await llm.complete("hi")).text)
+
+    own = Step(name="b", fn=backup, policy=Policy(max_cost=_CALL * 0.5))
+    step = Step(name="s", fn=weak, policy=policy, fallback=own)
+    result = await Flow(step, name="f").run(State())
+
+    assert result.trace.steps[0].policy_decisions == (
+        "low_confidence",
+        "fallback",
+        "cost_exceeded",
+    )
+    assert result.results["s"].cost == pytest.approx(_CALL)
+
+
+async def test_a_fallback_that_breaks_after_a_weak_answer_keeps_its_own_error() -> None:
+    policy = Policy(max_cost=_CALL * 0.5, confidence_threshold=0.5, on_low_confidence="fallback")
+
+    async def weak(_snap: StateSnapshot) -> Result:
+        await make_llm().complete("hi")
+        return Result(value="weak", confidence=0.1)
+
+    async def backup(_snap: StateSnapshot) -> Result:
+        raise ValueError("backup broke")
+
+    step = Step(name="s", fn=weak, policy=policy, fallback=Step(name="b", fn=backup))
+    result = await Flow(step, name="f").run(State())
+
+    assert "backup broke" in (result.results["s"].error or "")
+
+
+@pytest.mark.parametrize("weak", [False, True])
+async def test_a_fallbacks_own_limit_counts_only_the_spend_that_is_known(weak: bool) -> None:
+    """A provider's search has no bound, and a cost it wrote may be the metered one."""
+    policy = Policy(
+        on_exhausted="fallback", confidence_threshold=0.5, on_low_confidence="fallback"
+    )
+
+    async def main(_snap: StateSnapshot) -> Result:
+        return Result(value="weak", confidence=0.1) if weak else Result(error="bad")
+
+    async def backup(_snap: StateSnapshot) -> Result:
+        response = await make_llm().complete("hi", tools=[web_search()])
+        return Result(value=response.text, cost=_CALL)
+
+    own = Step(name="b", fn=backup, policy=Policy(max_cost=_CALL * 1.5))
+    step = Step(name="s", fn=main, policy=policy, fallback=own)
+    result = await Flow(step, name="f").run(State())
+
+    assert result.results["s"].is_ok
+
+
 async def test_policy_max_cost_does_not_trip_when_unmetered():
     # Same step with no bound meter and no annotation -> zero cost -> no cost_exceeded.
     llm = make_llm()

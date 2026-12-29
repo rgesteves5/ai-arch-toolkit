@@ -220,6 +220,10 @@ step = Step(
 )
 ```
 
+Of its own policy, a fallback keeps two limits: `timeout` and `max_cost`. It runs once, whatever its
+`retry` says. Its `max_cost` counts what the fallback itself is known to have spent; over it, the
+step fails with `cost_exceeded`. A fallback that fails keeps its own error.
+
 ---
 
 ## Trace
