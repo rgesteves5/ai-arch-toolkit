@@ -10,7 +10,7 @@ This page is the capabilities index — each subsystem has its own focused page.
 | High-level agent facade — `Agent` + `ReasoningSpec`, named strategies, config-driven specs, `AgentResult` | [Agent & ReasoningSpec](agents.md) |
 | LLM facade — completion, streaming, structured output, extended thinking, fallback, retry, token counting | [LLM Facade](llm.md) |
 | Defining tools, `ToolGroup`, server tools, `run_tools` | [Tools](tools.md) |
-| The 132 pre-built tools | [Tools Catalog](tools-catalog.md) |
+| The 123 pre-built tools, and the four that write files | [Tools Catalog](tools-catalog.md) |
 | Risk levels, approval gates, dangerous-tool blocking, trace redaction, budgets | [Tool Governance & Safety](safety.md) |
 | Middleware (before/after hooks, async, execution order) | [Middleware](middleware.md) |
 | Graph-backed agent memory | [Memory](memory.md) |
@@ -155,12 +155,12 @@ result = await flow.run(state)
 | **Memory** | `MemoryMiddleware` + `memory_tools()` | Agents remember across conversations |
 | **Knowledge** | Injected into system prompts | Domain context, style guides |
 | **Structured prompts** | Rendered into `ReasoningSpec.system` or an LLM system prompt | Ordered sections and experiment fingerprints |
-| **Pre-built tools** | 132 ready-to-use tools | Weather, Wikipedia, math, papers, public data |
+| **Pre-built tools** | 123 ready-to-use tools | Weather, Wikipedia, math, papers, public data |
 | **Server tools** | Provider-hosted web search, code execution — per `LLM` call, next to a `ToolGroup`, which rejects them (so not through an agent's `tools`) | `llm.complete(..., tools=[group, web_search()])` |
 | **Tool governance** | Risk levels, approval, blocking | `@tool(requires_approval=True)` |
 | **Structured output** | `output_schema` on LLM call | Pydantic models as output |
 | **Extended thinking** | `thinking=True` on LLM call | Anthropic reasoning traces |
-| **Multimodal input** | `Content` accepts images, PDFs; of the strategies, only `react` and `completion` send them to the model (the other eight turn the task into text) | Vision + tools ReAct agents |
+| **Multimodal input** | `Content` accepts images, PDFs; of the strategies, only `react` and `completion` send them to the model (the other eight refuse them, with `ValueError`) | Vision + tools ReAct agents |
 | **Per-phase models** | `Agent` deps (`deps={"planner_llm": haiku}`), factory kwargs, or manifest `strategy.phases` | Cheap planner, smart solver |
 | **Per-phase prompts** | Knobs (`planner_system`, …) or manifest `strategy.phases.*.system`; a `{tools}` token in a planner prompt renders the catalog of the tools that run the plan | Custom planner instructions |
 | **Cost tracking** | Automatic on every Response + FlowResult | `result.total_cost` |
