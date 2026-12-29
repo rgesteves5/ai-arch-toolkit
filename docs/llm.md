@@ -33,8 +33,13 @@ See [Model Compatibility](model-compatibility.md) for per-provider support and [
 
 Every call starts from the `LLM`'s defaults: `temperature=0.0`, `max_tokens=4096`, and any other
 keyword argument given to the constructor (a provider parameter such as `top_p`); a call's own
-keyword arguments override them. `timeout=` is the SDK client's request timeout, in seconds. An
-`LLM` holds its provider's SDK client, which its async calls share, so build one and reuse it
+keyword arguments override them. An option that the adapter knows and the model does not take raises
+`RequestError`. A name that the adapter does not know is ignored with a warning, because the options
+of a call also go to its fallbacks, which may be of another provider. So a misspelt option
+(`max_tokenz=500`) does not stop the call: watch for the warning.
+
+`timeout=` is the SDK client's request timeout, in seconds. A Gemini call has no time limit unless
+you give one. An `LLM` holds its provider's SDK client, which its async calls share, so build one and reuse it
 (the sync wrappers run each call on a new event loop and rebuild the client for it). The client
 is built on the first call, inside its event loop, so an `LLM` can be built anywhere: in a worker
 thread, or before any loop runs.
@@ -206,7 +211,7 @@ llm = LLM(
 # response.attempts records what happened at each step
 ```
 
-A string fallback routes by its own model name (a recognizable model fails over to its own provider; a bare tag inherits the parent's connection) and keeps the parent's `timeout`. A fallback whose model does not take the request (an effort it has no name for) is passed over for the next one, with a note on the error that is raised if none answers; one a meter cannot price stops the call. `Response.attempts` includes every physical attempt, including failed intermediate fallback models and their retries. A candidate reachable through more than one chain is tried once. Async middleware surrounds the whole chain. `AdmissionDenied` is terminal even with `fallback_on=(Exception,)`.
+A string fallback routes by its own model name (a recognizable model fails over to its own provider; a bare tag inherits the parent's connection) and keeps the parent's `timeout`. It does not take over the parent's `max_tokens`, `temperature` or `retry`: it has the defaults of a new `LLM`, so a parent with `max_tokens=9000` has a fallback that stops at 4,096. Pass an `LLM` to choose them: `fallback=LLM("gpt-4o", max_tokens=9000, retry=True)`. An option given in the call itself (`llm.complete(..., max_tokens=9000)`) goes to every fallback. A fallback whose model does not take the request (an effort it has no name for) is passed over for the next one, with a note on the error that is raised if none answers; one a meter cannot price stops the call. `Response.attempts` includes every physical attempt, including failed intermediate fallback models and their retries. A candidate reachable through more than one chain is tried once. Async middleware surrounds the whole chain. `AdmissionDenied` is terminal even with `fallback_on=(Exception,)`.
 
 ---
 
@@ -235,6 +240,11 @@ Besides the statuses in `retry_on_status` and rate limits, a request that got no
 HTTP response — a refused or dropped connection, a timeout — is retried: the
 adapters raise `TransportError` or `ProviderTimeout`, which also trigger fallbacks and remain
 catchable as `ConnectionError` or `TimeoutError`.
+
+When the provider says how long to wait (`Retry-After`), that wait is used, up to `max_delay`. A
+provider that asks for five minutes is called again after 60 seconds with the default. Raise
+`max_delay` to obey a longer wait.
+
 Fallbacks supplied as `LLM` objects use their own retry configuration, so pass
 configured instances when fallback models should retry too.
 
