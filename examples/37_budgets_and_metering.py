@@ -79,7 +79,9 @@ async def scenario_enforce(llm: LLM) -> None:
     report = result.meter
     assert report is not None
     print(f"  ran {report.llm_calls} call(s), then the cap stopped the run")
+    # A run can reach a cap and still end well; denied_by names the cap that refused a call.
     print(f"  over_budget = {report.over_budget}   breached = {report.breached}")
+    print(f"  denied_by = {result.denied_by}")
     print(f"  'budget_exceeded' in result.results = {'budget_exceeded' in result.results}")
 
 

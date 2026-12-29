@@ -19,8 +19,9 @@ LLM call and the tool executor), and it admits each call before the call is sent
   sent (`UnpricedModelError`). A cost that can't be known, such as a provider-hosted tool's, is
   reported as unknown (`cost_uncertain`) rather than as $0.
 - **Caps that stop a run cleanly.** A `BudgetPolicy` caps USD, tokens, LLM calls, tool calls and
-  wall time. The meter checks each call against the caps before sending it, and refuses it once a
-  cap is reached. The run then ends normally, and the report says which cap stopped it.
+  wall time. The meter checks each call against the caps before sending it. A cap on calls refuses
+  the first call over it; a cap on money or tokens refuses, by default, the call after the one that
+  passed it. The run then ends normally, and the report says which caps it reached.
 - **A hard cost ceiling when you need one.** With `reserve="strict"`, each call holds its worst
   case before it is sent, so calls running in parallel cannot pass `max_cost` together.
 - **Failed calls count.** A timeout or a dropped stream that the provider may have billed counts at

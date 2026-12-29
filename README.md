@@ -161,7 +161,7 @@ result = agent.run_sync(
 )
 
 report = result.report
-print(f"${report.cost:.4f} in {report.llm_calls} calls · stopped by: {report.breached or 'nothing'}")
+print(f"${report.cost:.4f} in {report.llm_calls} calls · caps reached: {report.breached or 'none'}")
 for step in result.flow_result.trace.steps:  # what each step spent
     if step.metered is not None:
         print(f"  {step.name}: ${step.metered.cost.to_float():.4f}")
