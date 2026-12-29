@@ -163,8 +163,17 @@ _SCHEMES = (
     r"aws4-hmac-sha256|api-?key|basic|bearer|digest|hawk|key|negotiate|ntlm|oauth|token"
     r"|[a-z]+-token"
 )
-_AUTHORIZATION = r"authorization\\?[\"']?\s*[:=]\s*\\?[\"']?"
-_CREDENTIAL = r"(?=\S{16}|[^\s0-9]*[0-9])"
+# An ``Authorization`` header, at the start of a word or after a line break written as ``\n``: JSON
+# holds a request that way. A credential stops at such a line break.
+_HEADER = r"(?:\b|(?<=\\[nrt]))authorization\\?[\"']?\s*{sign}\s*\\?[\"']?"
+_AUTHORIZATION, _AUTHORIZATION_LINE = _HEADER.format(sign="[:=]"), _HEADER.format(sign=":")
+_LETTER = r"(?:[^\s,'\"\\}]|\\(?![\"'nrt\\]))"
+# What is no word of prose: it is long, or it has a digit.
+_CREDENTIAL = rf"(?={_LETTER}{{16}}|(?:(?![0-9]){_LETTER})*[0-9]){_LETTER}+"
+# username="Ana", response="66f...": what some schemes send, at any depth of JSON.
+_QUOTED = r"\\{0,8}\"(?:\\{0,8}|(?=[^\s,\"'}\])])[^\"\n]*)\""
+_PART = rf"(?:[\w-]+\*=[^\s,\"\\]+|[\w-]+[ \t]*=[ \t]*(?:{_QUOTED}|[^\s,\"'\\]+))"
+_COMMA = r"[ \t]*,[ \t]*"
 _KEYS = "|".join(
     (
         r"sk-[A-Za-z0-9_-]{10,}",  # OpenAI, Anthropic, DeepSeek
@@ -201,23 +210,29 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         "",
     ),
-    # Authorization: Digest username="Ana", response="66f...": named parts, to the end of the line.
+    # Authorization: Digest username="Ana", response="66f...": every part, with the scheme kept.
+    (
+        re.compile(rf"(?i)({_AUTHORIZATION}(?:{_SCHEMES})[ \t]+){_PART}(?:{_COMMA}{_PART})*"),
+        r"\1",
+    ),
+    # The same of a scheme that is not in the list. One part alone, without quotes, may be a log's.
     (
         re.compile(
-            rf"(?i)\b({_AUTHORIZATION}[a-z][\w-]*[ \t]+)(?=[\w-]+=(?:[\w%/+-]|\\?\"))[^\n]+"
+            rf"(?i)({_AUTHORIZATION_LINE}[a-z][\w-]*[ \t]+)"
+            rf"(?:{_PART}(?:{_COMMA}{_PART})+|[\w-]+[ \t]*=[ \t]*{_QUOTED})"
         ),
         r"\1",
     ),
-    # Authorization: Basic dXNlcjpwYXNz, with the scheme kept. Without a scheme, or with one not in
-    # the list, it is a credential when it is long or has a digit: "Authorization: required" and
-    # "Authorization: ask the admin" are prose.
+    # Authorization: Basic dXNlcjpwYXNz. Without a scheme of the list, only what looks like a
+    # credential: "Authorization: required" is prose. A scheme that looks like one goes with it.
     (
         re.compile(
-            rf"(?i)\b({_AUTHORIZATION})(?:((?:{_SCHEMES})[ \t]+){_VALUE}|{_CREDENTIAL}{_VALUE}"
-            rf"|([a-z][\w-]*[ \t]+){_CREDENTIAL}{_VALUE})"
+            rf"(?i)({_AUTHORIZATION})(?:((?:(?:{_SCHEMES})[ \t]+)+){_LETTER}+"
+            rf"|{_CREDENTIAL}(?:[ \t]+{_CREDENTIAL})?)"
         ),
-        r"\1\2\3",
+        r"\1\2",
     ),
+    (re.compile(rf"(?i)({_AUTHORIZATION_LINE}[a-z][\w-]*[ \t]+){_CREDENTIAL}"), r"\1"),
     (re.compile(r"\b(Bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1"),
     # In lower case "bearer" is also a word: what follows is a token when it has a digit.
     (re.compile(r"(?i)\b(bearer\s+)(?=[a-z._~+/=-]*[0-9])[a-z0-9._~+/=-]{8,}"), r"\1"),
@@ -233,6 +248,15 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # https://user:password@host
     (re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,20}://)[^\s/:@'\"<>]*:[^\s/'\"<>]+(?=@)"), r"\1"),
     (re.compile(r"(?im)^((?:[<>] ?)?(?:set-)?cookie:[ \t]*)[^\n]+"), r"\1"),
+    # The same inside quotes, or after a line break written as \n: to the next one, or to the quote
+    # that closes the text.
+    (
+        re.compile(
+            r"(?i)(?:(?<=\\[nr])|(?<=[\"']))((?:set-)?cookie:[ \t]*)"
+            r"(?:(?!\\{1,8}[nr]|\\{0,8}[\"'](?:[\s,}\])]|\Z))[^\n])+"
+        ),
+        r"\1",
+    ),
     # export OPENAI_API_KEY=..., to the end of the line; MAX_TOKENS=100 is no secret.
     (
         re.compile(
