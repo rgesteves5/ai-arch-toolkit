@@ -98,7 +98,7 @@ The neutral meter under every budget. See [Cumulative budgets](safety.md#cumulat
 | `RunConfig` | A scope's settings: `controller`, `sinks`, `pricer`, `redactor`, `retain_meter_events`, … |
 | `open_span`, `current_meter`, `current_span_id`, `bind_meter` | Measure a block of code in a span of its own (`current_meter().for_span(span_id)` reads it), and carry the bound meter into a thread |
 | `MeterSnapshot`, `UsageEvent`, `UsageSink` | Cumulative counters (`to_dict()`/`from_dict()`, amounts as exact USD text), one metered operation, and the audit-sink protocol |
-| `AdmissionController`, `AdmissionDecision`, `AdmissionDenied` | The enforcement hook a scope's `controller` implements, and the terminal error of a denied call |
+| `AdmissionController`, `AdmissionDecision`, `AdmissionDenied` | The enforcement hook a scope's `controller` implements, and the terminal error of a denied call (`BudgetExceeded` is a kind of it) |
 | `Cost`, `CostKind`, `Money`, `Pricer` | Typed cost and the pricing protocol a scope uses |
 
 ### Toolkit — Flow Orchestration

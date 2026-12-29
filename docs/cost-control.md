@@ -204,6 +204,11 @@ report = BudgetReport.from_snapshot(scope.snapshot(), policy)
 Flows and agents that run inside the scope spend from it too. In that case a denial propagates out
 of `flow.run()`, because the scope owns the budget, not the flow.
 
+`BudgetExceeded` is the refusal of the budget itself. It is a kind of `AdmissionDenied`, the refusal
+of the meter: a shared ceiling, a batch, and a call that lost a race for the last place raise the
+plain one. Catch `AdmissionDenied` to handle them all; `dimension` names the cap in both (a batch
+has none).
+
 ## One ceiling for many runs
 
 A `BudgetPolicy` caps one run. To let runs in parallel spend from one ceiling, bind each of them to
