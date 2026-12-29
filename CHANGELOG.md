@@ -14,6 +14,15 @@ flows, manifests) needs these changes; each one is detailed below.
 
 - **Python 3.13.4.** The package now requires Python 3.13.4 or later (D64): a path that does not
   exist yet is resolved with `os.path.realpath(strict=os.path.ALLOW_MISSING)`, which 3.13.4 added.
+- **SDKs.** The `anthropic` extra needs `anthropic` 2, `gemini` needs `google-genai` 3, and `openai`
+  and `meta` need `openai` 3. Claude's key goes in `Authorization: Bearer`, so a gateway that reads
+  `X-Api-Key` must read that header.
+- **Keys and endpoints.** A key from the environment goes only to its provider's own API. With a
+  `base_url` on another host, pass `api_key=` (loopback needs none). `OPENAI_BASE_URL`,
+  `ANTHROPIC_BASE_URL` and `GOOGLE_GEMINI_BASE_URL` are not read, so pass `base_url=`.
+- **OpenAI's own host** goes through the Responses API, where `stop`, `seed`, `frequency_penalty`,
+  `presence_penalty` and a raw `response_format` raise `RequestError`. Use `output_schema=` or
+  `json_mode=` for structured output.
 - **Provider errors.** Catch `ProviderError`, or one of `RequestError`, `TransportError`,
   `ProviderTimeout` and `ResponseError`: SDK and HTTP-library exceptions no longer leave the
   adapters (`APIError` handlers keep working). `fallback_on` defaults to `(ProviderError,)`;
@@ -43,6 +52,9 @@ flows, manifests) needs these changes; each one is detailed below.
     `ToolResult(ok=False)` with `error.type` in `not_found`, `validation_error`, `upstream`,
     `rate_limited`. Code that calls a tool function directly catches `ToolFailure`; code that
     looked for "failed:" in a returned string reads `result.ok` and `result.error.type`.
+  - Every tool in `toolkit.tools.dangerous` needs approval. Without an `approval_handler=` on the
+    group, a call answers `approval_denied`. `run_tools(..., approval_handler=...)` refuses a
+    `ToolGroup` (`ValueError`), so set the handler on the group.
   - `csv_read` is in `toolkit.tools.dangerous` and needs approval. `filesystem_tools(policy)` now
     brings it: a group that also adds it by itself raises `ValueError` for the repeated name.
   - The eight wiki tools are four (T05, D41: one tool per job and per source, no aliases); the
@@ -83,6 +95,8 @@ flows, manifests) needs these changes; each one is detailed below.
   - A `ToolGroup` refuses another tool under a name it holds (`ValueError`), where it used to
     replace the first with a warning.
 - **Flows and agents.**
+  - A step's trace holds the names of what it read and returned, not the values.
+    `Flow(trace_capture="full")` keeps the values.
   - An agent manifest, prompt manifest or JSON/TOML/YAML resource that nests deeper than 100
     levels, or whose YAML aliases expand past their bound, is refused (D59). So is a YAML alias
     inside its own anchor (`loop: &a [*a]`), which used to load as a list that contains itself,
@@ -96,7 +110,7 @@ flows, manifests) needs these changes; each one is detailed below.
     a value mutated in place now changes the state in every mode. The trace records a wave's steps
     as they finish.
   - `ReasoningSpec.knobs` and `llm_kwargs` are read-only: build a new spec with
-    `dataclasses.replace`. A spec no longer deep-copies or pickles.
+    `dataclasses.replace`.
   - An agent's answer is its flow's `"answer"` or, without one, its last step's value: a flow
     wrapped with `Agent.from_flow` writes `"answer"` (and `"response"`) to keep its text.
   - `Agent.as_step()` runs the agent on a state of its own and returns only `"answer"` and
@@ -1193,6 +1207,10 @@ tools moved it into their own limits without a word (1 to 100,000, or 200 to 4,0
   - `select` or `serialize_as` on an inline template (they were ignored).
 
 ### Fixed
+- **Two lines of this file were wrong**, and stay below as they were. `stop` and `stop_sequences` name
+  the same thing only where the provider takes stop sequences: OpenAI's own host and the Grok models
+  that reason refuse `stop` and ignore `stop_sequences` with a warning, and Meta ignores both with a
+  warning. `gemini-4-argon` left the inventory of the model probe as well as the catalog.
 - **The nano projects run again** (`nanope/`, not public API). They named eight tools that were
   replaced (the table in the Upgrade notes), so the research center did not import and the
   configurable agent could not build its tools; the 59 tests that skipped for it run.

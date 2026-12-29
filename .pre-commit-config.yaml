@@ -4,9 +4,9 @@ repos:
     hooks:
       - id: ruff-check
         args: [--fix]
-        files: ^(src|tests|examples)/
+        files: ^(src|tests|examples|scripts)/
       - id: ruff-format
-        files: ^(src|tests|examples)/
+        files: ^(src|tests|examples|scripts)/
 
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0

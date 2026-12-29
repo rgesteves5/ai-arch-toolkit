@@ -954,6 +954,17 @@ R01 publicada em `main` (`b3dae3f`); a R02 começa com a leitura obrigatória da
   um orçamento estrito ou partilhado, porque não aceita limite de saída.
 - Ficou um achado novo, sem tarefa: dois agentes em paralelo escrevem a mesma `answer`.
 
+## 2026-12-23 · Os achados da revisão de Outubro e da investigação de Dezembro (Claude, a pedido do dono)
+
+- Corrigidos os achados por fechar da revisão de Outubro (RC) e os da investigação de Dezembro (RD).
+  Cada um tem a sua resolução no `FINDINGS.md`.
+- Três revisões correram os mesmos dados no código antigo e no novo e mostraram 29 casos piores. Estão
+  corrigidos, cada um com um teste, e a tabela do porquê está no `FINDINGS.md`.
+- O dono decidiu que o `nanope` fica no pacote.
+- O CI passou a verificar o pacote construído, os tipos dos exemplos e o estilo dos scripts. O passo
+  do pacote correu no GitHub pela primeira vez a 2026-12-29, e passou.
+- Ficam por decidir os pontos da lista do dono e as notas estruturais, no fim do `FINDINGS.md`.
+
 ## 2026-12-24 · O `nanope` como demonstração (Claude, a pedido do dono)
 
 - O dono decidiu que o `nanope` fica no pacote: serve de demonstração, em "nano projectos". Pediu a

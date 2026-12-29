@@ -34,8 +34,8 @@ mesmo tempo ou em sessões diferentes. Lê isto antes de começares; escreve aqu
 
 - Um teste comportamental que falha antes e passa depois — nunca um teste a um getter.
 - `uv run pytest -q` verde.
-- `uv run ruff check src tests examples` e `uv run ruff format --check <ficheiros tocados>` limpos.
-- `uv run pyright src` sem erros.
+- `uv run ruff check src tests examples scripts` e `uv run ruff format --check <ficheiros tocados>` limpos.
+- `uv run pyright src examples` sem erros.
 - Documentação actualizada quando o comportamento é visível; linhas propostas para `[Unreleased]`.
 
 ## Estados
@@ -49,9 +49,9 @@ verificado no checkout principal) · `blocked`
 uv sync --extra dev                          # uma vez, numa worktree nova
 uv run pytest -q                             # suite inteira (~12 s)
 uv run pytest tests/flow -q                  # um directório
-uv run ruff check --fix src tests examples
+uv run ruff check --fix src tests examples scripts
 uv run ruff format <ficheiros>
-uv run pyright src                           # ~5 s
+uv run pyright src examples                  # ~5 s
 ```
 
 Testes com tempos (`asyncio.sleep`, timeouts) podem falhar sob carga quando vários agentes correm a

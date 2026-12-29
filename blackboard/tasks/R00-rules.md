@@ -65,9 +65,9 @@ não dependa dele.
 
 ```bash
 uv run pytest -m "not live_api" -q
-uv run ruff check src tests examples
-uv run ruff format --check src tests examples
-uv run pyright src
+uv run ruff check src tests examples scripts
+uv run ruff format --check src tests examples scripts
+uv run pyright src examples
 uv lock --check
 ```
 
