@@ -20,6 +20,27 @@ class ToolCall:
     input: dict[str, Any]
 
 
+class UnreadInput(dict[str, Any]):
+    """The ``input`` of a call whose arguments could not be read: their text, under ``_raw``.
+
+    They were no JSON object, or the answer was cut inside them. The executor runs no tool with
+    it, whatever the tool's schema takes. The type says so, not the name: a ``_raw`` that the
+    model sent in valid JSON is an argument like any other, in a plain ``dict``. A plain ``dict``
+    made of this one, or its JSON, therefore loses the mark; :meth:`copy` keeps it.
+
+    The text cannot be read by its keys, so nobody knows whether it holds a secret: it is left
+    out of the printed form, and of a trace (:class:`Redactor`).
+    """
+
+    __slots__ = ()
+
+    def copy(self) -> UnreadInput:
+        return UnreadInput(self)
+
+    def __repr__(self) -> str:
+        return "<an input that could not be read>"
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ToolCallDelta:
     """A piece of a tool call the model is still writing (a ``tool_call_delta`` stream event).
@@ -240,7 +261,7 @@ class Response:
         msg: dict[str, Any] = {"role": "assistant", "content": self.text}
         if self.tool_calls:
             msg["tool_calls"] = [
-                {"id": tc.id, "name": tc.name, "input": dict(tc.input)} for tc in self.tool_calls
+                {"id": tc.id, "name": tc.name, "input": tc.input.copy()} for tc in self.tool_calls
             ]
         if self.parsed is not None:
             msg["parsed"] = self.parsed

@@ -65,6 +65,7 @@ from ai_arch_toolkit.core._response import (
     Response,
     ThinkingBlock,
     ToolCall,
+    UnreadInput,
     Usage,
 )
 
@@ -611,8 +612,8 @@ def _stream_event(event: Any, calls: CallPieces) -> StreamEvent | None:
 
 
 def _cut_calls(message: Message, calls: CallPieces | None = None) -> Message:
-    """``message``, with the input of a tool call that was cut kept as text under ``_raw``, where
-    the tool's schema refuses it (:func:`parse_tool_args`).
+    """``message``, with the input of a tool call that was cut kept as an :class:`UnreadInput`,
+    which runs no tool.
 
     "After `max_tokens` the input of the last call can be cut off" (the SDK's tool runner), and
     the SDK closes what was written as if it were whole. The message itself is changed, so the
@@ -627,7 +628,7 @@ def _cut_calls(message: Message, calls: CallPieces | None = None) -> Message:
     if not cut:
         return message
     content = [
-        block.model_copy(update={"input": {"_raw": cut[index]}}) if index in cut else block
+        block.model_copy(update={"input": UnreadInput(_raw=cut[index])}) if index in cut else block
         for index, block in enumerate(message.content)
     ]
     return message.model_copy(update={"content": content})

@@ -21,6 +21,7 @@ from openai.types.responses import Response as SDKResponse
 from xai_sdk.proto import sample_pb2
 
 from ai_arch_toolkit import LLM, Agent, ReasoningSpec, Response, ToolGroup, tool, user
+from ai_arch_toolkit.core import tool_from_schema
 from ai_arch_toolkit.core._providers._openai import OpenAIProvider
 from ai_arch_toolkit.core._providers._openai_compatible import OpenAICompatibleProvider
 from tests.integration import fakegrpc
@@ -256,6 +257,21 @@ async def test_no_part_of_a_cut_password_reaches_the_trace():
     run = await Agent(ReasoningSpec(strategy="react"), llm, ToolGroup(login)).run("Log in.")
     trace = json.dumps(run.flow_result.trace.to_dict(), default=str)
     assert run.text == "Done." and "hunter2" not in trace and "with spaces" not in trace
+
+
+async def test_a_tool_that_takes_any_name_does_not_run_either():
+    ran: list[dict[str, Any]] = []
+
+    def delete(arguments: dict[str, Any]) -> str:
+        ran.append(arguments)
+        return "deleted"
+
+    schema = {"type": "object", "properties": {"path": {"type": "string"}}}
+    act = tool_from_schema(delete, name="delete", description="Delete.", input_schema=schema)
+    cut = _streamed("max_tokens", _call("delete", '{"path": "/a'))
+    llm, _ = _claude(cut, _streamed("end_turn", _text("Done.")), max_tokens=64_000)
+    run = await Agent(ReasoningSpec(strategy="react"), llm, ToolGroup(act)).run("Clean up.")
+    assert ran == [] and run.text == "Done."
 
 
 async def _final_of_a_stream(provider: Any, messages: list[dict[str, Any]]) -> Response:

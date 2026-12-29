@@ -75,6 +75,7 @@ The same hooks run for every call — `complete()`, `stream()`, `stream_events()
 
 - **`complete()`** runs `abefore`, the provider call (with its retries and fallbacks), then `aafter`.
 - **Streams** run `abefore` when iteration starts, before the provider is called, so a middleware that raises (e.g. input moderation) stops the stream before any provider I/O. Budget admission and pricing then use the request as `abefore` left it. `aafter` runs once the stream has been fully consumed, on the final `Response`, before the stream reports completion. An abandoned stream skips it, and closing a sync stream while `aafter` runs cancels the hook.
+- **The inputs of a tool call**, when an `after` changes them, are best changed in `call.input.copy()`. A new `dict` made of an input that could not be read loses its mark, and a tool that takes any argument name would then run with the broken text (see [Argument validation](safety.md#argument-validation)).
 - **Fallbacks** receive the request after the primary LLM's middleware (messages, system, tools, and the kwargs the hooks changed; each fallback keeps its own defaults), and the primary's `aafter` runs once on whichever response finished.
 
 ---

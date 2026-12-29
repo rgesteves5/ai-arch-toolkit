@@ -7,6 +7,8 @@ from dataclasses import asdict, dataclass, is_dataclass
 from enum import StrEnum
 from typing import Any, Literal
 
+from ai_arch_toolkit.core._response import UnreadInput
+
 type TraceMode = Literal["metadata_only", "redacted", "full_debug"]
 
 REDACTED = "[REDACTED]"
@@ -58,16 +60,33 @@ class Redactor:
         if isinstance(value, list):
             return [self._redact_value(item) for item in value]
         if isinstance(value, dict):
-            redacted: dict[Any, Any] = {}
-            for key, item in value.items():
-                if _is_sensitive(key, item):
-                    redacted[key] = self.policy.replacement
-                else:
-                    redacted[key] = self._redact_value(item)
-            return redacted
+            return self._redact_dict(value)
         if is_dataclass(value) and not isinstance(value, type):
             return self._redact_value(asdict(value))
         return self.redact_text(repr(value))
+
+    def _redact_dict(self, value: dict[Any, Any]) -> dict[Any, Any]:
+        """A secret goes by its key; text that has no keys to go by goes whole."""
+        unread = _unread_keys(value)
+        return {
+            key: self.policy.replacement
+            if key in unread or _is_sensitive(key, item)
+            else self._redact_value(item)
+            for key, item in value.items()
+        }
+
+
+def _unread_keys(value: dict[Any, Any]) -> frozenset[Any]:
+    """The keys of ``value`` whose text nobody could read: all of an input that could not be read,
+    and of an answer or a message with such a call, the provider's own form of it."""
+    if isinstance(value, UnreadInput):
+        return frozenset(value)
+    calls = value.get("tool_calls")
+    if isinstance(calls, list | tuple) and any(
+        isinstance(call, dict) and isinstance(call.get("input"), UnreadInput) for call in calls
+    ):
+        return frozenset(key for key in ("raw", "_raw") if value.get(key) is not None)
+    return frozenset()
 
 
 def redact_text(text: str, policy: RedactionPolicy | None = None) -> str:

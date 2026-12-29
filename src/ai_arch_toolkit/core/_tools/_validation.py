@@ -30,7 +30,8 @@ actually run and an invalid call never reaches a human:
 
 Required arguments must be present, and arguments the schema does not declare are refused unless
 the function takes ``**kwargs`` and the schema's root leaves them open (``additionalProperties:
-false`` refuses them, D62). Finally the arguments must bind to the function's signature. A
+false`` refuses them, D62). An input that could not be read (:class:`UnreadInput`) fits no tool.
+Finally the arguments must bind to the function's signature. A
 refusal names the argument, what was expected and what came, in at most 1,000 characters.
 """
 
@@ -44,6 +45,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any, get_type_hints
 
+from ai_arch_toolkit.core._response import UnreadInput
 from ai_arch_toolkit.core._tools._schema import _described_function, _hint_to_json_schema
 
 _INTEGER_TEXT = re.compile(r"^[+-]?\d+$")
@@ -87,10 +89,11 @@ def validate_arguments(
         raise ArgumentError(f"arguments must be a mapping, got {type(arguments).__name__}")
     coerced = dict(arguments)
     properties = _declared(schema)
-    if properties is None:
+    if properties is None and not isinstance(arguments, UnreadInput):
         return coerced
+    properties = properties or {}
     _check_required(schema.get("required"), coerced)
-    _check_declared(fn, schema, properties, coerced)
+    _check_declared(fn, schema, properties, arguments)
 
     known = _none_allowed(fn)
     for name, value in arguments.items():
@@ -136,10 +139,11 @@ def _check_declared(
     arguments: Mapping[str, Any],
 ) -> None:
     """Refuse an argument the schema does not declare, unless ``**kwargs`` takes it and the
-    root leaves it open."""
-    if not _closed(schema) and _accepts_extra_keywords(fn):
+    root leaves it open. Nothing takes an input that could not be read."""
+    unread = isinstance(arguments, UnreadInput)
+    if not unread and not _closed(schema) and _accepts_extra_keywords(fn):
         return
-    unexpected = [name for name in arguments if name not in properties]
+    unexpected = [name for name in arguments if unread or name not in properties]
     if unexpected:
         expected = ", ".join(properties) or "none"
         raise ArgumentError(
