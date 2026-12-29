@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
+import inspect
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
@@ -42,8 +44,8 @@ class Middleware(Protocol):
     ``abefore`` / ``aafter`` for async hooks (detected via hasattr), which take
     precedence. Every call (``complete()``, streams, and their sync wrappers)
     runs the hooks through the async runners, which fall back to the sync ones.
-    ``after`` runs for a call that answers; an optional ``on_error(request, error)``
-    for one that fails or is abandoned.
+    ``after`` runs for a call that answers; an optional ``on_error(request, error)``, plain or
+    async, for one that fails or is abandoned.
     """
 
     def before(self, request: Request) -> Request:
@@ -77,16 +79,27 @@ def _kept(request: Request, rewritten: Request) -> Request:
     return dataclasses.replace(rewritten, image=image, state=request.state)
 
 
-def _run_on_error(middleware: list[Any], request: Request, error: BaseException) -> None:
-    """Tell each middleware that has an ``on_error`` that the call failed; one that raises is
-    logged, and the call's own error stands."""
+async def _run_on_error(middleware: list[Any], request: Request, error: BaseException) -> None:
+    """Tell each middleware that has an ``on_error``, plain or async, that the call failed; one
+    that raises is logged, and the call's own error stands. A cancellation that cuts one short is
+    raised once the others are told."""
+    cut: asyncio.CancelledError | None = None
     for mw in reversed(middleware):
-        if (hook := getattr(mw, "on_error", None)) is None:
-            continue
         try:
-            hook(request, error)
+            await _tell(mw, request, error)
+        except asyncio.CancelledError as cancelled:
+            cut = cancelled
         except Exception:
             logger.exception("middleware on_error: %s", type(mw).__name__)
+    if cut is not None:
+        raise cut
+
+
+async def _tell(middleware: Any, request: Request, error: BaseException) -> None:
+    hook = getattr(middleware, "on_error", None)
+    told = hook(request, error) if hook is not None else None
+    if inspect.isawaitable(told):
+        await told
 
 
 async def _run_aafter(middleware: list[Any], request: Request, response: Response) -> Response:

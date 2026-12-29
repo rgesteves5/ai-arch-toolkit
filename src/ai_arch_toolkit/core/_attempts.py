@@ -492,7 +492,7 @@ class _Chain:
                 async for item in source:
                     yield item
         except BaseException as error:
-            _run_on_error(self.owner._middleware, self.request, error)
+            await _run_on_error(self.owner._middleware, self.request, error)
             raise
 
     async def _items(self, pending: _PhysicalAttempt | None) -> AsyncIterator[Item]:

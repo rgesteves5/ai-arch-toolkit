@@ -69,7 +69,9 @@ The framework auto-detects async variants and falls back to the sync hooks if th
 
 A middleware may also define `on_error(request, error)`, plain or async: it runs when the call fails
 or is cancelled after this middleware's `before`, in place of `after`. Use it to release or close
-what `before` opened. The error is raised all the same.
+what `before` opened. The error is raised all the same. Keep an async one short: a call that is
+cancelled, or stopped by the time limit of its step or its flow, ends only after it. A second
+cancellation cuts it short, and the other middleware are still told.
 
 The same hooks run for every call — `complete()`, `stream()`, `stream_events()`, and their sync wrappers:
 
