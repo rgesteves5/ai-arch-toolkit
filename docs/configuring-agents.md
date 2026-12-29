@@ -255,7 +255,7 @@ profiles:                                   # load_agent_manifest(..., profile="
   production:
     limits: { max_cost: 0.25 }
 
-override_policy:                            # governs runtime overrides
+override_policy:                            # governs runtime overrides; no allow, no override
   allow: [strategy.phases.planner.model.model, limits.max_cost]
   deny: [strategy.knobs]
 ```
@@ -288,6 +288,8 @@ result = agent.run_sync(task, budget_policy=manifest.budget_policy())
 
 The caps under `limits` act only through that `budget_policy=`: a run without it has no caps.
 `limits.timeout_seconds` is the exception, since it is part of the spec.
+
+The guide to agents lists [every field and who uses it](agents.md#what-an-agent-file-can-hold).
 
 What the manifest layer guarantees:
 

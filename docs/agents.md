@@ -443,7 +443,8 @@ resolve schema, prompt, tool, and adapter ids through their own allowlisted
 registries. Secret-like fields are rejected in every source/profile before
 selection and again after overrides. Override `deny` paths protect both their
 ancestors and descendants, so replacing an allowed parent object cannot bypass a
-denied child.
+denied child. A file without `override_policy.allow` accepts no override: list the paths that a
+program may change. A path covers what is under it (`limits` covers `limits.max_cost`).
 
 A manifest's shape is declared once, and the loader checks every file against
 it. A wrong type or an unknown field fails with its path
@@ -454,6 +455,32 @@ not set. `version`, `extends`, `profiles`, a profile, a phase, and the lists ins
 packaged as a JSON Schema, `ai_arch_toolkit/toolkit/agents/schemas/agent-manifest-v1.schema.json`,
 for editors and other tools. JSON cannot tell `1` from `1.0`, so only the loader refuses an integer
 written as `1.0`.
+
+### What an agent file can hold
+
+The toolkit uses some fields itself. The others are data: they are checked and kept in
+`manifest.data`, and your application acts on them.
+
+| Field | Used by |
+|---|---|
+| `version` | The loader: always `1`, and the only required field |
+| `extends`, `profiles`, `override_policy` | The loader |
+| `strategy`: `name`, `system`, `max_iterations`, `knobs`, `llm_kwargs`, `timeout`, `trace_capture`, and `react`'s own knobs | `reasoning_spec()` |
+| `strategy.phases.<name>`: `system`, `system_file` | `reasoning_spec()`, as the phase's prompt knob |
+| `strategy.phases.<name>.model` | `phase_models()`; `agent_from_manifest` gives each to your `llm_factory` |
+| `limits.timeout_seconds` | `reasoning_spec()`; `strategy.timeout` wins when both are set |
+| `limits`: `max_llm_calls`, `max_tool_calls`, `max_input_tokens`, `max_output_tokens`, `max_total_tokens`, `max_cost`, `max_wall_s`, `reserve`, `unpriced` | `budget_policy()`, which you pass to each run |
+| `prompts.system_manifest`, `prompts.request_template`, `tools.manifest` | The file they name must exist, and the fingerprint covers it; your application loads it |
+| `model`: `provider`, `model`, `profile`, `base_url`, `structured_output_mode`, `max_tokens`, `temperature` | Your application |
+| `prompts`: `system`, `user`, `input_adapter`, `request_variables` | Your application: nothing here reaches the model by itself |
+| `output.schema`, `tools.factory`, `result_adapter`, `id`, `description`, `phase`, `metadata` | Your application |
+
+`prompts.system` is text for your application. The prompt that the agent sends is
+`strategy.system`, or the `system=` you pass to `reasoning_spec()` or `agent_from_manifest()`.
+
+A retry policy and an output schema have no field: pass `policy=` and `output_schema=` to either
+of the two. What your program passes there replaces what the file says. `override_policy` governs
+`overrides=` only, so a `system=` argument wins even when the file denies `strategy`.
 
 ### Per-phase prompts and models: `strategy.phases`
 
@@ -484,6 +511,8 @@ carry the `{tools}` token like the `planner_system` knob; the fingerprint pins t
 declared form, and the token resolves against the runtime tools at build time.
 Declaring both `strategy.phases.<name>.system` and
 `strategy.knobs.<name>_system` is a load error: one declaration site per value.
+A child that replaces its parent's `system_file` with an inline `system` sets `system_file: null`
+too, since a phase takes one of them. TOML has no `null`: write that child in YAML or JSON.
 `system_file` paths obey `allowed_roots` and join `referenced_fingerprints`, so
 editing the prompt file changes the manifest fingerprint without touching the
 YAML; dotted override governance covers `strategy.phases.*` like any other
