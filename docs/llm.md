@@ -425,6 +425,33 @@ Anthropic uses native structured output (`output_config`); other providers use t
 
 ---
 
+## Choosing a tool
+
+`tool_choice` says whether the model may, must or must not call a tool. It goes in any call that
+has `tools=`:
+
+```python
+response = await llm.complete("Weather in Paris?", tools=[get_weather], tool_choice="get_weather")
+```
+
+| `tool_choice` | Meaning |
+|---|---|
+| left out, or `"auto"` | The model decides |
+| `"none"` | No tool is called |
+| `"required"` | The model must call one |
+| a tool's name | The model must call that one |
+
+A model that takes no forced choice (the newest Claude models, Meta's) raises `RequestError` before
+anything is sent; `model_catalog.get(model).tool_choice_modes` lists what a model takes
+([Model Catalog](model-catalog.md); there, `named` means a tool's name).
+
+`logprobs=True` asks for the log probability of each token of the answer, in the provider's own
+form, in `response.logprobs`. OpenAI's GPT-4 and GPT-5 models give it, and so do its GPT-6 ones at
+the effort `none` and OpenAI-compatible servers. Meta raises `RequestError`.
+Elsewhere it is not sent, and `response.logprobs` is `None`.
+
+---
+
 ## Extended thinking
 
 Models can reason through a problem before answering:
