@@ -53,8 +53,8 @@ that phase no tools; it never falls back to the agent's.
 A frozen, keyword-only dataclass. Every field has a default — `ReasoningSpec()`
 is a valid ReAct spec. `knobs` and `llm_kwargs` are copied and frozen at construction
 (read-only mappings): changing the dict you passed does not change the spec, and the spec's
-own cannot be written to. The copy is shallow — a nested value is still yours. A spec is not
-`deepcopy`-able or picklable; build another with `dataclasses.replace(spec, ...)`.
+own cannot be written to. The copy is shallow — a nested value is still yours. A spec can be
+copied and pickled; to change one, build another with `dataclasses.replace(spec, ...)`.
 
 | Field | Type | Default | Purpose |
 |---|---|---|---|
@@ -243,7 +243,8 @@ An error the strategy worked around stays in the trace, among the step's `childr
 
 A model rarely writes a plan exactly as asked. The planners' `1.`, `1)`, `**1.**`, `Step 1:` and
 indented lists are read alike, `$1. task` needs no `[deps: …]`, `#E1: tool[a[0]]` keeps its brackets,
-and a plan with no list at all is run as one step.
+and a plan with no list at all is run as one step. `rewoo` is the exception: without an `#E` line
+no tool runs, and the solver answers with no evidence.
 
 The strategies that read the task as text (all but `react` and `completion`) refuse one with an
 image or a document (`ValueError`), before any call.
@@ -278,8 +279,9 @@ if execution.result is not None:  # None when the loop stopped early
     print(execution.result.text)
 ```
 
-In code that already runs an event loop (a notebook, an async app), use `iter()`: a `_sync`
-wrapper runs on a second loop, and an `LLM` already used on the first one fails there.
+In code that already runs an event loop (a notebook, an async app), use `iter()` and `run()`. A
+`_sync` wrapper works there too, but it holds the loop until it ends, and `run_sync()` stops with
+`TimeoutError` after 300 seconds (`AI_ARCH_SYNC_TIMEOUT` sets another limit).
 
 Events come from the steps of the strategy's flow ([Flow Architecture](flow-architecture.md#streaming)).
 An inner ReAct loop that runs inside one step reports through that step's
