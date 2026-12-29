@@ -266,3 +266,16 @@ def test_a_count_and_a_secretary_stay_readable():
 )
 def test_an_authorization_header_hides_its_credential_under_any_scheme(text, masked):
     assert redact_text(text) == masked
+
+
+@pytest.mark.parametrize(
+    ("text", "redacted"),
+    [
+        ('{"password": "two words and', '{"password": "[REDACTED]'),
+        ("{'secret': 'two words and", "{'secret': '[REDACTED]"),
+        ('"{\\"password\\": \\"two words and', '"{\\"password\\": \\"[REDACTED]'),
+        ('{"path": "/a", "note": "two wor', '{"path": "/a", "note": "two wor'),
+    ],
+)
+def test_a_text_cut_inside_a_secret_hides_all_of_it(text: str, redacted: str) -> None:
+    assert redact_text(text) == redacted

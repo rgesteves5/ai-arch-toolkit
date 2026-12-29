@@ -223,11 +223,11 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         r"\1",
     ),
-    # "password": "with spaces", in JSON or JSON inside a string
+    # "password": "with spaces", in JSON or JSON inside a string, or in JSON cut inside the value
     (
         re.compile(
             rf"(?i)((?:{_NAMES})\\?[\"']?\s*[:=]\s*(\\?[\"']))"
-            r"(?:(?!\2)[^\n])+(?=\2)"
+            r"(?:(?!\2)[^\n])+(?=\2|\Z)"
         ),
         r"\1",
     ),

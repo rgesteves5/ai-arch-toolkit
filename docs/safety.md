@@ -118,6 +118,8 @@ Before any gate runs, the arguments are checked against the tool's input schema 
 
 Required arguments must be present, arguments the schema doesn't declare are refused unless the function takes `**kwargs` and the schema's root leaves them open — `additionalProperties: false` at the root refuses them even then — and the call must bind to the function's signature. A parameter typed `X | None` without a default is optional in the schema; when the model omits it, the function receives `None`. An explicit `null` is accepted only where the parameter admits it — a `None` default, an annotation that includes `None`, or no usable annotation (`Any`, untyped); elsewhere it is a `validation_error` like any other wrong type (`width: int` refuses `null`). An argument that arrives through `**kwargs` — every argument of a [`tool_from_schema`](tools.md#tools-from-a-json-schema) tool — has no annotation to read, so its schema decides: `null` passes where the schema is untyped or names `null` among its types or branches. A failure returns `validation_error` with a message the model can act on; when one argument is at fault, `result.error.details["argument"]` names it. A string too long for Python to convert to an integer is a validation error too, never an exception.
 
+A call that the model could not finish, because the answer reached `max_tokens` for example, arrives with the text of its arguments under the one name `_raw`. A tool that does not take that name does not run, and the model is told. One that takes any name does run and must look for it: a function with `**kwargs`, or a `tool_from_schema` tool without `additionalProperties: false` whose arguments are all optional. Raise `max_tokens` when it happens. The other calls of that answer run.
+
 ---
 
 ## Gates

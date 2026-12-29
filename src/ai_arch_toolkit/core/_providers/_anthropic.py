@@ -87,6 +87,7 @@ with require_sdk("anthropic"):
         ToolParam,
         ToolResultBlockParam,
         ToolUnionParam,
+        ToolUseBlock,
         ToolUseBlockParam,
     )
     from anthropic.types import Usage as SDKUsage
@@ -121,6 +122,9 @@ _SAMPLING = ("temperature", "top_p", "top_k")
 _SAMPLING_VERSION = {"anthropic-version": "2023-06-01"}
 _EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 _MIN_BUDGET = 1024  # https://platform.claude.com/docs/en/build-with-claude/extended-thinking
+
+# The stop reasons of an answer whose length was cut: its last tool call may be too.
+_AT_LIMIT = ("max_tokens", "model_context_window_exceeded")
 
 # The events after an answer's last block: its stop reason with its final counts, then the end.
 _END = ("message_delta", "message_stop")
@@ -606,6 +610,50 @@ def _stream_event(event: Any, calls: CallPieces) -> StreamEvent | None:
     return None
 
 
+def _cut_calls(message: Message, calls: CallPieces | None = None) -> Message:
+    """``message``, with the input of a tool call that was cut kept as text under ``_raw``, where
+    the tool's schema refuses it (:func:`parse_tool_args`).
+
+    "After `max_tokens` the input of the last call can be cut off" (the SDK's tool runner), and
+    the SDK closes what was written as if it were whole. The message itself is changed, so the
+    turn still goes back as Claude sent it, its thinking signed (:func:`_replayable`).
+    """
+    cut = {
+        index: text
+        for index, block in enumerate(message.content)
+        if block.type == "tool_use"
+        and (text := _cut_input(message, index, block, calls)) is not None
+    }
+    if not cut:
+        return message
+    content = [
+        block.model_copy(update={"input": {"_raw": cut[index]}}) if index in cut else block
+        for index, block in enumerate(message.content)
+    ]
+    return message.model_copy(update={"content": content})
+
+
+def _cut_input(
+    message: Message, index: int, block: ToolUseBlock, calls: CallPieces | None
+) -> str | None:
+    """The text of a cut call's input, ``None`` for a whole one. A stream has the text in its
+    ``calls``. An answer in one piece has none, so its last call at the limit counts as cut. A
+    last call without inputs also does after a content filter stopped the answer (``refusal``)."""
+    last = index == len(message.content) - 1
+    at_limit = last and message.stop_reason in _AT_LIMIT
+    stopped = at_limit or (last and message.stop_reason == "refusal")
+    if calls is None:
+        return json.dumps(block.input) if at_limit or (stopped and not block.input) else None
+    written = calls.written(index)
+    if not written.strip():  # no input, or one that came whole in the block's first event
+        return written if stopped and not block.input else None
+    try:
+        json.loads(written)
+    except ValueError:
+        return written
+    return None
+
+
 def _whole(message: Message, *, closed: bool) -> Message:
     """``message``, unless its stream was cut. The stop reason "is null only in the
     ``message_start`` event" (the SDK's ``Message``); an event of the end (``_END``) is enough for
@@ -874,7 +922,7 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
         decides, whatever it becomes.
         """
         try:
-            return _enforced(await self._messages().create(**prepared.params))
+            return _cut_calls(_enforced(await self._messages().create(**prepared.params)))
         except ValueError:
             if dispatched():  # a response that could not be read: the request is never resent
                 raise
@@ -897,7 +945,8 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
                 closed = closed or event.type in _END
                 if (decoded := _stream_event(event, calls)) is not None:
                     yield decoded
-            yield Done(_whole(await stream.get_final_message(), closed=closed))
+            final = _whole(await stream.get_final_message(), closed=closed)
+            yield Done(_cut_calls(final, calls))
 
     def assemble(self, final: Message, prepared: Prepared[Params]) -> Response:
         return _parse_sdk_response(final, self._model, output_schema=prepared.output_schema)
@@ -992,7 +1041,7 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
                 return BatchResult(custom_id=custom_id, error=str(result.error))
             if result.type != "succeeded":
                 return BatchResult(custom_id=custom_id, error=result.type)
-            message = _enforced(result.message)
+            message = _cut_calls(_enforced(result.message))
             answer = self._answer(message, Prepared(cast("Params", {})), batch=True)
             return BatchResult(custom_id=custom_id, response=answer.response)
         except ResponseError as failed:

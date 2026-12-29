@@ -593,6 +593,10 @@ class CallPieces:
         self._written[key] += input_json
         return _piece_event(dataclasses.replace(call, input_json=input_json))
 
+    def written(self, key: Hashable) -> str:
+        """The input a call's pieces have written; empty for a call without one."""
+        return self._written.get(key, "")
+
     def finish(self, key: Hashable, whole: str) -> StreamEvent | None:
         """What a call's pieces have not yet written of its whole input, which the provider sends
         at the end; none when they wrote it all (or ``whole`` is not what they began)."""
