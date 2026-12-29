@@ -413,6 +413,8 @@ async def batch_output(client: openai.AsyncOpenAI, batch_id: str) -> tuple[str, 
     batch = await client.batches.retrieve(batch_id)
     if batch.errors is not None and batch.errors.data:
         logger.warning("batch %s was refused: %s", batch_id, batch.errors.data)
+    elif not (batch.output_file_id or batch.error_file_id):
+        logger.warning("batch %s has no results: its status is %s", batch_id, batch.status)
     lines: list[str] = []
     for file_id in (batch.output_file_id, batch.error_file_id):
         if file_id:

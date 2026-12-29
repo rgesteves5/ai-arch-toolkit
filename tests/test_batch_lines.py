@@ -93,3 +93,23 @@ async def test_a_line_separator_inside_an_answer_does_not_end_its_line():
 async def test_anthropic_keeps_the_good_lines(bad, custom_id):
     read = await _read_claude(_claude("a"), bad, _claude("b"))
     assert read == [("a", "ok", False), (custom_id, None, True), ("b", "ok", False)]
+
+
+@pytest.mark.parametrize(
+    ("status", "errors", "said"),
+    [
+        ("in_progress", None, "batch b has no results: its status is in_progress"),
+        ("failed", SimpleNamespace(data=["line 1 is bad"]), "batch b was refused: "),
+    ],
+)
+async def test_a_batch_without_results_says_why_in_the_log(status, errors, said, caplog):
+    batch = SimpleNamespace(
+        errors=errors, output_file_id=None, error_file_id=None, endpoint="/v1/responses"
+    )
+    batch.status = status
+    llm = LLM("gpt-4o", api_key="k")
+    llm._provider._client = client = MagicMock()
+    client.batches.retrieve = AsyncMock(return_value=batch)
+    assert await llm.batch_results("b") == []
+    [record] = caplog.records
+    assert record.message.startswith(said)

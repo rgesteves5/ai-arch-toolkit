@@ -391,6 +391,12 @@ for res in llm.batch_results_sync(batch_id):
 
 - **`BatchRequest`** — `messages`, plus optional `system`, `tools`, `custom_id`, `kwargs` (e.g. `max_tokens`). `custom_id` ties a request to its result. The messages, the tools and the `output_schema` in `kwargs` take the forms `complete()` takes: text, images and documents, `@tool` functions, a `ToolGroup`, a Pydantic model. An entry of `tools` that is not a tool raises `RequestError`, and nothing is sent.
 - **`BatchResult`** — `custom_id`, `response` (a `Response`, or `None` on failure), `error`. A request that failed, or whose answer cannot be read, is one result with its `error`; the others stay. Its `custom_id` is empty when the line itself is not JSON.
+- Ask for the results once the status is `"completed"` (OpenAI) or `"ended"` (Anthropic). Before
+  that, OpenAI's `batch_results()` is an empty list, as it is for a batch refused whole, with the
+  reason or the status in the log; Anthropic's raises.
+- An answer in a batch is not checked against its `output_schema`, which whoever reads the results
+  may not have: `Response.parsed` is `None`. Read the text yourself:
+  `WeatherReport.model_validate_json(res.response.text)`.
 - Async equivalents: `batch_submit()`, `batch_status()`, `batch_results()`.
 - A batch goes straight to the provider's batch endpoint. Middleware, `retry=`, fallbacks, and the
   `LLM`'s defaults do not apply: each request is built from its own `system`, `tools`, and
