@@ -1,398 +1,108 @@
 #!/usr/bin/env python3
-"""Execute one example file with runtime call tracing enabled.
+"""Execute one example file with every LLM call traced.
 
-This script monkeypatches ai-arch-toolkit client classes at runtime so that
-example output includes explicit call boundaries, request summaries, and
-result summaries. It is intended to be called by ``scripts/run_examples.py``.
+A middleware added to each ``LLM`` the example builds prints where a call starts and ends, what
+was asked and what came back; batch calls, which run no middleware, are wrapped. It is intended
+to be called by ``scripts/run_examples.py``, which reads the markers.
 """
 
 from __future__ import annotations
 
 import argparse
 import functools
-import inspect
 import runpy
 import time
 from itertools import count
 from pathlib import Path
 from typing import Any
 
-CALL_ID_GEN = count(1)
-TOTAL_CALLS = 0
-COMPLETED_CALLS = 0
-FAILED_CALLS = 0
+from ai_arch_toolkit import LLM, Request, Response
 
-
-def _call_id() -> str:
-    return f"{next(CALL_ID_GEN):03d}"
-
-
-def _register_call_start() -> None:
-    global TOTAL_CALLS
-    TOTAL_CALLS += 1
-
-
-def _register_call_end() -> None:
-    global COMPLETED_CALLS
-    COMPLETED_CALLS += 1
-
-
-def _register_call_fail() -> None:
-    global FAILED_CALLS
-    FAILED_CALLS += 1
-
-
-def _message_summary(prompt_or_messages: Any) -> str:
-    if isinstance(prompt_or_messages, str):
-        return f"messages=1(prompt str, chars={len(prompt_or_messages)})"
-    if isinstance(prompt_or_messages, (list, tuple)):
-        return f"messages={len(prompt_or_messages)}(sequence)"
-    return f"messages=unknown(type={type(prompt_or_messages).__name__})"
-
-
-def _result_summary(result: Any) -> str:
-    if hasattr(result, "text"):
-        text = str(getattr(result, "text", ""))
-        thinking = str(getattr(result, "thinking", "") or "")
-        tool_calls = getattr(result, "tool_calls", ()) or ()
-        stop_reason = getattr(result, "stop_reason", "")
-        return (
-            f"result=response(text_chars={len(text)}, "
-            f"thinking_chars={len(thinking)}, "
-            f"tool_calls={len(tool_calls)}, "
-            f"stop_reason={stop_reason or 'n/a'})"
-        )
-    if isinstance(result, list):
-        return f"result=list(len={len(result)})"
-    return f"result={type(result).__name__}"
+_IDS = count(1)
+_ENDED = {"END": 0, "FAIL": 0}
+_CALL = "example_trace"  # what the tracer notes of a call in ``Request.state``
 
 
 def _print_trace(message: str) -> None:
     print(f"[TRACE] {message}")
 
 
-def _print_call_summary() -> None:
-    _print_trace(
-        "CALL_SUMMARY "
-        f"total_calls={TOTAL_CALLS} "
-        f"completed_calls={COMPLETED_CALLS} "
-        f"failed_calls={FAILED_CALLS}"
-    )
-
-
-def _print_trace_block(call_id: str, label: str, text: str) -> None:
-    normalized = text if text else "<empty>"
+def _print_block(call_id: str, label: str, text: str) -> None:
     _print_trace(f"[CALL {call_id}] {label}_BEGIN chars={len(text)}")
-    print(normalized)
+    print(text or "<empty>")
     _print_trace(f"[CALL {call_id}] {label}_END")
 
 
-def _trace_response_payload(call_id: str, result: Any) -> None:
-    if not hasattr(result, "text"):
-        return
-    text = str(getattr(result, "text", ""))
-    thinking = str(getattr(result, "thinking", "") or "")
-    thinking_blocks = getattr(result, "thinking_blocks", ()) or ()
-    tool_calls = getattr(result, "tool_calls", ()) or ()
+def _start(name: str, summary: str) -> tuple[str, str, float]:
+    call_id = f"{next(_IDS):03d}"
+    _print_trace(f"[CALL {call_id}] START {name} {summary}")
+    return call_id, name, time.monotonic()
 
-    _print_trace_block(call_id, "RESPONSE_TEXT", text)
-    if thinking:
-        _print_trace_block(call_id, "RESPONSE_THINKING", thinking)
-    if thinking_blocks:
-        _print_trace(f"[CALL {call_id}] RESPONSE_THINKING_BLOCKS count={len(thinking_blocks)}")
-        for index, block in enumerate(thinking_blocks, start=1):
-            block_text = str(getattr(block, "text", ""))
-            _print_trace_block(call_id, f"RESPONSE_THINKING_BLOCK_{index}", block_text)
-    if tool_calls:
-        _print_trace(f"[CALL {call_id}] RESPONSE_TOOL_CALLS count={len(tool_calls)}")
-        for index, tool_call in enumerate(tool_calls, start=1):
-            tool_id = getattr(tool_call, "id", "")
-            tool_name = getattr(tool_call, "name", "")
-            arguments = getattr(tool_call, "arguments", {})
+
+def _end(call: tuple[str, str, float], outcome: str, summary: str) -> None:
+    call_id, name, started = call
+    _ENDED[outcome] += 1
+    duration = time.monotonic() - started
+    _print_trace(f"[CALL {call_id}] {outcome}  {name} duration={duration:.3f}s {summary}")
+
+
+class _Tracer:
+    """Prints each call's request and answer."""
+
+    def before(self, request: Request) -> Request:
+        name = "generate_image" if request.image is not None else "call"
+        summary = f"model={request.model} messages={len(request.messages)}"
+        request.state[_CALL] = _start(name, f"{summary} tools={len(request.tools or ())}")
+        return request
+
+    def after(self, request: Request, response: Response) -> Response:
+        call = request.state[_CALL]
+        _print_block(call[0], "RESPONSE_TEXT", response.text)
+        if response.thinking:
+            thinking = "\n".join(block.text for block in response.thinking)
+            _print_block(call[0], "RESPONSE_THINKING", thinking)
+        for tool_call in response.tool_calls:
             _print_trace(
-                f"[CALL {call_id}] RESPONSE_TOOL_CALL_{index} "
-                f"id={tool_id} name={tool_name} arguments={arguments}"
+                f"[CALL {call[0]}] RESPONSE_TOOL_CALL id={tool_call.id} name={tool_call.name} "
+                f"input={tool_call.input}"
             )
+        _end(call, "END", f"stop_reason={response.stop_reason or 'n/a'} cost={response.cost}")
+        return response
+
+    def on_error(self, request: Request, error: BaseException) -> None:
+        if (call := request.state.get(_CALL)) is not None:
+            _end(call, "FAIL", f"error={type(error).__name__}: {error}")
 
 
-def _trace_batch_list_payload(call_id: str, result: Any) -> None:
-    if not isinstance(result, list):
-        return
-    for index, item in enumerate(result, start=1):
-        custom_id = str(getattr(item, "custom_id", f"item-{index}"))
-        error = getattr(item, "error", None)
-        response = getattr(item, "response", None)
-        if error:
-            _print_trace(
-                f"[CALL {call_id}] BATCH_ITEM_{index} custom_id={custom_id} error={error}"
-            )
-        if response is not None and hasattr(response, "text"):
-            text = str(getattr(response, "text", ""))
-            _print_trace(
-                f"[CALL {call_id}] BATCH_ITEM_{index} custom_id={custom_id} "
-                f"response_text_chars={len(text)}"
-            )
-            _print_trace_block(call_id, f"BATCH_ITEM_{index}_RESPONSE_TEXT", text)
-
-
-def _wrap_sync_call(cls: type[Any], method_name: str) -> None:
-    original = getattr(cls, method_name, None)
-    if original is None:
-        return
+def _wrap_batch_call(name: str) -> None:
+    original = getattr(LLM, name)
 
     @functools.wraps(original)
-    def wrapped(self: Any, *args: Any, **kwargs: Any) -> Any:
-        call_id = _call_id()
-        _register_call_start()
-        started = time.monotonic()
-        provider = getattr(self, "_provider_name", getattr(self, "_provider", "n/a"))
-        model = getattr(self, "_model", "n/a")
-        msg = _message_summary(args[0]) if args else "messages=n/a"
-        _print_trace(
-            f"[CALL {call_id}] START {cls.__name__}.{method_name} "
-            f"provider={provider} model={model} {msg}"
-        )
-        try:
-            result = original(self, *args, **kwargs)
-            duration = time.monotonic() - started
-            _trace_response_payload(call_id, result)
-            _trace_batch_list_payload(call_id, result)
-            _register_call_end()
-            _print_trace(
-                f"[CALL {call_id}] END   {cls.__name__}.{method_name} "
-                f"duration={duration:.3f}s {_result_summary(result)}"
-            )
-            return result
-        except Exception as exc:
-            duration = time.monotonic() - started
-            _register_call_fail()
-            _print_trace(
-                f"[CALL {call_id}] FAIL  {cls.__name__}.{method_name} "
-                f"duration={duration:.3f}s error={type(exc).__name__}: {exc}"
-            )
-            raise
-
-    setattr(cls, method_name, wrapped)
-
-
-def _wrap_sync_stream(cls: type[Any], method_name: str) -> None:
-    original = getattr(cls, method_name, None)
-    if original is None:
-        return
-
-    @functools.wraps(original)
-    def wrapped(self: Any, *args: Any, **kwargs: Any) -> Any:
-        call_id = _call_id()
-        _register_call_start()
-        started = time.monotonic()
-        provider = getattr(self, "_provider_name", getattr(self, "_provider", "n/a"))
-        model = getattr(self, "_model", "n/a")
-        msg = _message_summary(args[0]) if args else "messages=n/a"
-        _print_trace(
-            f"[CALL {call_id}] START {cls.__name__}.{method_name} "
-            f"provider={provider} model={model} {msg}"
-        )
-        stream = original(self, *args, **kwargs)
-
-        def generator() -> Any:
-            item_count = 0
-            text_char_count = 0
-            text_chunks: list[str] = []
-            thinking_chunks: list[str] = []
-            event_type_counts: dict[str, int] = {}
-            try:
-                for item in stream:
-                    item_count += 1
-                    if isinstance(item, str):
-                        text_char_count += len(item)
-                        text_chunks.append(item)
-                    if method_name == "stream_events":
-                        event_type = str(getattr(item, "type", "unknown"))
-                        event_type_counts[event_type] = event_type_counts.get(event_type, 0) + 1
-                        text = str(getattr(item, "text", "") or "")
-                        thinking = str(getattr(item, "thinking", "") or "")
-                        if text:
-                            text_chunks.append(text)
-                            text_char_count += len(text)
-                        if thinking:
-                            thinking_chunks.append(thinking)
-                    yield item
-                duration = time.monotonic() - started
-                if method_name == "stream":
-                    _print_trace_block(call_id, "STREAM_TEXT", "".join(text_chunks))
-                elif method_name == "stream_events":
-                    if text_chunks:
-                        _print_trace_block(call_id, "STREAM_EVENTS_TEXT", "".join(text_chunks))
-                    if thinking_chunks:
-                        _print_trace_block(
-                            call_id, "STREAM_EVENTS_THINKING", "".join(thinking_chunks)
-                        )
-                    _print_trace(f"[CALL {call_id}] STREAM_EVENTS_COUNTS {event_type_counts}")
-                _register_call_end()
-                _print_trace(
-                    f"[CALL {call_id}] END   {cls.__name__}.{method_name} "
-                    f"duration={duration:.3f}s stream_items={item_count} text_chars={text_char_count}"
-                )
-            except Exception as exc:
-                duration = time.monotonic() - started
-                if method_name == "stream" and text_chunks:
-                    _print_trace_block(call_id, "STREAM_TEXT_PARTIAL", "".join(text_chunks))
-                elif method_name == "stream_events":
-                    if text_chunks:
-                        _print_trace_block(
-                            call_id, "STREAM_EVENTS_TEXT_PARTIAL", "".join(text_chunks)
-                        )
-                    if thinking_chunks:
-                        _print_trace_block(
-                            call_id, "STREAM_EVENTS_THINKING_PARTIAL", "".join(thinking_chunks)
-                        )
-                _register_call_fail()
-                _print_trace(
-                    f"[CALL {call_id}] FAIL  {cls.__name__}.{method_name} "
-                    f"duration={duration:.3f}s stream_items={item_count} "
-                    f"error={type(exc).__name__}: {exc}"
-                )
-                raise
-
-        return generator()
-
-    setattr(cls, method_name, wrapped)
-
-
-def _wrap_async_call(cls: type[Any], method_name: str) -> None:
-    original = getattr(cls, method_name, None)
-    if original is None or not inspect.iscoroutinefunction(original):
-        return
-
-    @functools.wraps(original)
-    async def wrapped(self: Any, *args: Any, **kwargs: Any) -> Any:
-        call_id = _call_id()
-        _register_call_start()
-        started = time.monotonic()
-        provider = getattr(self, "_provider_name", getattr(self, "_provider", "n/a"))
-        model = getattr(self, "_model", "n/a")
-        msg = _message_summary(args[0]) if args else "messages=n/a"
-        _print_trace(
-            f"[CALL {call_id}] START {cls.__name__}.{method_name} "
-            f"provider={provider} model={model} {msg}"
-        )
+    async def wrapped(self: LLM, *args: Any, **kwargs: Any) -> Any:
+        call = _start(name, f"llm={self!r}")
         try:
             result = await original(self, *args, **kwargs)
-            duration = time.monotonic() - started
-            _trace_response_payload(call_id, result)
-            _trace_batch_list_payload(call_id, result)
-            _register_call_end()
-            _print_trace(
-                f"[CALL {call_id}] END   {cls.__name__}.{method_name} "
-                f"duration={duration:.3f}s {_result_summary(result)}"
-            )
-            return result
         except Exception as exc:
-            duration = time.monotonic() - started
-            _register_call_fail()
-            _print_trace(
-                f"[CALL {call_id}] FAIL  {cls.__name__}.{method_name} "
-                f"duration={duration:.3f}s error={type(exc).__name__}: {exc}"
-            )
+            _end(call, "FAIL", f"error={type(exc).__name__}: {exc}")
             raise
+        size = f"items={len(result)}" if isinstance(result, list) else f"result={result}"
+        _end(call, "END", size)
+        return result
 
-    setattr(cls, method_name, wrapped)
-
-
-def _wrap_async_stream(cls: type[Any], method_name: str) -> None:
-    original = getattr(cls, method_name, None)
-    if original is None:
-        return
-
-    @functools.wraps(original)
-    async def wrapped(self: Any, *args: Any, **kwargs: Any) -> Any:
-        call_id = _call_id()
-        _register_call_start()
-        started = time.monotonic()
-        provider = getattr(self, "_provider_name", getattr(self, "_provider", "n/a"))
-        model = getattr(self, "_model", "n/a")
-        msg = _message_summary(args[0]) if args else "messages=n/a"
-        _print_trace(
-            f"[CALL {call_id}] START {cls.__name__}.{method_name} "
-            f"provider={provider} model={model} {msg}"
-        )
-        stream = original(self, *args, **kwargs)
-        item_count = 0
-        text_char_count = 0
-        text_chunks: list[str] = []
-        thinking_chunks: list[str] = []
-        event_type_counts: dict[str, int] = {}
-        try:
-            async for item in stream:
-                item_count += 1
-                if isinstance(item, str):
-                    text_char_count += len(item)
-                    text_chunks.append(item)
-                if method_name == "stream_events":
-                    event_type = str(getattr(item, "type", "unknown"))
-                    event_type_counts[event_type] = event_type_counts.get(event_type, 0) + 1
-                    text = str(getattr(item, "text", "") or "")
-                    thinking = str(getattr(item, "thinking", "") or "")
-                    if text:
-                        text_chunks.append(text)
-                        text_char_count += len(text)
-                    if thinking:
-                        thinking_chunks.append(thinking)
-                yield item
-            duration = time.monotonic() - started
-            if method_name == "stream":
-                _print_trace_block(call_id, "STREAM_TEXT", "".join(text_chunks))
-            elif method_name == "stream_events":
-                if text_chunks:
-                    _print_trace_block(call_id, "STREAM_EVENTS_TEXT", "".join(text_chunks))
-                if thinking_chunks:
-                    _print_trace_block(call_id, "STREAM_EVENTS_THINKING", "".join(thinking_chunks))
-                _print_trace(f"[CALL {call_id}] STREAM_EVENTS_COUNTS {event_type_counts}")
-            _register_call_end()
-            _print_trace(
-                f"[CALL {call_id}] END   {cls.__name__}.{method_name} "
-                f"duration={duration:.3f}s stream_items={item_count} text_chars={text_char_count}"
-            )
-        except Exception as exc:
-            duration = time.monotonic() - started
-            if method_name == "stream" and text_chunks:
-                _print_trace_block(call_id, "STREAM_TEXT_PARTIAL", "".join(text_chunks))
-            elif method_name == "stream_events":
-                if text_chunks:
-                    _print_trace_block(call_id, "STREAM_EVENTS_TEXT_PARTIAL", "".join(text_chunks))
-                if thinking_chunks:
-                    _print_trace_block(
-                        call_id, "STREAM_EVENTS_THINKING_PARTIAL", "".join(thinking_chunks)
-                    )
-            _register_call_fail()
-            _print_trace(
-                f"[CALL {call_id}] FAIL  {cls.__name__}.{method_name} "
-                f"duration={duration:.3f}s stream_items={item_count} "
-                f"error={type(exc).__name__}: {exc}"
-            )
-            raise
-
-    setattr(cls, method_name, wrapped)
+    setattr(LLM, name, wrapped)
 
 
 def _install_tracing() -> None:
-    from ai_arch_toolkit import AsyncBatchClient, AsyncClient, BatchClient, Client
+    build = LLM.__init__
 
-    _wrap_sync_call(Client, "chat")
-    _wrap_sync_stream(Client, "stream")
-    _wrap_sync_stream(Client, "stream_events")
+    @functools.wraps(build)
+    def traced(self: LLM, *args: Any, middleware: list[Any] | None = None, **kwargs: Any) -> None:
+        # Last, so that it sees the request the provider gets and the answer it gave.
+        build(self, *args, middleware=[*(middleware or ()), _Tracer()], **kwargs)
 
-    _wrap_async_call(AsyncClient, "chat")
-    _wrap_async_stream(AsyncClient, "stream")
-    _wrap_async_stream(AsyncClient, "stream_events")
-
-    _wrap_sync_call(BatchClient, "submit")
-    _wrap_sync_call(BatchClient, "status")
-    _wrap_sync_call(BatchClient, "results")
-
-    _wrap_async_call(AsyncBatchClient, "submit")
-    _wrap_async_call(AsyncBatchClient, "status")
-    _wrap_async_call(AsyncBatchClient, "results")
+    LLM.__init__ = traced
+    for name in ("batch_submit", "batch_status", "batch_results"):
+        _wrap_batch_call(name)
 
 
 def _parse_args() -> argparse.Namespace:
@@ -404,19 +114,20 @@ def _parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
-    args = _parse_args()
-    example_path = args.example.resolve()
+    example_path = _parse_args().example.resolve()
     if not example_path.exists():
         raise FileNotFoundError(f"Example not found: {example_path}")
 
-    _print_trace("Runtime tracing enabled for ai-arch-toolkit clients.")
     _print_trace(f"Executing example: {example_path}")
     _install_tracing()
     try:
         runpy.run_path(str(example_path), run_name="__main__")
         _print_trace("Example execution completed.")
     finally:
-        _print_call_summary()
+        _print_trace(
+            f"CALL_SUMMARY total_calls={next(_IDS) - 1} completed_calls={_ENDED['END']} "
+            f"failed_calls={_ENDED['FAIL']}"
+        )
     return 0
 
 

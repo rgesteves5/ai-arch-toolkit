@@ -122,9 +122,10 @@ def _render_output_notes(stdout: str, stderr: str) -> str:
         )
     if "[TRACE] [CALL " in stdout:
         notes.append(
-            "Trace lines are present. Each [CALL NNN] START/END pair maps output to a specific SDK call."
+            "Trace lines are present. Each [CALL NNN] START/END pair maps output to a specific "
+            "SDK call."
         )
-    if "RESPONSE_TEXT_BEGIN" in stdout or "STREAM_TEXT_BEGIN" in stdout:
+    if "RESPONSE_TEXT_BEGIN" in stdout:
         notes.append(
             "Full model text is included between *_BEGIN and *_END trace markers for each call."
         )

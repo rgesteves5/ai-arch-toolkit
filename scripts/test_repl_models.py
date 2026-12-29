@@ -86,9 +86,8 @@ async def test_model(model_name: str, temperature: float) -> None:
                     if isinstance(content, list):
                         for part in content:
                             if isinstance(part, dict) and part.get("type") == "tool_use":
-                                print(
-                                    f"  TOOL CALL: {part['name']}({json.dumps(part.get('input', {}))[:100]})"
-                                )
+                                given = json.dumps(part.get("input", {}))[:100]
+                                print(f"  TOOL CALL: {part['name']}({given})")
                     elif isinstance(content, str) and content.strip():
                         print(f"  ASSISTANT: {content[:120]}")
                 elif role == "tool":
