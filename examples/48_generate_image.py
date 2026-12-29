@@ -9,6 +9,8 @@ Image models: OpenAI's GPT Image (``gpt-image-2.5-flare``…), Gemini's image mo
 paid project), xAI's ``grok-imagine-image-2.0``, Meta's ``muse-image-1.0``.
 """
 
+from __future__ import annotations
+
 from pathlib import Path
 
 from ai_arch_toolkit import LLM, image, image_generation

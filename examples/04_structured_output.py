@@ -4,6 +4,8 @@ Use OutputSchema to enforce a strict JSON response format.
 The parsed result is available via response.parsed.
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM
 from ai_arch_toolkit.core import OutputSchema
 

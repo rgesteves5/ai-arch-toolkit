@@ -8,6 +8,8 @@ Best for problems where different reasoning paths may lead to different
 solutions (puzzles, creative tasks, multi-step logic).
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM, State, ToolGroup
 from ai_arch_toolkit.toolkit.agents import tot_flow, tot_initial_state
 from ai_arch_toolkit.toolkit.tools import math_eval

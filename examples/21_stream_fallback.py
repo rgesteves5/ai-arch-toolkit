@@ -7,6 +7,8 @@ stream_events().
 Requires API keys for both providers (e.g. ANTHROPIC_API_KEY + OPENAI_API_KEY).
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM
 
 # Primary: Anthropic, Fallback: OpenAI
@@ -19,9 +21,9 @@ stream = llm.stream_sync("What are the three laws of thermodynamics?")
 for chunk in stream:
     print(chunk, end="", flush=True)
 
-print("\n\n[Model used: check response for details]")
-print(
-    f"[Tokens — in: {stream.response.usage.input_tokens}, "
-    f"out: {stream.response.usage.output_tokens}]"
-)
-print(f"[Cost: ${stream.response.cost:.6f}]")
+if (response := stream.response) is not None:
+    usage = response.usage
+    print(f"\n\n[Model used: {response.model}]")
+    print(f"[Tokens — in: {usage.input_tokens}, out: {usage.output_tokens}]")
+    if response.cost is not None:
+        print(f"[Cost: ${response.cost:.6f}]")

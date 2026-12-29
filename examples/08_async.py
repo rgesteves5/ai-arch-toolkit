@@ -4,6 +4,8 @@ LLM is async-first. Use complete() and stream() directly in async code.
 Parallel requests are natural with asyncio.gather().
 """
 
+from __future__ import annotations
+
 import asyncio
 
 from ai_arch_toolkit import LLM
@@ -21,7 +23,8 @@ async def main():
         stream = llm.stream("Count from 1 to 5, one number per line.")
         async for chunk in stream:
             print(chunk, end="", flush=True)
-        print(f"\n[Tokens: {stream.response.usage.output_tokens}]\n")
+        if stream.response is not None:
+            print(f"\n[Tokens: {stream.response.usage.output_tokens}]\n")
 
         # --- Parallel requests ---
         print("=== Parallel Requests (3 concurrent) ===")

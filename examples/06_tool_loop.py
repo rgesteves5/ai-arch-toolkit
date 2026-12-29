@@ -5,6 +5,8 @@ docstrings. ToolGroup manages registration, and run_tools_sync handles
 execution + tool_result message creation in a single call.
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM, run_tools_sync
 from ai_arch_toolkit.core import ToolGroup, tool
 

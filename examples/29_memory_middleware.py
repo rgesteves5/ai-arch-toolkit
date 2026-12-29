@@ -114,7 +114,7 @@ async def main() -> None:
         print(f"  View: {name}")
 
     # Semantic search across facts
-    semantic = preset["semantic"]
+    semantic = preset.view("semantic", SimilarityView)
     results = await semantic.find("programming language")
     print(f"\n  Semantic search 'programming language': {len(results)} results")
     for r in results:

@@ -5,6 +5,8 @@ After each attempt, an evaluator scores the answer. If below threshold,
 the flow reflects on what went wrong and retries with that insight.
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM, State, ToolGroup
 from ai_arch_toolkit.toolkit.agents import reflexion_flow, reflexion_initial_state
 from ai_arch_toolkit.toolkit.tools import math_eval, wiki_search

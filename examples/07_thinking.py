@@ -5,6 +5,8 @@ Control reasoning depth with thinking_budget (token count) or
 thinking_effort (string level like "low", "medium", "high").
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM
 
 llm = LLM("claude-haiku-4-5")

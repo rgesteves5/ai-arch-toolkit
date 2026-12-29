@@ -4,6 +4,8 @@ Stream text chunks from the model. After the stream is consumed,
 access the full Response (with usage, cost, etc.) via stream.response.
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM
 
 llm = LLM("gpt-4.1-mini")
@@ -15,8 +17,8 @@ for chunk in stream:
     print(chunk, end="", flush=True)
 
 # After the stream is fully consumed, .response is available
-print(
-    f"\n\n[Tokens — in: {stream.response.usage.input_tokens}, "
-    f"out: {stream.response.usage.output_tokens}]"
-)
-print(f"[Cost: ${stream.response.cost:.6f}]")
+if (response := stream.response) is not None:
+    usage = response.usage
+    print(f"\n\n[Tokens — in: {usage.input_tokens}, out: {usage.output_tokens}]")
+    if response.cost is not None:
+        print(f"[Cost: ${response.cost:.6f}]")

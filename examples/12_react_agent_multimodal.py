@@ -8,6 +8,8 @@ what it depicts, then uses wiki_search and wiki_read to
 look up relevant facts and provide a well-rounded answer.
 """
 
+from __future__ import annotations
+
 from pathlib import Path
 
 from ai_arch_toolkit import LLM, State, ToolGroup, image
@@ -48,7 +50,7 @@ for event in flow.iter_sync(state):
         print(f"--- Step: {event.step_name} ---")
     elif event.type == "step_end" and event.result:
         print(f"  Completed: {event.step_name}")
-    elif event.type == "flow_end":
+    elif event.type == "flow_end" and event.trace is not None:
         print(f"\n[flow complete — cost: ${event.trace.total_cost:.4f}]")
 
 print(f"\nAnswer: {state['response'].text}")

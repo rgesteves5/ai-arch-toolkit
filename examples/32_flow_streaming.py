@@ -1,8 +1,8 @@
 """32 — Flow Streaming.
 
 Use Flow.iter() / iter_sync() for step-by-step streaming control.
-Also demonstrates conditional steps with ``when`` and early observation
-of flow events.
+Also demonstrates early observation of flow events, and the same flow run
+without streaming.
 
 No API keys needed.
 """
@@ -55,7 +55,7 @@ async def main():
         if event.type == "step_end":
             status = "OK" if event.result and event.result.is_ok else "ERROR"
             print(f"  Completed: {event.step_name} [{status}]")
-        elif event.type == "flow_end":
+        elif event.type == "flow_end" and event.trace is not None:
             print(f"  Flow done — {len(event.trace.steps)} steps")
     print()
 
@@ -65,7 +65,7 @@ async def main():
     for event in flow.iter_sync(state2):
         if event.type == "step_end":
             print(f"  Completed: {event.step_name}")
-        elif event.type == "flow_end":
+        elif event.type == "flow_end" and event.trace is not None:
             print(f"  Total duration: {event.trace.total_duration:.4f}s")
     print()
 

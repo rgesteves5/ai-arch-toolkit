@@ -5,6 +5,8 @@ failures (rate limits, 5xx errors). The LLM retries transparently —
 you don't need to write retry loops yourself.
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM
 from ai_arch_toolkit.core import RetryConfig
 

@@ -4,6 +4,8 @@ Minimal starting point: create an LLM, send a single prompt, and
 inspect the response text and token usage.
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM
 
 llm = LLM("gpt-4.1-mini")

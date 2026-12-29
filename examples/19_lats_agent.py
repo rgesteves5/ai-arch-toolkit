@@ -7,6 +7,8 @@ Low-scoring rollouts trigger reflection to guide future attempts.
 Best for tasks where trial-and-error with learning is valuable.
 """
 
+from __future__ import annotations
+
 from ai_arch_toolkit import LLM, State, ToolGroup
 from ai_arch_toolkit.toolkit.agents import lats_flow, lats_initial_state
 from ai_arch_toolkit.toolkit.tools import math_eval, wiki_search

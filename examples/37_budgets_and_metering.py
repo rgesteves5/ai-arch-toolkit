@@ -58,7 +58,8 @@ async def scenario_measure_only(llm: LLM) -> None:
     )
     result = await flow.run(State())
 
-    report: BudgetReport = result.meter  # the authoritative view of what the run consumed
+    report = result.meter  # the authoritative view of what the run consumed
+    assert report is not None  # a flow always meters its run
     print(f"  llm_calls = {report.llm_calls}   total_tokens = {report.total_tokens}")
     print(f"  cost = ${result.total_cost:.6f}   usage = {result.usage}")
     print(f"  cost_uncertain = {report.cost_uncertain}  (True if a call couldn't be priced)")
@@ -76,6 +77,7 @@ async def scenario_enforce(llm: LLM) -> None:
     result = await flow.run(State())  # returns normally — a denial does NOT raise inside a flow
 
     report = result.meter
+    assert report is not None
     print(f"  ran {report.llm_calls} call(s), then the cap stopped the run")
     print(f"  over_budget = {report.over_budget}   breached = {report.breached}")
     print(f"  'budget_exceeded' in result.results = {'budget_exceeded' in result.results}")
@@ -89,7 +91,8 @@ async def scenario_per_run(llm: LLM) -> None:
     print(f"  max_llm_calls=0 -> budget_exceeded: {'budget_exceeded' in tight.results}")
 
     loose = await flow.run(State(), budget_policy=BudgetPolicy(max_llm_calls=5))
-    print(f"  max_llm_calls=5 -> ran {loose.meter.llm_calls} call(s)")
+    ran = loose.meter.llm_calls if loose.meter is not None else 0
+    print(f"  max_llm_calls=5 -> ran {ran} call(s)")
 
 
 async def scenario_budget_scope(llm: LLM) -> None:
