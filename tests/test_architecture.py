@@ -22,10 +22,13 @@ def imported_modules(source: str, package: str) -> list[str]:
 
 
 def forbidden_toolkit_imports(source: str, package: str) -> list[str]:
+    """The toolkit modules a core module imports, the top package included: it re-exports the
+    toolkit, so ``from ai_arch_toolkit import Agent`` and ``from .. import toolkit`` reach it."""
     return [
         name
         for name in imported_modules(source, package)
-        if name == "ai_arch_toolkit.toolkit" or name.startswith("ai_arch_toolkit.toolkit.")
+        if name in ("ai_arch_toolkit", "ai_arch_toolkit.toolkit")
+        or name.startswith("ai_arch_toolkit.toolkit.")
     ]
 
 
@@ -44,6 +47,10 @@ def test_import_boundary_detector_rejects_absolute_and_relative_imports() -> Non
         "from ai_arch_toolkit.toolkit.budget import BudgetPolicy", "ai_arch_toolkit.core"
     )
     assert forbidden_toolkit_imports("from ..toolkit import budget", "ai_arch_toolkit.core")
+    assert forbidden_toolkit_imports("from ai_arch_toolkit import Agent", "ai_arch_toolkit.core")
+    assert forbidden_toolkit_imports("from .. import toolkit", "ai_arch_toolkit.core")
+    assert forbidden_toolkit_imports("import ai_arch_toolkit", "ai_arch_toolkit.core")
+    assert not forbidden_toolkit_imports("from .. import _sync", "ai_arch_toolkit.core.graph")
     assert not forbidden_toolkit_imports("from ._response import Usage", "ai_arch_toolkit.core")
 
 
