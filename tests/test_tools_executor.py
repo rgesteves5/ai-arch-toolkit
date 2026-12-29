@@ -538,3 +538,14 @@ class TestAGroupInAList:
         response = Response(text="", tool_calls=(ToolCall(id="1", name="ping", input={}),))
         assert run_tools_sync(response, self._tools())[0]["content"] == "pong"
         assert (await run_tools(response, self._tools()))[0]["content"] == "pong"
+
+
+def test_the_sync_path_logs_that_it_could_not_ask_an_async_handler(caplog) -> None:
+    async def approve(_request):
+        return ApprovalDecision.approve()
+
+    tc = ToolCall(id="tc_1", name="dangerous_echo", input={"command": "echo ok"})
+    result = execute_tool(tc, [dangerous_echo], approval_handler=approve)
+
+    assert result.error is not None and result.error.type == "approval_denied"
+    assert "cannot await approval handler" in caplog.text and "async_execute" in caplog.text

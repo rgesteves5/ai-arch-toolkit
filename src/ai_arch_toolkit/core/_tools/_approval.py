@@ -285,7 +285,9 @@ def resolve_approval_sync(
     if inspect.isawaitable(decision):
         if inspect.iscoroutine(decision):
             decision.close()
-        return ApprovalDecision.deny(reason="Synchronous execution cannot await approval handler")
+        reason = "Synchronous execution cannot await approval handler"
+        logger.warning("tool %r denied: %s; call async_execute", request.tool_name, reason)
+        return ApprovalDecision.deny(reason=reason)
     return _decided(request, decision)
 
 
