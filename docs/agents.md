@@ -384,6 +384,8 @@ strategy:
   max_iterations: 6
   parallel_tool_calls: false
 
+model: { provider: anthropic, model: claude-haiku-4-5, temperature: 0 }
+
 prompts:
   system_manifest: ../prompts/support.prompt.yaml
 
@@ -393,12 +395,17 @@ limits:
   max_cost: 0.25
   reserve: strict
 
+profiles:
+  production:
+    limits: { max_cost: 0.10 }
+
 override_policy:
   allow: [model.model, model.temperature, limits.timeout_seconds]
   deny: [strategy, prompts, tools]
 ```
 
 ```python
+from ai_arch_toolkit import LLM
 from ai_arch_toolkit.toolkit.agents import Agent, load_agent_manifest
 
 manifest = load_agent_manifest(
@@ -408,6 +415,7 @@ manifest = load_agent_manifest(
     allowed_roots=(project_config_root,),
 )
 spec = manifest.reasoning_spec(system=rendered_system, output_schema=Answer)
+llm = LLM(**manifest.data["model"])  # the application builds the model
 result = await Agent(spec, llm, tools).run(
     rendered_user,
     budget_policy=manifest.budget_policy(),
@@ -436,10 +444,11 @@ A manifest's shape is declared once, and the loader checks every file against
 it. A wrong type or an unknown field fails with its path
 (`strategy.max_iterations must be a positive integer`, `unknown fields:
 'stratgey' (did you mean 'strategy'?)`), and a `null` value means the field is
-not set. The same declaration is packaged as a JSON Schema,
-`ai_arch_toolkit/toolkit/agents/schemas/agent-manifest-v1.schema.json`, for
-editors and other tools. JSON cannot tell `1` from `1.0`, so only the loader
-refuses an integer written as `1.0`.
+not set. `version`, `extends`, `profiles`, a profile, a phase, and the lists inside
+`override_policy` and `request_variables` take no `null`: leave them out. The same declaration is
+packaged as a JSON Schema, `ai_arch_toolkit/toolkit/agents/schemas/agent-manifest-v1.schema.json`,
+for editors and other tools. JSON cannot tell `1` from `1.0`, so only the loader refuses an integer
+written as `1.0`.
 
 ### Per-phase prompts and models: `strategy.phases`
 
@@ -485,14 +494,19 @@ from ai_arch_toolkit.toolkit.agents import agent_from_manifest
 
 agent = agent_from_manifest(
     manifest, llm, tools,
-    llm_factory=lambda phase, cfg: LLM(cfg["model"]),   # app-owned resolution
+    llm_factory=lambda phase, cfg: LLM(**cfg),   # app-owned resolution
 )
 ```
 
+`LLM(**cfg)` keeps the provider, address, temperature and `max_tokens` of the file. When a file
+uses them, leave out `profile`, a name for the application's own use that an `LLM` ignores
+with a warning, and the fields that are `null`, which an `LLM` does not take.
+
 `llm_factory(phase, model_config)` runs once per declared phase model and binds
 the result as the canonical `<phase>_llm` dep. An explicit `deps` entry for a
-phase wins over the factory; a declared model with neither is an error — a
-manifest's model choice must not be silently ignored.
+phase wins over the factory; a declared phase model with neither is an error.
+The top-level `model` stays the application's: `agent_from_manifest` does not
+apply it. Read `manifest.data["model"]` and build the default `LLM` from it.
 
 Validate manifests statically in CI — registry-aware checks (strategy name,
 phase names, knob names and values) on top of the loader's shape checks:
@@ -514,12 +528,11 @@ the base one, or the one `--profile NAME` selects, so run it for the base and fo
 each profile — against the strategy registry of the `ai-arch` process: the
 strategy name, the declared phases, a phase `model` only where the strategy takes
 that `<phase>_llm`, and knob names and values, phase prompts included. That registry
-holds only the built-in strategies, so a manifest naming a strategy your
-application registers fails with `unknown strategy`; check it where the strategy
-is registered — `agent_from_manifest` runs its knob and dep checks when it builds
-the agent. `validate` does not check what the application resolves at run time —
-model ids and providers, tools, output schemas, `llm_kwargs`, deps — and only
-fingerprints the files under `prompts` and `tools.manifest`
+holds the built-in strategies and those that the modules named with `--import`
+register; any other name fails with `unknown strategy`. `agent_from_manifest`
+runs the knob checks too, and the dep checks, when it builds the agent. `validate` does not check
+what the application resolves at run time — model ids and providers, tools, output schemas,
+`llm_kwargs`, deps — and only fingerprints the files under `prompts` and `tools.manifest`
 (`ai-arch prompt validate` checks a prompt manifest); it takes no overrides.
 
 ## Escape hatch: `Agent.from_flow`
