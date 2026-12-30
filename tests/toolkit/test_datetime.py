@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
+from unittest.mock import patch
 
 import pytest
 
@@ -47,6 +49,14 @@ class TestDateAddLimits:
         assert "from -3652058 to 3652058" in result.error.message
 
 
+@pytest.fixture
+def fixed_clock():
+    instant = datetime(2026, 1, 15, 2, 30, tzinfo=UTC)
+    with patch("ai_arch_toolkit.toolkit.tools._datetime.datetime", wraps=datetime) as clock:
+        clock.now.side_effect = instant.astimezone
+        yield
+
+
 class TestDatetimeNow:
     def test_utc_default(self):
         result = datetime_now()
@@ -56,14 +66,13 @@ class TestDatetimeNow:
         result = datetime_now("UTC")
         assert "UTC" in result
 
-    def test_named_timezone(self):
-        result = datetime_now("America/New_York")
-        # Should contain a day name in parentheses
-        assert re.search(r"\(\w+\)$", result)
+    def test_named_timezone(self, fixed_clock):
+        day = datetime(2026, 1, 14).strftime("%A")
+        assert datetime_now("America/New_York") == f"2026-01-14 21:30:00 EST ({day})"
 
-    def test_case_insensitive(self):
-        result = datetime_now("asia/tokyo")
-        assert "JST" in result or "Asia/Tokyo" in result or "20" in result
+    def test_case_insensitive(self, fixed_clock):
+        day = datetime(2026, 1, 15).strftime("%A")
+        assert datetime_now("asia/tokyo") == f"2026-01-15 11:30:00 JST ({day})"
 
     def test_unknown_timezone(self):
         with pytest.raises(ToolFailure) as caught:
@@ -79,10 +88,9 @@ class TestDatetimeNow:
 
 
 class TestTimezoneConvert:
-    def test_hhmm_format(self):
+    def test_hhmm_format(self, fixed_clock):
         result = timezone_convert("12:00", "America/New_York", "Europe/London")
-        assert "12:00" in result
-        assert "→" in result or "->" in result or "New_York" in result
+        assert result == "2026-01-14 12:00 EST → 2026-01-14 17:00 GMT"
 
     def test_full_datetime_format(self):
         result = timezone_convert("2026-01-15 09:00", "UTC", "Asia/Tokyo")

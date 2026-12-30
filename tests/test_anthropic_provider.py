@@ -875,11 +875,16 @@ class TestAnthropicProviderNetworkErrors:
 class TestAnthropicProviderLifecycle:
     async def test_close(self):
         provider = AnthropicProvider("claude-sonnet-4-6", "test-key")
+        client = provider._client
+        assert not client.is_closed()
         await provider.close()
+        assert client.is_closed()
 
     async def test_context_manager(self):
         async with AnthropicProvider("claude-sonnet-4-6", "test-key") as provider:
-            assert provider._client is not None
+            client = provider._client
+            assert not client.is_closed()
+        assert client.is_closed()
 
 
 def _message_start(usage: sdk_types.Usage | None = None) -> sdk_types.RawMessageStartEvent:
