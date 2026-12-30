@@ -69,6 +69,7 @@ class TestHeadings:
             page_html("<p>A.</p>", heading(2, "One"), "<p>B.</p>", heading(3, "Two"))
         )
 
+        assert [(h.level, h.title) for h in converted.headings] == [(2, "One"), (3, "Two")]
         for found in converted.headings:
             assert converted.text[found.start :].startswith("#" * found.level + " " + found.title)
 

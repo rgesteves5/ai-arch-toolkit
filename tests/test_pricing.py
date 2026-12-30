@@ -6,6 +6,7 @@ import threading
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -165,7 +166,9 @@ class TestPricingRegistryGet:
             "grok-build-latest": "grok-4.5",
         }
         for alias, canonical in aliases.items():
-            assert pricing.get(alias) == pricing.get(canonical)
+            expected = pricing.get(canonical)
+            assert expected is not None
+            assert pricing.get(alias) == expected
 
     def test_gpt56_tier_prices(self):
         expected = {
@@ -903,7 +906,12 @@ class TestPricingCache:
 
     def test_cache_returns_consistent_results(self):
         reg = PricingRegistry()
-        assert reg.get("claude-sonnet-4-6-20260101") is reg.get("claude-sonnet-4-6-20260101")
+        model = "claude-sonnet-4-6-20260101"
+        with patch.object(_pricing, "lookup", wraps=_pricing.lookup) as lookup:
+            first = reg.get(model)
+            assert first is not None
+            assert reg.get(model) == first
+            assert lookup.call_count == 1
 
     def test_cache_invalidates_on_register_and_unregister(self):
         reg = PricingRegistry()

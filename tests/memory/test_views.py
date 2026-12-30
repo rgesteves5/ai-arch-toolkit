@@ -90,8 +90,7 @@ class TestSimilarityView:
         await store.add(make_node(id="n2", type="fact", content={"text": "java coding"}))
         view = SimilarityView(store, node_type="fact")
         results = await view.similar_to("n1")
-        # Should not include n1 itself
-        assert all(r.node.id != "n1" for r in results)
+        assert [r.node.id for r in results] == ["n2"]
 
 
 class TestRelationalView:

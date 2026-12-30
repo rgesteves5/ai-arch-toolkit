@@ -54,8 +54,11 @@ class TestSelfDiscoveryFlow:
         state = State(operational=self_discovery_initial_state("task"))
         await flow.run(state)
 
-        # Should work with custom modules — just verify no errors
-        assert state.get("answer") is not None
+        selection = llm.complete.await_args_list[0].args[0][0]["content"]
+        assert selection.split("Available modules:\n")[-1].splitlines() == [
+            f"- {module}" for module in custom
+        ]
+        assert state.get("answer") == "done"
 
 
 class TestSelfDiscoveryInitialState:

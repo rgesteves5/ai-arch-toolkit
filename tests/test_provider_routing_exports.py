@@ -9,16 +9,30 @@ from ai_arch_toolkit.core import MODEL_IDS, MODEL_PREFIXES, is_local_url, resolv
 
 
 def test_every_prefix_routes_to_its_provider() -> None:
-    for prefix, provider in MODEL_PREFIXES.items():
+    expected = {
+        "claude-": "anthropic",
+        "gpt-": "openai",
+        "chat-": "openai",
+        "chatgpt-image-": "openai",
+        "o1-": "openai",
+        "o3-": "openai",
+        "o4-": "openai",
+        "grok-": "xai",
+        "gemini-": "gemini",
+        "muse-spark-": "meta",
+        "muse-wonder-": "meta",
+        "muse-ember-": "meta",
+        "muse-image-": "meta",
+    }
+    for prefix, provider in expected.items():
         assert resolve_provider_name(f"{prefix}x") == provider
-    for model, provider in MODEL_IDS.items():
-        assert resolve_provider_name(model) == provider
+    for model in ("o1", "o3", "o4"):
+        assert resolve_provider_name(model) == "openai"
+    assert expected == MODEL_PREFIXES
 
 
 def test_the_table_has_every_family_the_registry_routes() -> None:
-    assert MODEL_PREFIXES["muse-spark-"] == "meta"
-    assert MODEL_PREFIXES["muse-wonder-"] == MODEL_PREFIXES["muse-ember-"] == "meta"
-    assert MODEL_PREFIXES["claude-"] == "anthropic"
+    assert MODEL_IDS == {"o1": "openai", "o3": "openai", "o4": "openai"}
     assert set(MODEL_PREFIXES.values()) == {"anthropic", "openai", "xai", "gemini", "meta"}
 
 
