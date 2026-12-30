@@ -275,8 +275,8 @@ class SyncAgentExecution:
 
     Behaves like :class:`~ai_arch_toolkit.toolkit.flow.SyncFlowExecution`: nothing runs until the
     first event is requested, ``result`` is ``None`` until the run's ``flow_end`` has been
-    received, and a ``break`` does not stop a run that is still referenced — :meth:`close` or
-    ``with`` does.
+    received, and a ``break`` does not stop a run that is still referenced — :meth:`close`,
+    ``with``, or letting it go does.
     """
 
     __slots__ = ("_execution", "_result")

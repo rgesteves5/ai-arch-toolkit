@@ -82,6 +82,21 @@ class TestTracingMiddlewareWithOtel:
         span.set_attribute.assert_any_call("llm.output_tokens", 20)
         span.end.assert_called_once()
 
+    @pytest.mark.parametrize(("cost", "said"), [(None, {}), (0.0, {0.0}), (0.3, {0.3})])
+    @patch("ai_arch_toolkit.core._telemetry._HAS_OTEL", True)
+    @patch("ai_arch_toolkit.core._telemetry.trace", create=True)
+    def test_an_unknown_cost_is_left_out_of_the_span(self, mock_trace, cost, said):
+        span = mock_trace.get_tracer.return_value.start_span.return_value
+        mw = TracingMiddleware()
+        request = _make_request()
+
+        mw.before(request)
+        mw.after(request, _make_response(cost=cost))
+
+        attributes = [call.args for call in span.set_attribute.call_args_list]
+        assert {value for name, value in attributes if name == "llm.cost"} == set(said)
+        assert ("llm.input_tokens", 10) in attributes
+
     @patch("ai_arch_toolkit.core._telemetry._HAS_OTEL", True)
     @patch("ai_arch_toolkit.core._telemetry.trace", create=True)
     async def test_a_failed_call_ends_its_span_too(self, mock_trace):

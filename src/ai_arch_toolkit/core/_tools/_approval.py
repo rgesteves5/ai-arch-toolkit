@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from ai_arch_toolkit.core._redaction import redacted_traceback
 from ai_arch_toolkit.core._response import ToolCall
 from ai_arch_toolkit.core._tools._definition import RiskLevel, ToolDefinition, ToolPreview
 from ai_arch_toolkit.core._tools._result import line_cut
@@ -236,7 +237,9 @@ def _answer(tool_call: ToolCall, running: concurrent.futures.Future[object]) -> 
         raise error
     if error is not None:
         logger.warning(
-            "preview of tool %r raised; showing its arguments", tool_call.name, exc_info=error
+            "preview of tool %r raised; showing its arguments\n%s",
+            tool_call.name,
+            redacted_traceback(error),
         )
         return _arguments_preview(tool_call)
     text = running.result()
@@ -285,7 +288,9 @@ def resolve_approval_sync(
     if inspect.isawaitable(decision):
         if inspect.iscoroutine(decision):
             decision.close()
-        return ApprovalDecision.deny(reason="Synchronous execution cannot await approval handler")
+        reason = "Synchronous execution cannot await approval handler"
+        logger.warning("tool %r denied: %s; call async_execute", request.tool_name, reason)
+        return ApprovalDecision.deny(reason=reason)
     return _decided(request, decision)
 
 

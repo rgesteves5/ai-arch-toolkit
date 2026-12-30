@@ -10,7 +10,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from ai_arch_toolkit.core._model_id import lookup
+from ai_arch_toolkit.core._model_id import family, lookup
 
 if TYPE_CHECKING:
     from ai_arch_toolkit.core._providers._base import BaseProvider
@@ -48,6 +48,10 @@ _MODEL_IDS: dict[str, str] = {
     "o3": "openai",
     "o4": "openai",
 }
+
+# Open-weight families whose name starts like a hosted one: OpenAI's API does not serve gpt-oss,
+# which people run on OpenAI-compatible servers of their own.
+_OPEN_WEIGHTS: dict[str, str] = {"gpt-oss": "openai"}
 
 # Derived from the routing table so it can never drift from what create_provider builds.
 _PROVIDER_NAMES: frozenset[str] = frozenset(_MODEL_PREFIXES.values())
@@ -87,6 +91,11 @@ def _match_provider(model: str) -> str | None:
     """Map a model id to a provider name by its id or family, or None."""
     found = lookup(model, _MODEL_IDS, _MODEL_PREFIXES)
     return found.value if found is not None else None
+
+
+def is_open_weight(model: str) -> bool:
+    """Whether ``model``, whose name routes to a hosted provider, runs on servers people keep."""
+    return family(model, _OPEN_WEIGHTS) is not None
 
 
 def _unknown_model_error(model: str) -> ValueError:

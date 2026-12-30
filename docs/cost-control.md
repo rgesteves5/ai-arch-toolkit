@@ -183,6 +183,37 @@ It is checked when the step ends. A step that spent more returns an error instea
 with `cost_exceeded` in the trace, and is not retried. To stop the spending itself, use a run
 budget.
 
+A failed call that may have been billed counts at its worst case ([Failed calls](#failed-calls)):
+one that a timeout stopped, a server error of OpenAI, or an answer from Claude that was cut in the
+middle. One such call, with 4,096 output tokens at $15 per million, counts $0.06, and more with a
+larger `max_tokens`. Leave room for it in the limit of a step that has a fallback, or lower
+`max_tokens`. A cost that nobody can bound, such as a provider's web search, refuses the step's own
+answer, but not the answer of a fallback that ran after an error or a timeout.
+
+A step can also pay for something the meter does not see, such as a service it calls over HTTP. Write
+that price on the result:
+
+```python
+async def lookup(snap: StateSnapshot) -> Result:
+    page = await paid_service(snap["query"])  # $0.01, which the meter does not see
+    response = await llm.complete(f"Summarise: {page}")  # measured, so its cost is not written
+    return Result(value=response.text, cost=0.01)
+```
+
+The limit counts what the meter measured in the step plus every cost written on a result, by each
+attempt and by the fallback. It makes no difference how an attempt ended. If a model call of $0.10
+fails and the next attempt pays a service $0.10, the step has spent $0.20.
+
+- **Do not write what the meter measured**, such as `response.cost`. It would count twice.
+- **Return a failure that was paid for, do not raise it:** `Result(error="...", cost=0.01)`. An
+  exception carries no cost, and neither does an attempt that timed out.
+- **Write an amount of money.** Under a limit, `None`, a negative number, NaN or infinity refuses the
+  step, because nobody can tell what it spent. Costs are added exactly, so $0.10 and $0.20 fit a
+  limit of $0.30.
+- **Only the limit of the step that wrote it counts it.** A run budget and `result.total_cost` do not,
+  and neither does the limit of an outer step that runs the whole flow. When those must count a
+  service, make it a [paid tool](#paid-tools).
+
 ## Budgets outside a flow
 
 `budget_scope` puts a budget around any LLM or tool calls. There is no run here to absorb a denial,
@@ -297,8 +328,9 @@ result = await agent.run(task, config=config)
   execution, is billed outside the token counts, so its cost is unknown. Under a `max_cost`, the
   default `unpriced="fail_closed"` stops the run after such a call, and a strict budget refuses it
   before sending. `unpriced="allow"` lets the run go on with a cost that undercounts.
-- **The Batch API is not metered.** Under an enforcing budget, `batch_*` calls are refused unless
-  `RunConfig(allow_unmetered_batch=True)`.
+- **The Batch API is not metered.** Under a budget, the run's own or a `SharedBudget`, sending a
+  batch is refused unless `RunConfig(allow_unmetered_batch=True)`. Reading its status and its
+  results never is.
 - **The price table is maintained by hand.** It ships in the package (`_default_pricing.toml`).
   Register your own rates with `pricing.register()`, or load a file with `pricing.load()`.
   When the provider reports a call's cost itself, as xAI does, that amount is used.

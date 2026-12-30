@@ -17,6 +17,7 @@ from ai_arch_toolkit.core import (
     OperationRequest,
     Response,
     RunConfig,
+    ToolCall,
     Usage,
     cache,
     document,
@@ -27,6 +28,7 @@ from ai_arch_toolkit.core._content import CachePart
 from ai_arch_toolkit.core._input_bound import UNREAD_MEDIA_TOKENS, media_tokens, text_tokens
 from ai_arch_toolkit.core._metering._worst_case import worst_case
 from ai_arch_toolkit.core._pricing import PricingRegistry
+from ai_arch_toolkit.core._response import UnreadInput
 from ai_arch_toolkit.toolkit.budget import BudgetController, BudgetPolicy, SharedBudget
 from tests.fake_provider import MODEL, fake_llm
 
@@ -182,6 +184,22 @@ async def test_a_turn_replayed_from_the_sdks_object_is_not_measured_as_text() ->
     with MeterScope(RunConfig(controller=budget)):
         await llm.complete([user("a"), turn, user("b")])
     assert provider.calls == 1
+
+
+async def test_the_text_of_an_input_that_could_not_be_read_is_held() -> None:
+    """Its printed form hides the text (a trace), and the next request still sends all of it."""
+    llm, provider = fake_llm("never sent", max_tokens=1)
+    call = ToolCall(id="c", name="save", input=UnreadInput(_raw='{"digits": "' + "7 1 " * 10_000))
+    turn = Response(text="", tool_calls=(call,)).to_message()
+    policy = BudgetPolicy(max_input_tokens=15_000, reserve="strict")
+
+    with (
+        pytest.raises(AdmissionDenied),
+        MeterScope(RunConfig(controller=BudgetController(policy))),
+    ):
+        await llm.complete([user("go"), turn])
+
+    assert provider.calls == 0
 
 
 def _facts(**facts: object) -> OperationRequest:

@@ -13,13 +13,14 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from ai_arch_toolkit.core._exceptions import error_text
 from ai_arch_toolkit.core._metering._admission import AdmissionDenied
 from ai_arch_toolkit.core._metering._cost import Cost
 from ai_arch_toolkit.core._metering._money import Money
 from ai_arch_toolkit.core._metering._operation import MeterOperation, OperationRequest
 from ai_arch_toolkit.core._metering._scope import current_meter, current_span_id
 from ai_arch_toolkit.core._pricing import pricing
-from ai_arch_toolkit.core._redaction import Redactor
+from ai_arch_toolkit.core._redaction import Redactor, redacted_traceback
 from ai_arch_toolkit.core._response import ToolCall, Usage
 from ai_arch_toolkit.core._sync import _run_sync
 from ai_arch_toolkit.core._tools._approval import ApprovalHandler
@@ -306,7 +307,7 @@ def _result_from_exception(tool_name: str, exc: Exception, redactor: Redactor) -
     hidden): the agent still sees useful messages like "backend down", but secret-shaped
     substrings are stripped.
     """
-    message = redactor.redact_text(str(exc))
+    message = redactor.redact_text(error_text(exc))  # a TimeoutError says nothing by itself
     if isinstance(exc, ToolFailure):  # the tool said what happened (D37, D42)
         details = {**redactor.redact(exc.error.details), "tool_name": tool_name}
         return ToolResult(ok=False, error=replace(exc.error, message=message, details=details))
@@ -316,6 +317,21 @@ def _result_from_exception(tool_name: str, exc: Exception, redactor: Redactor) -
         retryable=True,
         details={"tool_name": tool_name, "exception_type": type(exc).__name__},
     )
+
+
+def _gate_raised(
+    exc: Exception, gate: ToolGate, call: ToolCall, audit: dict[str, Any], redactor: Redactor
+) -> ToolResult:
+    """The result of a call whose gate, or the approval handler it asks, raised or answered what
+    is no decision: the tool does not run, and the crash is logged, for the app has a mistake.
+
+    A budget denial (a handler may ask an LLM) is terminal, as in :func:`_failed`: it propagates.
+    """
+    if isinstance(exc, AdmissionDenied):
+        raise exc
+    crash = redacted_traceback(exc, redactor)
+    logger.warning("tool %r did not run: %s raised\n%s", call.name, type(gate).__name__, crash)
+    return _with_audit(_result_from_exception(call.name, exc, redactor), audit, redactor)
 
 
 def _with_audit(result: ToolResult, audit: dict[str, Any], redactor: Redactor) -> ToolResult:
@@ -455,8 +471,11 @@ def _admit_sync(
         return _validation_failure(tool_call, error, {}, redactor)
     audit: dict[str, Any] = {}
     for gate in gates:
-        decision = gate.check_sync(ExecutionContext(definition=definition, tool_call=current))
-        step = _apply(decision, definition, current, audit, redactor)
+        try:
+            decision = gate.check_sync(ExecutionContext(definition=definition, tool_call=current))
+            step = _apply(decision, definition, current, audit, redactor)
+        except Exception as exc:
+            return _gate_raised(exc, gate, current, audit, redactor)
         if isinstance(step, ToolResult):
             return step
         current, audit = step
@@ -476,8 +495,11 @@ async def _admit(
         return _validation_failure(tool_call, error, {}, redactor)
     audit: dict[str, Any] = {}
     for gate in gates:
-        decision = await gate.check(ExecutionContext(definition=definition, tool_call=current))
-        step = _apply(decision, definition, current, audit, redactor)
+        try:
+            decision = await gate.check(ExecutionContext(definition=definition, tool_call=current))
+            step = _apply(decision, definition, current, audit, redactor)
+        except Exception as exc:
+            return _gate_raised(exc, gate, current, audit, redactor)
         if isinstance(step, ToolResult):
             return step
         current, audit = step

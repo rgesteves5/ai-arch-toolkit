@@ -105,7 +105,7 @@ def _load_prompt_path(
         policy=ResourcePolicy(allowed_roots=(manifest_path.parent,))
     )
     return _load_prompt(
-        manifest_path,
+        Path(path),
         resolver=active_resolver,
         knowledge=knowledge,
         stack=(),
@@ -158,6 +158,10 @@ def _load_prompt(
     and a cycle through it would have been refused the first time.
     """
     canonical = path.expanduser().resolve()
+    try:
+        resolver.policy.check_path(path)  # as it is written: ``canonical`` has no links left
+    except ResourceError as exc:
+        raise PromptLoadError(f"could not load prompt manifest {canonical}: {exc}") from exc
     done = loaded.get(canonical)
     if done is not None:
         if len(stack) + done[1] >= max_include_depth:
@@ -171,7 +175,7 @@ def _load_prompt(
 
     def load(value: str) -> PromptTemplate:
         nonlocal levels
-        child = _relative_path(canonical, value).expanduser().resolve()
+        child = _relative_path(canonical, value)
         template = _load_prompt(
             child,
             resolver=resolver,
@@ -180,7 +184,7 @@ def _load_prompt(
             max_include_depth=max_include_depth,
             loaded=loaded,
         )
-        levels = max(levels, 1 + loaded[child][1])
+        levels = max(levels, 1 + loaded[child.resolve()][1])
         return template
 
     extends = data.get("extends")

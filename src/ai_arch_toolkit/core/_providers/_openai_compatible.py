@@ -16,6 +16,7 @@ import dataclasses
 import io
 import json
 import logging
+import re
 import warnings
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from typing import Any, Literal, cast, get_args
@@ -67,8 +68,10 @@ from ai_arch_toolkit.core._response import (
     Usage,
     _uncached_input_tokens,
 )
+from ai_arch_toolkit.core._stream_lifecycle import close_async
 
 with require_sdk("openai"):
+    import httpx2  # the openai SDK's transport
     import openai
     from openai.lib.streaming.chat import ChatCompletionStreamState
     from openai.types.chat import (
@@ -325,9 +328,17 @@ def _parse_sdk_response(
     if reasoning := _reasoning_text(message):
         thinking = (ThinkingBlock(text=reasoning),)
 
+    calls = message.tool_calls or []
+    # An answer that a limit or a content filter stopped may end inside its last call.
+    stopped = choice.finish_reason in ("length", "content_filter")
+    unfinished = calls[-1] if calls and stopped else None
     tool_calls = tuple(
-        ToolCall(id=tc.id, name=tc.function.name, input=parse_tool_args(tc.function.arguments))
-        for tc in message.tool_calls or []
+        ToolCall(
+            id=tc.id,
+            name=tc.function.name,
+            input=parse_tool_args(tc.function.arguments, cut=tc is unfinished),
+        )
+        for tc in calls
     )
     return Response(
         text=text.strip(),
@@ -406,42 +417,43 @@ async def batch_status(client: openai.AsyncOpenAI, batch_id: str) -> str:
     return batch.status
 
 
-async def batch_output(
-    client: openai.AsyncOpenAI, batch_id: str
-) -> tuple[str, list[dict[str, Any]]]:
-    """The batch's endpoint and the entries of its output file and of its error file, which holds
+async def batch_output(client: openai.AsyncOpenAI, batch_id: str) -> tuple[str, list[str]]:
+    """The batch's endpoint and the lines of its output file and of its error file, which holds
     the requests that failed or expired (none before it has one;
     https://developers.openai.com/api/docs/guides/batch)."""
     batch = await client.batches.retrieve(batch_id)
     if batch.errors is not None and batch.errors.data:
         logger.warning("batch %s was refused: %s", batch_id, batch.errors.data)
-    entries: list[dict[str, Any]] = []
+    elif not (batch.output_file_id or batch.error_file_id):
+        logger.warning("batch %s has no results: its status is %s", batch_id, batch.status)
+    lines: list[str] = []
     for file_id in (batch.output_file_id, batch.error_file_id):
         if file_id:
             content = await client.files.content(file_id)
-            entries += [json.loads(line) for line in content.text.splitlines() if line.strip()]
-    return batch.endpoint, entries
+            # Not splitlines(): an answer may hold U+2028 or U+0085, which JSON does not escape.
+            lines += [line for line in content.text.split("\n") if line.strip()]
+    return batch.endpoint, lines
 
 
 def batch_results(
-    entries: list[dict[str, Any]], parse: Callable[[dict[str, Any]], Response]
+    lines: list[str], parse: Callable[[dict[str, Any]], Response]
 ) -> list[BatchResult]:
-    """One result per output entry: its error, or its body read by ``parse``."""
-    return [_batch_result(entry, parse) for entry in entries]
+    """One result per output line: its error, or its body read by ``parse``."""
+    return [_batch_result(line, parse) for line in lines]
 
 
-def _batch_result(
-    entry: dict[str, Any], parse: Callable[[dict[str, Any]], Response]
-) -> BatchResult:
-    """A failed request, or one whose answer cannot be read, is its own error: never the
-    batch's."""
-    custom_id = entry.get("custom_id", "")
-    body = (entry.get("response") or {}).get("body") or {}
-    if error := entry.get("error") or body.get("error"):
-        return BatchResult(custom_id=custom_id, error=str(error))
-    if not body:
-        return BatchResult(custom_id=custom_id, error="empty response")
+def _batch_result(line: str, parse: Callable[[dict[str, Any]], Response]) -> BatchResult:
+    """A failed request, or a line that cannot be read, is its own error: never the batch's.
+    A line that is not JSON has no id to give."""
+    custom_id = ""
     try:
+        entry = json.loads(line)
+        custom_id = entry.get("custom_id", "")
+        body = (entry.get("response") or {}).get("body") or {}
+        if error := entry.get("error") or body.get("error"):
+            return BatchResult(custom_id=custom_id, error=str(error))
+        if not body:
+            return BatchResult(custom_id=custom_id, error="empty response")
         return BatchResult(custom_id=custom_id, response=parse(body))
     except Exception as unread:
         return BatchResult(custom_id=custom_id, error=f"unreadable response: {unread}")
@@ -461,6 +473,46 @@ def chat_batch_response(body: dict[str, Any], model: str) -> Response:
 # ---------------------------------------------------------------------------
 # Provider
 # ---------------------------------------------------------------------------
+
+
+class _Body(httpx2.AsyncByteStream):
+    """The body of a streamed answer, which notes the ``[DONE]`` that closes it: the SDK stops
+    there and does not say so. A compressed body cannot be read here, so it counts as closed."""
+
+    _MARK = re.compile(rb"[\r\n]data: ?\[DONE\]")
+
+    def __init__(self, response: httpx2.Response) -> None:
+        self._stream = cast("httpx2.AsyncByteStream", response.stream)
+        codings = response.headers.get("content-encoding", "").lower().split(",")
+        self.closed_by_mark = any(coding.strip() not in ("", "identity") for coding in codings)
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        end = b"\n"  # the body begins a line; a piece may not
+        pieces = aiter(self._stream)
+        try:
+            async for piece in pieces:
+                end += piece
+                self.closed_by_mark = self.closed_by_mark or self._MARK.search(end) is not None
+                end = end[-len(b"\ndata: [DONE]") :]  # the mark may come in two pieces
+                yield piece
+        finally:
+            await close_async(pieces)
+
+    async def aclose(self) -> None:
+        await self._stream.aclose()
+
+
+def _is_whole(final: ChatCompletion, *, counted: bool) -> bool:
+    """Whether a stream without ``[DONE]``, which some servers leave out, gave the whole answer:
+    it has a finish reason, or its last chunk ``counted`` the tokens of what came before (a text, a
+    tool call, a refusal or thinking)."""
+    if any(choice.finish_reason for choice in final.choices):
+        return True
+    said = [choice.message for choice in final.choices]
+    return counted and any(
+        message.content or message.tool_calls or message.refusal or _reasoning_text(message)
+        for message in said
+    )
 
 
 class OpenAICompatibleProvider(
@@ -551,16 +603,20 @@ class OpenAICompatibleProvider(
             "stream_options": {"include_usage": True},
         }
         stream = await self._client.chat.completions.create(**streaming)
-        received = False
+        body = stream.response.stream = _Body(stream.response)
+        received = counted = False
         calls = CallPieces()
         async with stream:
             async for chunk in stream:
                 received = True
+                counted = chunk.usage is not None and not chunk.choices
                 snapshot.handle_chunk(chunk)
                 for event in _chunk_events(chunk, calls):
                     yield event
         if received:
-            yield Done(snapshot.current_completion_snapshot)
+            final = snapshot.current_completion_snapshot
+            if body.closed_by_mark or _is_whole(final, counted=counted):
+                yield Done(final)
 
     def assemble(self, final: ChatCompletion, prepared: Prepared[Params]) -> Response:
         return _parse_sdk_response(final, self._model, output_schema=prepared.output_schema)
@@ -603,8 +659,8 @@ class OpenAICompatibleProvider(
     async def batch_results(self, batch_id: str) -> list[Any]:
         """Retrieve completed batch results."""
         with self._mapped():
-            _, entries = await batch_output(self._client, batch_id)
-        return batch_results(entries, lambda body: chat_batch_response(body, self._model))
+            _, lines = await batch_output(self._client, batch_id)
+        return batch_results(lines, lambda body: chat_batch_response(body, self._model))
 
 
 def _forward(params: Params, options: Options) -> None:

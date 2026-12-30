@@ -10,6 +10,7 @@ import inspect
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Sequence
 from typing import Any, cast
 
+import httpx2
 from anthropic import types as anthropic_types
 from anthropic.lib.streaming._messages import accumulate_event, build_events
 from anthropic.types.raw_message_delta_event import Delta
@@ -122,10 +123,12 @@ def anthropic_message_end(stop_reason: str = "end_turn", **usage: int) -> list[A
 
 class OpenAIStream:
     """What the ``openai`` SDK returns for ``stream=True`` (chat chunks or Responses events):
-    an async context manager over the items, which may come from a raising async iterable."""
+    an async context manager over the items, which may come from a raising async iterable, and the
+    HTTP response they are read from."""
 
     def __init__(self, items: Sequence[Any] | AsyncIterable[Any]) -> None:
         self._items = items
+        self.response = httpx2.Response(200, stream=httpx2.ByteStream(b""))
 
     async def __aenter__(self) -> OpenAIStream:
         return self

@@ -6,6 +6,8 @@ import asyncio
 import contextvars
 import inspect
 import logging
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -404,3 +406,29 @@ class TestContextPropagation:
             yield _probe.get()
 
         assert list(_stream_sync(lambda: gen())) == ["streamed"]
+
+
+@pytest.mark.parametrize("raised", ["RuntimeError('boom')", "KeyboardInterrupt"])
+def test_a_program_that_an_error_ends_inside_a_stream_ends_at_once(raised: str) -> None:
+    """The traceback holds the stream until the interpreter ends, when its thread runs no more."""
+    program = f"""
+import asyncio
+from ai_arch_toolkit.core._sync import _stream_sync
+
+async def numbers():
+    yield 1
+    await asyncio.sleep(30)
+
+def main():
+    stream = _stream_sync(numbers)
+    for _ in stream:
+        raise {raised}
+
+main()
+"""
+    started = time.monotonic()
+    ended = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True)
+
+    assert ended.returncode != 0
+    assert time.monotonic() - started < 4.0  # a join of the thread would wait 5 seconds
+    assert "still alive" not in ended.stderr

@@ -20,6 +20,11 @@ result.scores       # dict[str, float]
 
 `OpenAIModerator(*, api_key=None, model="omni-moderation-latest")` needs the `openai` extra. It's an async context manager (`async with OpenAIModerator() as mod: ...`) and exposes `moderate()` / `moderate_sync()`.
 
+When the service cannot be reached there is no verdict, and `moderate()` raises a `ProviderError`.
+Under `ModerationMiddleware` the call fails with it, even with `on_flagged="warn"`, which is about
+flagged texts. When it is the output check that fails, the answer is already paid. To let texts through
+unchecked in that case, use `LLMModerator` with `fail_behavior="open"`.
+
 ### LLMModerator
 
 Uses any `LLM` as a classifier against your own category list — handy for custom policies or providers without a moderation endpoint.

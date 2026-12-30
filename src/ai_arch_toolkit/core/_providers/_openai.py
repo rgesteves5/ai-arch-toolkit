@@ -559,10 +559,10 @@ class OpenAIProvider(ResponsesProvider):
         """Retrieve completed batch results, read by the batch's endpoint: a batch submitted to
         Chat Completions before the official host moved to the Responses API still reads."""
         with self._mapped():
-            endpoint, entries = await batch_output(self._client, batch_id)
+            endpoint, lines = await batch_output(self._client, batch_id)
         if endpoint == CHAT_COMPLETIONS:
-            return batch_results(entries, lambda body: chat_batch_response(body, self._model))
-        return batch_results(entries, self._batch_response)
+            return batch_results(lines, lambda body: chat_batch_response(body, self._model))
+        return batch_results(lines, self._batch_response)
 
     def _batch_response(self, body: dict[str, Any]) -> Response:
         """A Responses body from a batch's output, assembled as a call's, usage and cost

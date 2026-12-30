@@ -233,3 +233,77 @@ class TestAToolLoop:
         await middleware.abefore(request)
         await middleware.abefore(request)
         assert moderator.texts == ["resumed"]
+
+
+class TestTheLoopsOwnNotes:
+    """T15: with the turn counter, or on the last turn, only the loop's note was screened."""
+
+    LOOPS = pytest.mark.parametrize(
+        ("turns", "counter"), [(1, False), (1, True), (2, False), (3, True)]
+    )
+
+    @staticmethod
+    async def _run(moderator: _Records, question: str, turns: int, counter: bool, **options):
+        def look() -> str:
+            return "bad page"
+
+        call = Response(text="", tool_calls=(ToolCall(id="c", name="look", input={}),))
+        llm, provider = fake_llm(
+            call,
+            Response(text="done"),
+            middleware=[ModerationMiddleware(input=moderator, **options)],
+        )
+        spec = ReasoningSpec(
+            strategy="react", max_iterations=turns, knobs={"show_turn_counter": counter}
+        )
+        return await Agent(spec, llm=llm, tools=ToolGroup(look)).run(question), provider
+
+    @LOOPS
+    async def test_a_flagged_question_never_reaches_the_model(self, turns, counter) -> None:
+        moderator = _Records()
+        result, provider = await self._run(moderator, "a bad question", turns, counter)
+        assert moderator.texts == ["a bad question"]
+        assert provider.calls == 0
+        assert result.errors
+
+    @LOOPS
+    async def test_a_clean_question_is_screened_once(self, turns, counter) -> None:
+        moderator = _Records()
+        await self._run(moderator, "question", turns, counter)
+        assert moderator.texts == ["question"]
+
+    @pytest.mark.parametrize(("turns", "counter"), [(2, False), (3, True)])
+    async def test_a_flagged_result_never_reaches_the_model(self, turns, counter) -> None:
+        moderator = _Records()
+        result, provider = await self._run(
+            moderator, "question", turns, counter, tool_results=True
+        )
+        assert moderator.texts == ["question", "bad page"]
+        assert provider.calls == 1
+        assert result.errors
+
+    async def test_a_message_that_only_quotes_a_note_is_screened(self) -> None:
+        moderator = _Records()
+        with pytest.raises(ModerationError):
+            await ModerationMiddleware(input=moderator).abefore(
+                _make_request("[Turn 1/3] a bad question")
+            )
+
+    async def test_the_checks_are_one_per_question_and_one_per_round(self) -> None:
+        moderator = _Records()
+        pages = iter(["page 1", "page 2"])
+
+        def look() -> str:
+            return next(pages)
+
+        call = Response(text="", tool_calls=(ToolCall(id="c", name="look", input={}),))
+        llm, _ = fake_llm(
+            call,
+            call,
+            Response(text="done"),
+            middleware=[ModerationMiddleware(input=moderator, tool_results=True)],
+        )
+        spec = ReasoningSpec(strategy="react", max_iterations=3, knobs={"show_turn_counter": True})
+        result = await Agent(spec, llm=llm, tools=ToolGroup(look)).run("question")
+        assert result.text == "done"
+        assert moderator.texts == ["question", "page 1", "page 2"]

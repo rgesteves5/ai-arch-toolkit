@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import threading
 
+import pytest
+
 from ai_arch_toolkit.core import (
     LLM,
     MeterScope,
     MeterSnapshot,
     Money,
+    Policy,
     Result,
     RunConfig,
     State,
@@ -209,3 +212,24 @@ async def test_bind_meter_carries_a_span_into_a_thread() -> None:
         block = scope.for_span(span_id)
 
     assert block.llm_calls == 1 and scope.snapshot().llm_calls == 1
+
+
+@pytest.mark.parametrize(("limit", "same"), [(None, True), (1.0, False)])
+async def test_a_fallback_spends_in_the_steps_span_unless_it_has_a_limit(
+    limit: float | None, same: bool
+) -> None:
+    spans: list[str | None] = []
+
+    async def broken(_snap: StateSnapshot) -> Result:
+        spans.append(current_span_id())
+        return Result(error="broken")
+
+    async def backup(_snap: StateSnapshot) -> Result:
+        spans.append(current_span_id())
+        return Result(value="ok")
+
+    own = Step(name="b", fn=backup, policy=Policy(max_cost=limit))
+    step = Step(name="s", fn=broken, policy=Policy(on_exhausted="fallback"), fallback=own)
+    await Flow(step, name="f").run(State())
+
+    assert (spans[0] == spans[1]) is same

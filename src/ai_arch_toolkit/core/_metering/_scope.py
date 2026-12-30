@@ -70,6 +70,12 @@ class RunConfig:
     retain_meter_events: bool = False  # keep emitted events in-memory; read via scope.events()
     shared: SharedMeter | None = None  # a ceiling other runs spend from at once (D57)
 
+    @property
+    def enforces(self) -> bool:
+        """Whether a limit can refuse an operation of the run: its own controller's, or that of
+        the ceiling it shares."""
+        return self.controller is not None or (self.shared is not None and self.shared.enforces)
+
 
 class _RetainingSink:
     """An internal sink that keeps every event in memory (RunConfig.retain_meter_events)."""
@@ -104,6 +110,7 @@ class MeterScope:
         self._controller = cfg.controller
         if cfg.pricer is not None and isinstance(cfg.controller, RunPriced):
             self._controller = cfg.controller.priced_by(cfg.pricer)
+        self.enforces = cfg.enforces
         self.allow_unmetered_batch = cfg.allow_unmetered_batch
         self._scope_token: object | None = None
         self._span_token: object | None = None

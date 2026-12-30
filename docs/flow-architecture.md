@@ -105,7 +105,7 @@ async def summarize(snap: StateSnapshot) -> Result:
     return Result(
         value="Summary here",
         artifacts={"summary": "Summary here"},  # merged into State
-        cost=0.003,
+        cost=0.003,  # paid to a service the meter does not see
         confidence=0.95,
     )
 
@@ -121,7 +121,7 @@ Result(
     value=...,          # primary output (any type)
     artifacts={...},    # dict merged into State.operational
     usage=Usage(...),   # token counters
-    cost=0.0,           # dollar cost
+    cost=0.0,           # USD the meter did not see, never a model call's
     confidence=None,    # 0.0–1.0, used by Policy
     error=None,         # None = success, str = failure
     duration=0.0,       # seconds
@@ -159,7 +159,7 @@ step = Step(name="critical_step", fn=my_fn, policy=policy)
 ```
 Step runs → success?
   Yes → confidence >= threshold?
-    Yes → cost <= max_cost? → done   (also checked on an escalated result and on a fallback's)
+    Yes → cost <= max_cost? → done   (also checked on an escalated result and on every fallback's)
     No  → retry while retries remain / escalate / fallback (per on_low_confidence);
           with no retry left, or no fallback to run, the result is kept
   No (error) → retries left?
@@ -219,6 +219,10 @@ step = Step(
     ),
 )
 ```
+
+Of its own policy, a fallback keeps two limits: `timeout` and `max_cost`. It runs once, whatever its
+`retry` says. Its `max_cost` counts what the fallback itself is known to have spent; over it, the
+step fails with `cost_exceeded`. A fallback that fails keeps its own error.
 
 ---
 
@@ -537,8 +541,10 @@ with flow.iter_sync(state) as sync_execution:
 | `retry`, `timeout`, `fallback` | The step engine takes that decision — while the step is still running. A `timeout` without a `step_name` means the run's own `timeout` elapsed. |
 | `policy_decision` | Any other decision: `low_confidence`, `escalate`, `halt`, `cost_exceeded`, `budget_exceeded`. |
 
-The run only moves past a step when you ask for the next event. A `break` does not stop it by
-itself: while you still hold the execution, the step in flight keeps running. Leaving the
+With `iter()`, the run only moves past a step when you ask for the next event. A `break` does not
+stop it by itself: while you still hold the execution, the step in flight keeps running. A run of
+`iter_sync()` that you hold goes ahead of you, up to 256 events; one that nobody holds stops.
+Leaving the
 `async with` block, or `await execution.aclose()`, cancels the steps still running and closes the
 run's meter (for `iter_sync`, the `with` block or `close()`). When a run times out, the steps in
 flight are cancelled and each reports its `step_end` (its trace says it was cut by the timeout,
@@ -597,7 +603,9 @@ When a Flow runs as a Step:
   declared last gives the flow its failure. Or end with a step that waits for the side one with
   `after_optional`
 - Its spend is metered under the parent's run — one shared meter, read from `result.meter` — and a
-  per-step `Policy(max_cost=...)` on the wrapping step counts it
+  per-step `Policy(max_cost=...)` on the wrapping step counts it. A cost that an inner step writes on
+  its result counts only in that step's own limit ([Cap a single
+  step](cost-control.md#cap-a-single-step))
 - Its steps appear in the trace as the wrapping step's `children`; a step that runs a flow itself
   (e.g. an agent's inner ReAct loop) gets one child per run, named after that flow (`react`), with
   its steps below (`trace.flow(name)` finds it); confidence propagates as the minimum

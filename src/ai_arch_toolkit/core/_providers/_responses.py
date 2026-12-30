@@ -80,6 +80,7 @@ with require_sdk("openai"):  # the meta extra installs the same package
     from openai.types.responses import (
         FunctionToolParam,
         ResponseFunctionCallOutputItemListParam,
+        ResponseFunctionToolCall,
         ResponseFunctionToolCallParam,
         ResponseIncludable,
         ResponseInputContentParam,
@@ -246,6 +247,11 @@ def _joined_text(output: list[ResponseOutputItem]) -> str:
     return "\n\n".join(text for text, _ in _output_texts(output)).strip()
 
 
+def _call_input(call: ResponseFunctionToolCall) -> dict[str, Any]:
+    """The arguments of a call; one that the answer stopped inside has the status "incomplete"."""
+    return parse_tool_args(call.arguments, cut=call.status == "incomplete")
+
+
 def _replayable_output(
     msg: dict[str, Any], profile: ResponsesProfile, family: str
 ) -> list[ResponseInputItemParam] | None:
@@ -264,7 +270,7 @@ def _replayable_output(
     if _joined_text(output) != assistant_text(msg.get("content")).strip():
         return None
     raw_calls = [
-        (item.call_id, item.name, parse_tool_args(item.arguments))
+        (item.call_id, item.name, _call_input(item))
         for item in output
         if item.type == "function_call"
     ]
@@ -622,7 +628,7 @@ def _parse_sdk_response(
     return Response(
         text=text,
         tool_calls=tuple(
-            ToolCall(id=item.call_id, name=item.name, input=parse_tool_args(item.arguments))
+            ToolCall(id=item.call_id, name=item.name, input=_call_input(item))
             for item in output
             if item.type == "function_call"
         ),

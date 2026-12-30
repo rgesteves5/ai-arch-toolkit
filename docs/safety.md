@@ -118,6 +118,8 @@ Before any gate runs, the arguments are checked against the tool's input schema 
 
 Required arguments must be present, arguments the schema doesn't declare are refused unless the function takes `**kwargs` and the schema's root leaves them open — `additionalProperties: false` at the root refuses them even then — and the call must bind to the function's signature. A parameter typed `X | None` without a default is optional in the schema; when the model omits it, the function receives `None`. An explicit `null` is accepted only where the parameter admits it — a `None` default, an annotation that includes `None`, or no usable annotation (`Any`, untyped); elsewhere it is a `validation_error` like any other wrong type (`width: int` refuses `null`). An argument that arrives through `**kwargs` — every argument of a [`tool_from_schema`](tools.md#tools-from-a-json-schema) tool — has no annotation to read, so its schema decides: `null` passes where the schema is untyped or names `null` among its types or branches. A failure returns `validation_error` with a message the model can act on; when one argument is at fault, `result.error.details["argument"]` names it. A string too long for Python to convert to an integer is a validation error too, never an exception.
 
+A call whose arguments could not be read (they were no JSON object, or the answer reached `max_tokens` inside them) arrives with their text under the one name `_raw`. No tool runs with it, whatever its schema takes, nobody is asked to approve it, and the model is told. A trace leaves the text out of the call and of the answer kept beside it, since nobody knows whether it holds a secret (an error that a provider's library raises may still quote it); `call.input["_raw"]` has it. Raise `max_tokens` when an answer was cut. The other calls of that answer run. The exception is a Claude stream whose inputs are invalid JSON in the middle: its library cannot read the answer, and the call raises `ResponseError`. A `_raw` that the model sends in valid JSON is an argument like any other.
+
 ---
 
 ## Gates
@@ -144,6 +146,37 @@ The tools in `ai_arch_toolkit.toolkit.tools.dangerous` execute real side effects
 | `http_get`, `scrape_text` | `"network"` | `"high"` |
 
 Run through a `ToolGroup`, `execute_tool()` / `async_execute_tool()`, `run_tools()` or an agent without an `approval_handler`, every call to them with valid arguments returns `approval_denied` (invalid arguments return `validation_error` first); supply a handler to let them run (see [Human approval](#human-approval)). Calling the function directly (`read_file("notes.txt")`) bypasses governance entirely; a tool of `filesystem_tools` still checks its paths with its policy.
+
+What a yes gives, since approval is the protection here:
+
+- **`run_command`** runs with the environment of your program, its API keys included, and the model reads the output: `env` shows them to it. Start the program with only the keys it needs if you allow this tool.
+- **`http_get` and `scrape_text`** read any `http(s)` address, on this computer and the private network too. A redirect to another host is refused.
+
+To let only some hosts through, add a [gate of your own](#custom-gates):
+
+```python
+from urllib.parse import urlsplit
+
+from ai_arch_toolkit import GateBlock, ToolGroup
+from ai_arch_toolkit.toolkit.tools.dangerous import http_get
+
+class HostGate:
+    def __init__(self, *hosts: str) -> None:
+        self.hosts = hosts
+
+    def check_sync(self, ctx):
+        host = urlsplit(ctx.tool_call.input["url"]).hostname   # an address it cannot read fails the call
+        if host in self.hosts:
+            return None
+        return GateBlock(error_type="permission_denied", message=f"{host} is not an allowed host.")
+
+    async def check(self, ctx):
+        return self.check_sync(ctx)
+
+group = ToolGroup(http_get, gates=[HostGate("docs.python.org")], approval_handler=approve_handler)
+```
+
+It compares names only: any port of an allowed host passes, an allowed name may lead to a private address, and the gate does not see an address the approver changes.
 
 `DangerousToolGate` blocks tools by name before approval is even requested — use it to switch them off outright:
 
@@ -256,7 +289,7 @@ def review(request):  # request.arguments holds the query as the model wrote it
 group = ToolGroup(reviewed_search, approval_handler=review)  # no handler: every call denied
 ```
 
-The handler is the one [Human approval](#human-approval) describes: it may also be async, on the async path.
+The handler is the one [Human approval](#human-approval) describes: it may also be async, on the async path. This one holds the program while the person reads, as `input()` does.
 
 ### Human approval
 
@@ -288,7 +321,25 @@ Returning `modified_args` from `approve(...)` runs the tool with **substituted a
 
 Only the status `"approved"` runs the tool. An `ApprovalDecision` built with any other one, such as `"rejected"` or `"pending"` read from a form or a queue, is a denial, and so is an answer that is not an `ApprovalDecision`, a plain `True` included. Both are logged as a warning.
 
-The handler may be sync or async — with one caveat: on the **synchronous** execution path (`group.execute()`, `execute_tool()`) an async handler cannot be awaited, so it is **auto-denied** with reason `"Synchronous execution cannot await approval handler"`. Use the async path (`async_execute()` / `async_execute_tool()`) whenever your handler is a coroutine.
+A handler that raises does not run the tool either, and neither does a gate that raises or answers with anything but a gate result. The crash is logged with the place where it happened and with its [secrets](#trace-redaction) hidden, and the call fails with `runtime_error`, or with the type of the `ToolFailure` that was raised, so the other calls of the turn keep their results. A budget denial and a cancellation still propagate.
+
+The handler may be sync or async — with one caveat: on the **synchronous** execution path (`group.execute()`, `execute_tool()`) an async handler cannot be awaited, so it is **auto-denied** with reason `"Synchronous execution cannot await approval handler"`, and logged as a warning. Use the async path (`async_execute()` / `async_execute_tool()`) whenever your handler is a coroutine.
+
+The handler runs where the call runs, so a plain one holds the event loop until it returns: while it waits in `input()`, every other agent, timer and time limit of the program waits too. That is fine in a script with one agent; elsewhere, make it async. `timeout_s` counts from the start of the tool, so it does not limit the wait for an answer. The time limit of a step or of a run does, but it stops the step or the run, and the call is not simply denied. Write a limit in the handler:
+
+```python
+import asyncio
+
+async def ask(request):
+    try:
+        async with asyncio.timeout(300):
+            answer = await ask_in_chat(request.preview)   # yours: a chat, a web form, a queue
+    except TimeoutError:
+        return ApprovalDecision.deny(reason="nobody answered in time")
+    return ApprovalDecision.approve() if answer == "yes" else ApprovalDecision.deny()
+```
+
+A question on the terminal cannot be taken back. `await asyncio.to_thread(input, "Run it? ")` leaves the loop free, but the thread goes on waiting after such a limit, and the program does not end until someone presses Enter.
 
 ### Dry run
 
@@ -329,6 +380,8 @@ group = ToolGroup(save_note, read_notes, gates=[ReadOnlyGate()])
 
 One group's gates serve concurrent calls, so keep them stateless. Gate modifications chain: each gate — the approval gate last — sees the arguments as the gates before it left them, and every `GateModify` (including an approval handler's `modified_args`) is validated against the tool's schema again before the next gate runs.
 
+The person is asked last, so your gates do not see what the approver changed: a gate that lets only `/tmp` through sees the model's `/tmp/a`, and the tool then runs on the path the approver put in `modified_args`. Where that matters, check in the tool itself, as the tools of `filesystem_tools` do, or in the handler before it answers `approve(modified_args=...)`.
+
 ### Executing a single tool call
 
 When you're not using a `ToolGroup`, run one call against a plain list of functions:
@@ -347,7 +400,7 @@ result = await async_execute_tool(tool_call, [get_weather], approval_handler=Non
 Traces and tool results can carry secrets. The redactor walks a payload recursively — through dicts, lists, tuples, and dataclasses — masking them by **key name** and by **value pattern**:
 
 - **Sensitive key fragments** (in any case, `-`, `_` and camelCase alike — any key *containing* one is masked wholesale): `access_key`, `api_key`/`apikey`, `authorization`, `bearer`, `connection_string`, `database_url`, `passphrase`, `passwd`, `password`, `private_key`, `secret`. A key that *ends* in `cookie` or `credential`, singular or plural, or that has the word `pwd`, is masked too, and so is one with `token` in it, except a count (`input_tokens`, `max_tokens: 500`) and a `tokenizer`. `cookie_value` and `credential_type` are left as they are.
-- **Value patterns**: PEM private-key blocks (one cut short included), an `Authorization:` header of a common scheme (Basic, Bearer, Digest, Token, OAuth, AWS4 and a few more) or with the credential alone (a scheme it does not know stays as it is), a `Cookie:` or `Set-Cookie:` line, `Bearer <token>`, the keys and tokens of OpenAI and Anthropic (`sk-…`), xAI, Groq, Google, GitHub, GitLab, Hugging Face, npm, Stripe, AWS and Slack by their prefixes, JWTs, database and queue URLs (`postgres://…`, `mongodb+srv://…`, `rediss://…`), the `user:password@` of any other URL, env-style assignments that start a line, `export` included (`OPENAI_API_KEY=…`), and `key: value` / `key=value` pairs whose key ends in api-key, access-key, private-key, token, secret, password, passwd, passphrase, pwd or credential (`access_token: …`, `X-Api-Key: …`, `"password": "two words"`).
+- **Value patterns**: PEM private-key blocks (one cut short included), an `Authorization:` header, whose scheme (`Basic`, `Digest`, `Splunk`) stays (after a scheme that is not a common one, a credential that is short and has no digit stays too), a `Cookie:` or `Set-Cookie:` line, both also in a request that JSON holds as text, `Bearer <token>`, the keys and tokens of OpenAI and Anthropic (`sk-…`), xAI, Groq, Google, GitHub, GitLab, Hugging Face, npm, Stripe, AWS and Slack by their prefixes, JWTs, database and queue URLs (`postgres://…`, `mongodb+srv://…`, `rediss://…`), the `user:password@` of any other URL, env-style assignments that start a line, `export` included (`OPENAI_API_KEY=…`), and `key: value` / `key=value` pairs whose key ends in api-key, access-key, private-key, token, secret, password, passwd, passphrase, pwd or credential (`access_token: …`, `X-Api-Key: …`, `"password": "two words"`). In JSON written as text, at any depth, a quoted name also goes by the rule of the keys above (`"cookie": "…"`). A number, an object or a list under such a name is not hidden in text.
 
 ```python
 from ai_arch_toolkit import redact, redact_text, RedactionPolicy
@@ -410,6 +463,21 @@ result = flow.run_sync(state)
 - `unpriced` (`"fail_closed"` default | `"allow"`) — under a `max_cost` cap, `"fail_closed"` denies further work after an **unbounded** unknown cost (a provider-hosted server tool, a failed call sent with no output token limit, or a custom pricer that fails when an LLM call settles; a tool whose custom price fails is charged from the price table, where a tool that bills nothing is free and one that bills under a name with no entry is an unbounded unknown cost). A model without a price does not run under a meter at all: the call raises `UnpricedModelError` before anything is sent ([Pricing](pricing.md#unpriced-models-under-a-meter)). Bounded uncertainty consumes the cap and allows work within the remaining amount. `"allow"` permits unbounded unknowns (the cap may undercount). A soft budget admits a server-tool call; its unpriced settlement then blocks subsequent work.
 
 Enforcement happens **at the charge site**: the meter denies the operation that would breach a cap, the call never happens, and nothing is charged. The denial (`BudgetExceeded`, a neutral `AdmissionDenied`; the plain `AdmissionDenied` when the meter's re-check under its lock catches a race) is terminal; the owning (outermost) flow converts it to `policy_decision="budget_exceeded"` in the trace, so `flow.run()` returns a normal `FlowResult` rather than raising. A flow run inside `budget_scope(...)` does not own the meter: there the denial propagates out of `flow.run()`.
+
+The denial is an exception, so a step that catches `Exception` around its calls catches it too. The
+refused call is not made, but the step ends well, and `result.error` and `result.denied_by` are
+empty. Nothing then says that a call was refused: `result.meter.over_budget` says that a cap was
+reached, which a run can do with no refusal, and a strict budget refuses before that. Let the denial
+through, unless a partial answer is what you want:
+
+```python
+try:
+    response = await llm.complete(prompt)
+except AdmissionDenied:  # from ai_arch_toolkit.core
+    raise
+except Exception:
+    response = None
+```
 
 How *tight* the cap is depends on the dimension:
 

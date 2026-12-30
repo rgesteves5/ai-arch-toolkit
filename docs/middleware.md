@@ -16,7 +16,7 @@ class CostTracker:
         return request
 
     def after(self, request: Request, response: Response) -> Response:
-        self.total_cost += response.cost or 0.0
+        self.total_cost += response.cost or 0.0  # an unknown cost (None) is left out of the total
         print(f"Call cost: ${response.cost or 0.0:.4f} | Total: ${self.total_cost:.4f}")
         return response
 
@@ -68,13 +68,17 @@ class AsyncMiddleware:
 The framework auto-detects async variants and falls back to the sync hooks if they're absent.
 
 A middleware may also define `on_error(request, error)`, plain or async: it runs when the call fails
-or is cancelled after this middleware's `before`, in place of `after`. Use it to release or close
-what `before` opened. The error is raised all the same.
+or is cancelled after this middleware's `before`, in place of `after`. One whose own `before` or
+`after` raises is not told: it cleans up itself. Use it to release or close
+what `before` opened. The error is raised all the same. Keep an async one short: a call that is
+cancelled, or stopped by the time limit of its step or its flow, ends only after it. A second
+cancellation cuts it short, and the other middleware are still told.
 
 The same hooks run for every call — `complete()`, `stream()`, `stream_events()`, and their sync wrappers:
 
 - **`complete()`** runs `abefore`, the provider call (with its retries and fallbacks), then `aafter`.
 - **Streams** run `abefore` when iteration starts, before the provider is called, so a middleware that raises (e.g. input moderation) stops the stream before any provider I/O. Budget admission and pricing then use the request as `abefore` left it. `aafter` runs once the stream has been fully consumed, on the final `Response`, before the stream reports completion. An abandoned stream skips it, and closing a sync stream while `aafter` runs cancels the hook.
+- **The inputs of a tool call**, when an `after` changes them, are best changed in `call.input.copy()`. A new `dict` made of an input that could not be read loses its mark, and a tool that takes any argument name would then run with the broken text (see [Argument validation](safety.md#argument-validation)).
 - **Fallbacks** receive the request after the primary LLM's middleware (messages, system, tools, and the kwargs the hooks changed; each fallback keeps its own defaults), and the primary's `aafter` runs once on whichever response finished.
 
 ---
@@ -146,7 +150,7 @@ llm = LLM("claude-sonnet-5", middleware=[RateLimitMiddleware(requests_per_minute
 
 ### TracingMiddleware
 
-Emits an OpenTelemetry span per LLM call, tagged with input/output tokens, cost, and duration; a failed call's span records its error. It's a **no-op if OpenTelemetry isn't installed**, so it's safe to leave in.
+Emits an OpenTelemetry span per LLM call, tagged with input/output tokens, cost (left out when it is unknown), and duration; a failed call's span records its error. It's a **no-op if OpenTelemetry isn't installed**, so it's safe to leave in.
 
 ```python
 from ai_arch_toolkit import LLM, TracingMiddleware

@@ -241,6 +241,11 @@ class SharedMeter:
         return self._limits
 
     @property
+    def enforces(self) -> bool:
+        """Whether it can refuse an operation: one without caps only counts."""
+        return self._limits not in (None, ResourceLimits())
+
+    @property
     def bounds_cost(self) -> bool:
         """Whether it caps the cost, which makes every operation hold its worst case."""
         return self._limits is not None and self._limits.max_cost is not None

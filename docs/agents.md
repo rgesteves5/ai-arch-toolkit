@@ -271,8 +271,9 @@ print(execution.result.text)
 Use `async with` (or `await execution.aclose()`) when you may stop early: a `break`
 alone leaves the step in flight running while you still hold the execution.
 
-From synchronous code, `Agent.iter_sync(task)` does the same on a background loop, and stops
-early with `with` (or `execution.close()`):
+From synchronous code, `Agent.iter_sync(task)` does the same on a background loop. A `break` stops
+a run that nobody holds. A run that you hold goes on, up to 256 events ahead of you, and is billed:
+`with` (or `execution.close()`) stops it:
 
 ```python
 with agent.iter_sync("Summarise the latest news on X.") as execution:

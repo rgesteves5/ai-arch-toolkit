@@ -387,3 +387,26 @@ async def test_run_tools_finds_a_partial_by_the_wrapped_function_name() -> None:
     results = await run_tools(response, [functools.partial(scale, 2.0)])
 
     assert [r["content"] for r in results] == ["6.0"]
+
+
+async def test_a_handler_that_crashes_keeps_the_results_of_the_turn() -> None:
+    def ask(_request):
+        raise ConnectionError("the chat is down")
+
+    @tool(requires_approval=True)
+    def risky() -> str:
+        """Risky."""
+        return "ran"
+
+    group = ToolGroup(get_weather, risky, approval_handler=ask)
+    response = Response(
+        text="",
+        tool_calls=(
+            ToolCall(id="a", name="get_weather", input={"city": "Lisbon"}),
+            ToolCall(id="b", name="risky", input={}),
+        ),
+    )
+
+    for messages in (await run_tools(response, group), run_tools_sync(response, group)):
+        assert len(messages) == 2
+        assert "Lisbon" in str(messages[0]) and "the chat is down" in str(messages[1])

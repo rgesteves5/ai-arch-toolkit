@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
+from ai_arch_toolkit.core._batch import BatchResult
 from ai_arch_toolkit.core._content import CachePart, DocumentPart, ImagePart
 from ai_arch_toolkit.core._exceptions import (
     APIError,
@@ -64,6 +65,7 @@ from ai_arch_toolkit.core._response import (
     Response,
     ThinkingBlock,
     ToolCall,
+    UnreadInput,
     Usage,
 )
 
@@ -86,6 +88,7 @@ with require_sdk("anthropic"):
         ToolParam,
         ToolResultBlockParam,
         ToolUnionParam,
+        ToolUseBlock,
         ToolUseBlockParam,
     )
     from anthropic.types import Usage as SDKUsage
@@ -94,6 +97,7 @@ with require_sdk("anthropic"):
         MessageCreateParamsBase,
         MessageCreateParamsNonStreaming,
     )
+    from anthropic.types.messages import MessageBatchIndividualResponse
     from anthropic.types.messages.batch_create_params import Request as BatchRequest
 
 logger = logging.getLogger(__name__)
@@ -119,6 +123,12 @@ _SAMPLING = ("temperature", "top_p", "top_k")
 _SAMPLING_VERSION = {"anthropic-version": "2023-06-01"}
 _EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 _MIN_BUDGET = 1024  # https://platform.claude.com/docs/en/build-with-claude/extended-thinking
+
+# The stop reasons of an answer whose length was cut: its last tool call may be too.
+_AT_LIMIT = ("max_tokens", "model_context_window_exceeded")
+
+# The events after an answer's last block: its stop reason with its final counts, then the end.
+_END = ("message_delta", "message_stop")
 
 # Failures before the request reached the server; any other transport failure may be billed.
 _NOT_SENT = (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout)
@@ -601,6 +611,59 @@ def _stream_event(event: Any, calls: CallPieces) -> StreamEvent | None:
     return None
 
 
+def _cut_calls(message: Message, calls: CallPieces | None = None) -> Message:
+    """``message``, with the input of a tool call that was cut kept as an :class:`UnreadInput`,
+    which runs no tool.
+
+    "After `max_tokens` the input of the last call can be cut off" (the SDK's tool runner), and
+    the SDK closes what was written as if it were whole. The message itself is changed, so the
+    turn still goes back as Claude sent it, its thinking signed (:func:`_replayable`).
+    """
+    cut = {
+        index: text
+        for index, block in enumerate(message.content)
+        if block.type == "tool_use"
+        and (text := _cut_input(message, index, block, calls)) is not None
+    }
+    if not cut:
+        return message
+    content = [
+        block.model_copy(update={"input": UnreadInput(_raw=cut[index])}) if index in cut else block
+        for index, block in enumerate(message.content)
+    ]
+    return message.model_copy(update={"content": content})
+
+
+def _cut_input(
+    message: Message, index: int, block: ToolUseBlock, calls: CallPieces | None
+) -> str | None:
+    """The text of a cut call's input, ``None`` for a whole one. A stream has the text in its
+    ``calls``. An answer in one piece has none, so its last call at the limit counts as cut. A
+    last call without inputs also does after a content filter stopped the answer (``refusal``)."""
+    last = index == len(message.content) - 1
+    at_limit = last and message.stop_reason in _AT_LIMIT
+    stopped = at_limit or (last and message.stop_reason == "refusal")
+    if calls is None:
+        return json.dumps(block.input) if at_limit or (stopped and not block.input) else None
+    written = calls.written(index)
+    if not written.strip():  # no input, or one that came whole in the block's first event
+        return written if stopped and not block.input else None
+    try:
+        json.loads(written)
+    except ValueError:
+        return written
+    return None
+
+
+def _whole(message: Message, *, closed: bool) -> Message:
+    """``message``, unless its stream was cut. The stop reason "is null only in the
+    ``message_start`` event" (the SDK's ``Message``); an event of the end (``_END``) is enough for
+    a server of this API that leaves the reason out."""
+    if message.stop_reason is None and not closed:
+        raise ResponseError("the stream ended without a final message")
+    return _enforced(message)
+
+
 def _enforced(message: Message) -> Message:
     """``message``, unless its structured output never matched the schema.
 
@@ -859,26 +922,32 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
         Such a request goes by stream, whose final message is the answer: the SDK's own limit
         decides, whatever it becomes.
         """
-        messages = self._messages()
         try:
-            return _enforced(await messages.create(**prepared.params))
+            return _cut_calls(_enforced(await self._messages().create(**prepared.params)))
         except ValueError:
             if dispatched():  # a response that could not be read: the request is never resent
                 raise
-        async with messages.stream(**prepared.params) as stream:
-            return _enforced(await stream.get_final_message())
+        final: Message | None = None
+        async for item in self.open_stream(prepared):
+            if isinstance(item, Done):
+                final = item.final
+        assert final is not None  # a stream that was cut raises
+        return final
 
     async def open_stream(
         self, prepared: Prepared[Params]
     ) -> AsyncIterator[StreamEvent | Done[Message]]:
         # The SDK accumulates the final message, cumulative usage deltas included.
         calls = CallPieces()
+        closed = False
         async with self._messages().stream(**prepared.params) as stream:
             mark_dispatched()  # a response has begun: the request was sent
             async for event in stream:
+                closed = closed or event.type in _END
                 if (decoded := _stream_event(event, calls)) is not None:
                     yield decoded
-            yield Done(_enforced(await stream.get_final_message()))
+            final = _whole(await stream.get_final_message(), closed=closed)
+            yield Done(_cut_calls(final, calls))
 
     def assemble(self, final: Message, prepared: Prepared[Params]) -> Response:
         return _parse_sdk_response(final, self._model, output_schema=prepared.output_schema)
@@ -959,27 +1028,27 @@ class AnthropicProvider(LoopAwareClientCache, BaseProvider[Prepared[Params], Mes
 
     async def batch_results(self, batch_id: str) -> list[Any]:
         """Retrieve completed batch results."""
-        from ai_arch_toolkit.core._batch import BatchResult
-
-        results: list[BatchResult] = []
         with self._mapped():
-            async for entry in await self._messages().batches.results(batch_id):
-                result = entry.result
-                if result.type == "succeeded":
-                    try:
-                        message = _enforced(result.message)
-                    except ResponseError as failed:
-                        results.append(BatchResult(custom_id=entry.custom_id, error=str(failed)))
-                        continue
-                    answer = self._answer(message, Prepared(cast("Params", {})), batch=True)
-                    results.append(
-                        BatchResult(custom_id=entry.custom_id, response=answer.response)
-                    )
-                elif result.type == "errored":
-                    results.append(BatchResult(custom_id=entry.custom_id, error=str(result.error)))
-                else:
-                    results.append(BatchResult(custom_id=entry.custom_id, error=result.type))
-        return results
+            entries = await self._messages().batches.results(batch_id)
+            return [self._batch_result(entry) async for entry in entries]
+
+    def _batch_result(self, entry: MessageBatchIndividualResponse) -> BatchResult:
+        """A failed request, or one whose answer cannot be read, is its own error: never the
+        batch's."""
+        custom_id = ""
+        try:
+            custom_id, result = entry.custom_id, entry.result
+            if result.type == "errored":
+                return BatchResult(custom_id=custom_id, error=str(result.error))
+            if result.type != "succeeded":
+                return BatchResult(custom_id=custom_id, error=result.type)
+            message = _cut_calls(_enforced(result.message))
+            answer = self._answer(message, Prepared(cast("Params", {})), batch=True)
+            return BatchResult(custom_id=custom_id, response=answer.response)
+        except ResponseError as failed:
+            return BatchResult(custom_id=custom_id, error=str(failed))
+        except Exception as unread:
+            return BatchResult(custom_id=custom_id, error=f"unreadable response: {unread}")
 
 
 def _http() -> Any:

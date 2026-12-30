@@ -9,10 +9,11 @@ from tests.fake_provider import fake_llm
 from ai_arch_toolkit.core._llm import LLM
 from ai_arch_toolkit.core._metering._admission import NotMeteredOperationError
 from ai_arch_toolkit.core._metering._scope import MeterScope, RunConfig
+from ai_arch_toolkit.core._metering._store import SharedMeter
 from ai_arch_toolkit.core._response import Response, Usage
 from ai_arch_toolkit.core._state import State
 from ai_arch_toolkit.core._step import Result, Step
-from ai_arch_toolkit.toolkit.budget import BudgetController, BudgetPolicy
+from ai_arch_toolkit.toolkit.budget import BudgetController, BudgetPolicy, SharedBudget
 from ai_arch_toolkit.toolkit.flow._flow import Flow
 
 MODEL = "claude-sonnet-4-6"
@@ -44,6 +45,23 @@ async def test_batch_is_rejected_under_enforcement_by_default():
 
 async def test_allow_unmetered_batch_permits_batch_under_enforcement():
     with MeterScope(_enforcing(allow_unmetered_batch=True)):
+        assert await _llm().batch_submit([{"x": 1}]) == "batch-1"
+
+
+@pytest.mark.parametrize("caps", [{"max_cost": 1.0}, {"max_tool_calls": 3}])
+async def test_batch_is_rejected_under_a_shared_ceiling(caps):
+    ceiling = SharedBudget(BudgetPolicy(**caps))
+    llm = _llm()
+
+    with MeterScope(RunConfig(shared=ceiling)), pytest.raises(NotMeteredOperationError):
+        await llm.batch_submit([{"x": 1}])
+    with MeterScope(RunConfig(shared=ceiling, allow_unmetered_batch=True)):
+        assert await llm.batch_submit([{"x": 1}]) == "batch-1"
+
+
+@pytest.mark.parametrize("shared", [None, SharedMeter(), SharedBudget(BudgetPolicy())])
+async def test_batch_goes_through_where_nothing_is_enforced(shared):
+    with MeterScope(RunConfig(shared=shared)):
         assert await _llm().batch_submit([{"x": 1}]) == "batch-1"
 
 

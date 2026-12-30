@@ -7,17 +7,20 @@ import logging
 
 import pytest
 
+from ai_arch_toolkit.core._exceptions import APIError, RateLimitError
 from ai_arch_toolkit.core._llm import LLM
+from ai_arch_toolkit.core._metering._money import Money
 from ai_arch_toolkit.core._metering._scope import MeterScope, RunConfig
 from ai_arch_toolkit.core._policy import Policy
 from ai_arch_toolkit.core._response import Response, Usage
+from ai_arch_toolkit.core._retry import RetryConfig
 from ai_arch_toolkit.core._server_tools import web_search
 from ai_arch_toolkit.core._state import State, StateSnapshot
 from ai_arch_toolkit.core._step import Result, Step
 from ai_arch_toolkit.core._step_engine import execute_step
 from ai_arch_toolkit.toolkit.budget import BudgetPolicy
 from ai_arch_toolkit.toolkit.flow._flow import Flow, FlowStep
-from tests.fake_provider import fake_llm
+from tests.fake_provider import Reply, fake_llm
 
 MODEL = "claude-sonnet-4-6"
 UNPRICED = "claude-does-not-exist-9999"
@@ -198,6 +201,217 @@ async def test_policy_max_cost_sums_annotation_and_metered_span():
     with MeterScope(RunConfig()) as scope:  # noqa: F841 — binds the ambient meter
         result, trace = await execute_step(step, StateSnapshot())
     assert result.is_error and "cost_exceeded" in trace.policy_decisions  # one + one > 1.5·one
+
+
+_CALL = 12 * 3e-6 + 4 * 15e-6  # USD of one call of make_llm()
+
+
+def _with_backup(main, *, limit: float, backup=None) -> Flow:
+    """A step that ``main`` fails, its backup (one call) and a step that reads the answer."""
+    llm = make_llm()
+
+    async def answers(snap: StateSnapshot) -> Result:
+        await llm.complete("hi")
+        return Result(value="backup", artifacts={"answer": "backup"})
+
+    async def reads(snap: StateSnapshot) -> Result:
+        return Result(value=snap.get("answer", "no answer"))
+
+    policy = Policy(max_cost=limit, timeout=0.05, on_timeout="fallback", on_exhausted="fallback")
+    step = Step(name="s", fn=main, policy=policy, fallback=Step(name="b", fn=backup or answers))
+    return Flow(step, Step(name="reads", fn=reads), name="backed")
+
+
+async def test_a_backup_after_an_error_counts_in_the_steps_max_cost():
+    llm = make_llm()
+
+    async def main(snap: StateSnapshot) -> Result:
+        await llm.complete("hi")
+        return Result(error="bad")
+
+    over = await _with_backup(main, limit=_CALL * 1.5).run(State())
+    within = await _with_backup(main, limit=_CALL * 2.5).run(State())
+
+    assert "Cost exceeded" in str(over.results["s"].error)
+    assert over.trace.steps[0].policy_decisions == ("fallback", "cost_exceeded")
+    # on_exhausted="fallback" lets a flow go on after a failed step: the next one has no answer.
+    assert over.error is None and over.results["reads"].value == "no answer"
+    assert within.results["s"].is_ok and within.results["reads"].value == "backup"
+
+
+async def test_a_backup_after_a_timeout_counts_in_the_steps_max_cost():
+    llm = make_llm()
+
+    async def main(snap: StateSnapshot) -> Result:
+        await llm.complete("hi")
+        await asyncio.sleep(5)
+        return Result(value="late")
+
+    over = await _with_backup(main, limit=_CALL * 1.5).run(State())
+    within = await _with_backup(main, limit=_CALL * 2.5).run(State())
+
+    assert over.trace.steps[0].policy_decisions == ("timeout", "fallback", "cost_exceeded")
+    assert "Cost exceeded" in str(over.results["s"].error)
+    assert within.results["reads"].value == "backup"
+
+
+@pytest.mark.parametrize(("limit", "kept"), [(0.05, False), (1.0, True)])
+async def test_a_failed_call_counts_at_its_worst_case_beside_the_backup(limit, kept):
+    # 4,096 output tokens at $15 a million: at most $0.06, which may have been billed (D49).
+    llm, _ = fake_llm(APIError(503, "down"), model=MODEL)
+
+    async def main(snap: StateSnapshot) -> Result:
+        await llm.complete("hi")
+        return Result(value="never")
+
+    result = await _with_backup(main, limit=limit).run(State())
+
+    assert result.results["s"].is_ok is kept
+
+
+async def _refused(snap: StateSnapshot) -> Result:
+    await fake_llm(RateLimitError(429, "slow down"), model=MODEL)[0].complete("hi")
+    return Result(value="never")
+
+
+async def _searches(snap: StateSnapshot) -> Result:
+    await make_llm().complete("hi", tools=[web_search()])
+    raise ValueError("could not read it")
+
+
+async def _stops_reading(snap: StateSnapshot) -> Result:
+    response = Response(text="abc", usage=USAGE, model=MODEL)
+    llm, _ = fake_llm(Reply(response=response, chunks=["a", "b", "c"]), model=MODEL)
+    async for _ in llm.stream("hi"):
+        raise ValueError("could not read it")
+    return Result(value="never")
+
+
+@pytest.mark.parametrize("main", [_refused, _searches, _stops_reading])
+async def test_a_cost_nobody_knows_does_not_drop_a_backups_answer(main):
+    # A 429 costs nothing. A provider's search and a stream left open have no bound: that refuses
+    # a step's own answer, not the one its backup gave after the failure.
+    result = await _with_backup(main, limit=1.0).run(State())
+
+    assert result.results["reads"].value == "backup"
+
+
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("written", [False, True])
+async def test_a_cost_the_backup_writes_adds_to_what_the_failed_attempt_spent(written, late):
+    # The first attempt's money, metered or written on its result, is never the backup's.
+    llm = make_llm()
+
+    async def main(snap: StateSnapshot) -> Result:
+        if written:
+            return Result(error="bad", cost=_CALL)
+        await llm.complete("hi")
+        if late:
+            await asyncio.sleep(5)
+        return Result(error="bad")
+
+    async def backup(snap: StateSnapshot) -> Result:  # it pays a service the meter does not see
+        return Result(value="ok", cost=_CALL, artifacts={"answer": "ok"})
+
+    over = await _with_backup(main, limit=_CALL * 1.5, backup=backup).run(State())
+    within = await _with_backup(main, limit=_CALL * 2.5, backup=backup).run(State())
+
+    assert "Cost exceeded" in str(over.results["s"].error)
+    assert over.trace.steps[0].cost == pytest.approx(_CALL * 2)
+    assert within.results["reads"].value == "ok"
+
+
+# What an attempt spends and how it ends: the calls the meter sees, the calls' worth it declares on
+# its result for a service the meter does not see, and its end.
+type _Attempt = tuple[int, int, str]
+_FREE: _Attempt = (0, 0, "ok")
+
+# Each path spends two calls' worth in all: what the meter saw plus every cost that was declared,
+# whichever attempt spent it and whatever became of that attempt.
+_SPENDS: dict[str, tuple[list[_Attempt], _Attempt | None]] = {
+    # One attempt with both kinds of cost counts the same however it ends.
+    "an answer": ([(1, 1, "ok")], None),
+    "an error, retried": ([(1, 1, "bad"), _FREE], None),
+    "an error, then the fallback": ([(1, 1, "bad")], _FREE),
+    "a weak answer, retried": ([(1, 1, "low"), _FREE], None),
+    "a weak answer, then the fallback": ([(1, 1, "low")], _FREE),
+    "a weak answer, kept": ([(1, 1, "low")], None),
+    "a fallback after an error": ([(0, 0, "bad")], (1, 1, "ok")),
+    "a fallback after a timeout": ([(0, 0, "late")], (1, 1, "ok")),
+    "a fallback after a weak answer": ([(0, 0, "low")], (1, 1, "ok")),
+    # Two attempts, each with one kind of cost: never taken for the same money.
+    "metered, then declared": ([(1, 0, "bad"), (0, 1, "bad")], _FREE),
+    "declared, then metered": ([(0, 1, "bad"), (1, 0, "bad")], _FREE),
+    "metered, then a declared answer": ([(1, 0, "bad"), (0, 1, "ok")], None),
+    "declared, then metered and timed out": ([(0, 1, "bad"), (1, 0, "late")], _FREE),
+    "metered and weak, then declared": ([(1, 0, "low"), (0, 1, "bad")], _FREE),
+    "metered, then declared and weak": ([(1, 0, "bad"), (0, 1, "low")], _FREE),
+    "metered, then a declared fallback": ([(1, 0, "bad")], (0, 1, "ok")),
+    "declared, then a metered fallback": ([(0, 1, "bad")], (1, 0, "ok")),
+    "timed out, then a declared fallback": ([(1, 0, "late")], (0, 1, "ok")),
+}
+
+
+def _spender(name: str, attempts: list[_Attempt], policy: Policy | None = None) -> Step:
+    """A step whose calls spend and end as ``attempts`` say, one after the other."""
+    llm, queue = make_llm(), list(attempts)
+
+    async def fn(_snap: StateSnapshot) -> Result:
+        calls, declared, end = queue.pop(0)
+        for _ in range(calls):
+            await llm.complete("hi")
+        if end == "late":
+            await asyncio.sleep(5)
+        error, confidence = "bad" if end == "bad" else None, 0.1 if end == "low" else None
+        return Result(value=name, cost=declared * _CALL, error=error, confidence=confidence)
+
+    return Step(name=name, fn=fn, policy=policy)
+
+
+@pytest.mark.parametrize(("limit", "fits"), [(1.5, False), (2.0, True), (2.5, True)])
+@pytest.mark.parametrize("path", sorted(_SPENDS))
+async def test_a_declared_cost_adds_to_the_metered_one_on_every_path(
+    path: str, limit: float, fits: bool
+) -> None:
+    attempts, backup = _SPENDS[path]
+    weak_first = len(attempts) > 1 and attempts[0][2] == "low"
+    policy = Policy(
+        max_cost=_CALL * limit,
+        timeout=0.05 if any(end == "late" for _, _, end in attempts) else None,
+        confidence_threshold=0.5,
+        retry=RetryConfig(max_retries=len(attempts) - 1, base_delay=1e-9, max_delay=1e-9),
+        fallback=_spender("backup", [backup]) if backup else None,
+        on_exhausted="fallback",
+        on_timeout="fallback",
+        on_low_confidence="retry" if weak_first else "fallback",
+    )
+    with MeterScope():
+        result, trace = await execute_step(_spender("s", attempts, policy), StateSnapshot())
+
+    assert result.is_ok is fits, result.error
+    assert ("cost_exceeded" in trace.policy_decisions) is not fits
+    if not fits:
+        assert Money.from_usd(result.cost) == Money.from_usd(_CALL * 2)
+
+
+@pytest.mark.parametrize(("limit", "fits"), [(1.5, False), (2.0, True), (2.5, True)])
+@pytest.mark.parametrize("weak", [False, True])
+async def test_a_fallbacks_own_limit_adds_what_it_declares_to_what_was_metered(
+    weak: bool, limit: float, fits: bool
+) -> None:
+    """Its own limit counts the fallback alone, not the call of the attempt before it."""
+    own = _spender("backup", [(1, 1, "ok")], Policy(max_cost=_CALL * limit))
+    policy = Policy(
+        confidence_threshold=0.5,
+        fallback=own,
+        on_exhausted="fallback",
+        on_low_confidence="fallback",
+    )
+    step = _spender("s", [(1, 0, "low" if weak else "bad")], policy)
+    with MeterScope():
+        result, _ = await execute_step(step, StateSnapshot())
+
+    assert result.is_ok is fits, result.error
 
 
 async def test_unpriced_model_never_runs_under_a_budget():
@@ -394,6 +608,95 @@ async def test_policy_max_cost_fails_closed_on_undrained_stream():
     assert snap.llm_calls == 0 and snap.unknown_cost_count == 0
 
 
+@pytest.mark.parametrize(("limit", "error"), [(1e-9, "Cost exceeded limit 1e-09"), (1.0, None)])
+async def test_a_fallbacks_own_max_cost_counts_what_it_spent(
+    limit: float, error: str | None
+) -> None:
+    llm, _ = fake_llm()
+
+    async def broken(_snap: StateSnapshot) -> Result:
+        await llm.complete("first")
+        return Result(error="broken")
+
+    async def backup(_snap: StateSnapshot) -> Result:
+        return Result(value=(await llm.complete("second")).text)
+
+    step = Step(
+        name="s",
+        fn=broken,
+        policy=Policy(on_exhausted="fallback"),
+        fallback=Step(name="backup", fn=backup, policy=Policy(max_cost=limit)),
+    )
+
+    result = await Flow(step, name="f").run(State())
+
+    ended = result.results["s"].error
+    assert (ended is None) if error is None else (ended or "").startswith(error)
+    metered = result.trace.steps[0].metered
+    assert metered is not None and metered.llm_calls == 2
+
+
+async def test_a_fallback_over_its_own_limit_is_counted_once_after_a_weak_answer() -> None:
+    """The step's own limit is not checked on top of it: one reason, and the money really spent."""
+    policy = Policy(max_cost=_CALL * 1.5, confidence_threshold=0.5, on_low_confidence="fallback")
+    llm = make_llm()
+
+    async def weak(_snap: StateSnapshot) -> Result:
+        await llm.complete("hi")
+        return Result(value="weak", confidence=0.1)
+
+    async def backup(_snap: StateSnapshot) -> Result:
+        return Result(value=(await llm.complete("hi")).text)
+
+    own = Step(name="b", fn=backup, policy=Policy(max_cost=_CALL * 0.5))
+    step = Step(name="s", fn=weak, policy=policy, fallback=own)
+    result = await Flow(step, name="f").run(State())
+
+    assert result.trace.steps[0].policy_decisions == (
+        "low_confidence",
+        "fallback",
+        "cost_exceeded",
+    )
+    assert result.results["s"].cost == pytest.approx(_CALL)
+
+
+async def test_a_fallback_that_breaks_after_a_weak_answer_keeps_its_own_error() -> None:
+    policy = Policy(max_cost=_CALL * 0.5, confidence_threshold=0.5, on_low_confidence="fallback")
+
+    async def weak(_snap: StateSnapshot) -> Result:
+        await make_llm().complete("hi")
+        return Result(value="weak", confidence=0.1)
+
+    async def backup(_snap: StateSnapshot) -> Result:
+        raise ValueError("backup broke")
+
+    step = Step(name="s", fn=weak, policy=policy, fallback=Step(name="b", fn=backup))
+    result = await Flow(step, name="f").run(State())
+
+    assert "backup broke" in (result.results["s"].error or "")
+
+
+@pytest.mark.parametrize("weak", [False, True])
+async def test_a_fallbacks_own_limit_counts_only_the_spend_that_is_known(weak: bool) -> None:
+    """A provider's search has no bound: only the cost it declares is held to the limit."""
+    policy = Policy(
+        on_exhausted="fallback", confidence_threshold=0.5, on_low_confidence="fallback"
+    )
+
+    async def main(_snap: StateSnapshot) -> Result:
+        return Result(value="weak", confidence=0.1) if weak else Result(error="bad")
+
+    async def backup(_snap: StateSnapshot) -> Result:
+        response = await make_llm().complete("hi", tools=[web_search()])
+        return Result(value=response.text, cost=_CALL)
+
+    own = Step(name="b", fn=backup, policy=Policy(max_cost=_CALL * 1.5))
+    step = Step(name="s", fn=main, policy=policy, fallback=own)
+    result = await Flow(step, name="f").run(State())
+
+    assert result.results["s"].is_ok
+
+
 async def test_policy_max_cost_does_not_trip_when_unmetered():
     # Same step with no bound meter and no annotation -> zero cost -> no cost_exceeded.
     llm = make_llm()
@@ -473,3 +776,31 @@ async def test_nested_flow_budget_denial_surfaces_at_the_owner():
     parent = Flow(inner, name="parent", budget_policy=BudgetPolicy(max_llm_calls=0))
     result = await parent.run(State())
     assert "budget_exceeded" in result.results  # surfaced in the parent's results
+
+
+@pytest.mark.parametrize(
+    ("policy", "reached"),
+    [
+        (BudgetPolicy(max_llm_calls=2), True),
+        (BudgetPolicy(max_cost=_CALL * 2.5, reserve="strict"), False),  # refused before the cap
+    ],
+)
+async def test_a_step_that_catches_a_refusal_ends_well_and_the_run_does_not_say_so(
+    policy: BudgetPolicy, reached: bool
+) -> None:
+    llm = make_llm()
+    refused: list[Exception] = []
+
+    async def partial(_snap: StateSnapshot) -> Result:
+        for _ in range(3):
+            try:
+                await llm.complete("hi", max_tokens=4)
+            except Exception as exc:  # a refusal is one too
+                refused.append(exc)
+        return Result(value="partial")
+
+    result = await Flow(Step(name="s", fn=partial), name="f", budget_policy=policy).run(State())
+
+    assert refused
+    assert (result.error, result.denied_by) == (None, None)
+    assert result.meter is not None and result.meter.over_budget is reached

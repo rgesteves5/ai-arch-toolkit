@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -189,3 +190,141 @@ def test_a_long_text_is_read_in_a_moment(piece: str) -> None:
     started = time.perf_counter()
     redact_text(piece * (100_000 // len(piece)))
     assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize(
+    ("text", "masked"),
+    [
+        ('{"cookie": "a b", "city": "Lisbon"}', '{"cookie": "[REDACTED]", "city": "Lisbon"}'),
+        ('"{\\"cookie\\": \\"a b\\"}"', '"{\\"cookie\\": \\"[REDACTED]\\"}"'),
+        ("{'Set-Cookie': 'a=b; c=d'}", "{'Set-Cookie': '[REDACTED]'}"),
+        ('{"cookie_consent": "yes"}', '{"cookie_consent": "yes"}'),
+        ('{"cookie": ""}', '{"cookie": ""}'),
+    ],
+)
+def test_a_quoted_name_in_a_text_goes_by_the_rule_of_a_key(text, masked):
+    assert redact_text(text) == masked
+
+
+def test_a_secret_in_the_kept_answer_of_a_provider_is_masked():
+    from openai.types.responses import ResponseFunctionToolCall
+
+    call = ResponseFunctionToolCall(
+        arguments='{"cookie": "a b"}', call_id="c", name="f", type="function_call"
+    )
+
+    assert "a b" not in str(redact({"raw": call}))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"cookie": "S1; csrftoken=S2; theme=S3"}',
+        "{'Set-Cookie': 'sid=S1; access_token=S2; Path=/S3'}",
+        '{"cookie": "sid=\\"S1\\"; t=\\"S2\\""}',
+        '{"password": "a \\"S1\\" S2"}',
+        '{"body": "{\\"cookie\\": \\"S1 x\\"}"}',
+        '{"a": "{\\"b\\": \\"{\\\\\\"cookie\\\\\\": \\\\\\"S1 x\\\\\\"}\\"}"}',
+        '{"cookie": "S1 S2',
+        '{"path": "C:\\\\", "cookie": "S1 x"}',
+    ],
+)
+@pytest.mark.parametrize("replacement", ["[REDACTED]", "", "x", "S"])
+def test_no_part_of_a_named_secret_shows(text, replacement):
+    said = redact_text(text, RedactionPolicy(replacement=replacement))
+    assert not {"S1", "S2", "S3"} & {said[i : i + 2] for i in range(len(said))}
+
+
+def test_a_count_and_a_secretary_stay_readable():
+    text = '{"max_tokens": "500", "secretaria": "Sa\u00fade", "secretary": "Ana"}'
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "masked"),
+    [
+        ("Authorization: Splunk 0123-abc", "Authorization: Splunk [REDACTED]"),
+        ("Authorization: SharedKey acct:abc123==", "Authorization: SharedKey [REDACTED]"),
+        ('Authorization: MAC id="h480", nonce="27:dj"', "Authorization: MAC [REDACTED]"),
+        (
+            'Authorization: Digest username="Ana", response="66f"',
+            "Authorization: Digest [REDACTED]",
+        ),
+        (
+            "Authorization: AWS4-HMAC-SHA256 Credential=AK/2015, Signature=5d67\nHost: a.b",
+            "Authorization: AWS4-HMAC-SHA256 [REDACTED]\nHost: a.b",
+        ),
+        (
+            "curl -H 'Authorization: Splunk 01-ab' a.b",
+            "curl -H 'Authorization: Splunk [REDACTED]' a.b",
+        ),
+        (
+            "curl -H 'Authorization: Basic dXNl=' a.b",
+            "curl -H 'Authorization: Basic [REDACTED]' a.b",
+        ),
+        ("Authorization: GoogleLogin auth=DQ4x", "Authorization: GoogleLogin [REDACTED]"),
+        ("Authorization: Bearer Bearer abc.d1", "Authorization: Bearer [REDACTED] [REDACTED]"),
+        ("Authorization: HMAC-SHA256 s3cretVALUE", "Authorization: [REDACTED]"),
+        ("Authorization: a1b2c3d4 expires soon", "Authorization: [REDACTED] expires soon"),
+        (
+            """{"cmd": "curl -H 'Authorization: OAuth oauth_token=ab' a.b", "exit_code": 7}""",
+            """{"cmd": "curl -H 'Authorization: OAuth [REDACTED]' a.b", "exit_code": 7}""",
+        ),
+        (
+            """curl -H "Authorization: Basic dXNl=" -H "X: y" a.b""",
+            """curl -H "Authorization: Basic [REDACTED]" -H "X: y" a.b""",
+        ),
+    ],
+)
+def test_an_authorization_header_hides_its_credential_under_any_scheme(text, masked):
+    assert redact_text(text) == masked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "authorization: ask the admin of area 51",
+        'authorization=ok status=500 path=/pay error="db down"',
+        "authorization: denied user=ana policy=admin reason=expired",
+    ],
+)
+def test_prose_and_a_log_line_about_authorization_stay(text):
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize("written", [json.dumps, repr], ids=["json", "repr"])
+@pytest.mark.parametrize("depth", [1, 2])
+def test_the_headers_of_a_request_inside_a_text_are_hidden(written, depth):
+    request = (
+        "GET / HTTP/1.1\r\nAuthorization: Splunk 0123-S1\r\nCookie: sid=S2; t=S2 S2\r\n"
+        'Proxy-Authorization: Digest username="S1", response="S2"\r\nHost: a.b\r\n\r\n'
+    )
+    text: object = {"request": request, "exit_code": 7}
+    for _ in range(depth):
+        text = written(text)
+    said = redact_text(str(text))
+    assert "S1" not in said
+    assert "S2" not in said
+    assert "Host: a.b" in said
+    assert "exit_code" in said
+
+
+def test_a_cookie_header_that_ends_a_quoted_text_is_hidden():
+    assert redact_text('{"head": "Cookie: a=1; b=2", "code": 7}') == (
+        '{"head": "Cookie: [REDACTED]", "code": 7}'
+    )
+    assert redact_text("'Cookie: a=1; b=2'") == "'Cookie: [REDACTED]'"
+    assert redact_text("curl -H 'Cookie: a=1; b=2' a.b") == "curl -H 'Cookie: [REDACTED]' a.b"
+
+
+@pytest.mark.parametrize(
+    ("text", "redacted"),
+    [
+        ('{"password": "two words and', '{"password": "[REDACTED]'),
+        ("{'secret': 'two words and", "{'secret': '[REDACTED]"),
+        ('"{\\"password\\": \\"two words and', '"{\\"password\\": \\"[REDACTED]'),
+        ('{"path": "/a", "note": "two wor', '{"path": "/a", "note": "two wor'),
+    ],
+)
+def test_a_text_cut_inside_a_secret_hides_all_of_it(text: str, redacted: str) -> None:
+    assert redact_text(text) == redacted
