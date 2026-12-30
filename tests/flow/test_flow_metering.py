@@ -9,9 +9,11 @@ import pytest
 
 from ai_arch_toolkit.core._exceptions import APIError, RateLimitError
 from ai_arch_toolkit.core._llm import LLM
+from ai_arch_toolkit.core._metering._money import Money
 from ai_arch_toolkit.core._metering._scope import MeterScope, RunConfig
 from ai_arch_toolkit.core._policy import Policy
 from ai_arch_toolkit.core._response import Response, Usage
+from ai_arch_toolkit.core._retry import RetryConfig
 from ai_arch_toolkit.core._server_tools import web_search
 from ai_arch_toolkit.core._state import State, StateSnapshot
 from ai_arch_toolkit.core._step import Result, Step
@@ -319,31 +321,97 @@ async def test_a_cost_the_backup_writes_adds_to_what_the_failed_attempt_spent(wr
     assert within.results["reads"].value == "ok"
 
 
-async def test_a_failed_attempt_that_writes_its_metered_cost_is_not_counted_twice():
-    llm = make_llm()
+# What an attempt spends and how it ends: the calls the meter sees, the calls' worth it declares on
+# its result for a service the meter does not see, and its end.
+type _Attempt = tuple[int, int, str]
+_FREE: _Attempt = (0, 0, "ok")
 
-    async def main(snap: StateSnapshot) -> Result:
-        await llm.complete("hi")
-        return Result(error="bad", cost=_CALL)
+# Each path spends two calls' worth in all: what the meter saw plus every cost that was declared,
+# whichever attempt spent it and whatever became of that attempt.
+_SPENDS: dict[str, tuple[list[_Attempt], _Attempt | None]] = {
+    # One attempt with both kinds of cost counts the same however it ends.
+    "an answer": ([(1, 1, "ok")], None),
+    "an error, retried": ([(1, 1, "bad"), _FREE], None),
+    "an error, then the fallback": ([(1, 1, "bad")], _FREE),
+    "a weak answer, retried": ([(1, 1, "low"), _FREE], None),
+    "a weak answer, then the fallback": ([(1, 1, "low")], _FREE),
+    "a weak answer, kept": ([(1, 1, "low")], None),
+    "a fallback after an error": ([(0, 0, "bad")], (1, 1, "ok")),
+    "a fallback after a timeout": ([(0, 0, "late")], (1, 1, "ok")),
+    "a fallback after a weak answer": ([(0, 0, "low")], (1, 1, "ok")),
+    # Two attempts, each with one kind of cost: never taken for the same money.
+    "metered, then declared": ([(1, 0, "bad"), (0, 1, "bad")], _FREE),
+    "declared, then metered": ([(0, 1, "bad"), (1, 0, "bad")], _FREE),
+    "metered, then a declared answer": ([(1, 0, "bad"), (0, 1, "ok")], None),
+    "declared, then metered and timed out": ([(0, 1, "bad"), (1, 0, "late")], _FREE),
+    "metered and weak, then declared": ([(1, 0, "low"), (0, 1, "bad")], _FREE),
+    "metered, then declared and weak": ([(1, 0, "bad"), (0, 1, "low")], _FREE),
+    "metered, then a declared fallback": ([(1, 0, "bad")], (0, 1, "ok")),
+    "declared, then a metered fallback": ([(0, 1, "bad")], (1, 0, "ok")),
+    "timed out, then a declared fallback": ([(1, 0, "late")], (0, 1, "ok")),
+}
 
-    result = await _with_backup(main, limit=_CALL * 2.5).run(State())
 
-    assert result.results["reads"].value == "backup"
+def _spender(name: str, attempts: list[_Attempt], policy: Policy | None = None) -> Step:
+    """A step whose calls spend and end as ``attempts`` say, one after the other."""
+    llm, queue = make_llm(), list(attempts)
+
+    async def fn(_snap: StateSnapshot) -> Result:
+        calls, declared, end = queue.pop(0)
+        for _ in range(calls):
+            await llm.complete("hi")
+        if end == "late":
+            await asyncio.sleep(5)
+        error, confidence = "bad" if end == "bad" else None, 0.1 if end == "low" else None
+        return Result(value=name, cost=declared * _CALL, error=error, confidence=confidence)
+
+    return Step(name=name, fn=fn, policy=policy)
 
 
-async def test_a_backup_that_writes_its_metered_cost_is_not_counted_twice():
-    llm = make_llm()
+@pytest.mark.parametrize(("limit", "fits"), [(1.5, False), (2.0, True), (2.5, True)])
+@pytest.mark.parametrize("path", sorted(_SPENDS))
+async def test_a_declared_cost_adds_to_the_metered_one_on_every_path(
+    path: str, limit: float, fits: bool
+) -> None:
+    attempts, backup = _SPENDS[path]
+    weak_first = len(attempts) > 1 and attempts[0][2] == "low"
+    policy = Policy(
+        max_cost=_CALL * limit,
+        timeout=0.05 if any(end == "late" for _, _, end in attempts) else None,
+        confidence_threshold=0.5,
+        retry=RetryConfig(max_retries=len(attempts) - 1, base_delay=1e-9, max_delay=1e-9),
+        fallback=_spender("backup", [backup]) if backup else None,
+        on_exhausted="fallback",
+        on_timeout="fallback",
+        on_low_confidence="retry" if weak_first else "fallback",
+    )
+    with MeterScope():
+        result, trace = await execute_step(_spender("s", attempts, policy), StateSnapshot())
 
-    async def main(snap: StateSnapshot) -> Result:
-        return Result(error="bad")
+    assert result.is_ok is fits, result.error
+    assert ("cost_exceeded" in trace.policy_decisions) is not fits
+    if not fits:
+        assert Money.from_usd(result.cost) == Money.from_usd(_CALL * 2)
 
-    async def backup(snap: StateSnapshot) -> Result:
-        response = await llm.complete("hi")
-        return Result(value="ok", cost=_CALL, artifacts={"answer": response.text})
 
-    result = await _with_backup(main, limit=_CALL * 1.5, backup=backup).run(State())
+@pytest.mark.parametrize(("limit", "fits"), [(1.5, False), (2.0, True), (2.5, True)])
+@pytest.mark.parametrize("weak", [False, True])
+async def test_a_fallbacks_own_limit_adds_what_it_declares_to_what_was_metered(
+    weak: bool, limit: float, fits: bool
+) -> None:
+    """Its own limit counts the fallback alone, not the call of the attempt before it."""
+    own = _spender("backup", [(1, 1, "ok")], Policy(max_cost=_CALL * limit))
+    policy = Policy(
+        confidence_threshold=0.5,
+        fallback=own,
+        on_exhausted="fallback",
+        on_low_confidence="fallback",
+    )
+    step = _spender("s", [(1, 0, "low" if weak else "bad")], policy)
+    with MeterScope():
+        result, _ = await execute_step(step, StateSnapshot())
 
-    assert result.results["reads"].value == "ok"
+    assert result.is_ok is fits, result.error
 
 
 async def test_unpriced_model_never_runs_under_a_budget():
@@ -610,7 +678,7 @@ async def test_a_fallback_that_breaks_after_a_weak_answer_keeps_its_own_error() 
 
 @pytest.mark.parametrize("weak", [False, True])
 async def test_a_fallbacks_own_limit_counts_only_the_spend_that_is_known(weak: bool) -> None:
-    """A provider's search has no bound, and a cost it wrote may be the metered one."""
+    """A provider's search has no bound: only the cost it declares is held to the limit."""
     policy = Policy(
         on_exhausted="fallback", confidence_threshold=0.5, on_low_confidence="fallback"
     )

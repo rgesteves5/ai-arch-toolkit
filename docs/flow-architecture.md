@@ -105,7 +105,7 @@ async def summarize(snap: StateSnapshot) -> Result:
     return Result(
         value="Summary here",
         artifacts={"summary": "Summary here"},  # merged into State
-        cost=0.003,
+        cost=0.003,  # paid to a service the meter does not see
         confidence=0.95,
     )
 
@@ -121,7 +121,7 @@ Result(
     value=...,          # primary output (any type)
     artifacts={...},    # dict merged into State.operational
     usage=Usage(...),   # token counters
-    cost=0.0,           # dollar cost
+    cost=0.0,           # USD the meter did not see, never a model call's
     confidence=None,    # 0.0–1.0, used by Policy
     error=None,         # None = success, str = failure
     duration=0.0,       # seconds
@@ -603,7 +603,9 @@ When a Flow runs as a Step:
   declared last gives the flow its failure. Or end with a step that waits for the side one with
   `after_optional`
 - Its spend is metered under the parent's run — one shared meter, read from `result.meter` — and a
-  per-step `Policy(max_cost=...)` on the wrapping step counts it
+  per-step `Policy(max_cost=...)` on the wrapping step counts it. A cost that an inner step writes on
+  its result counts only in that step's own limit ([Cap a single
+  step](cost-control.md#cap-a-single-step))
 - Its steps appear in the trace as the wrapping step's `children`; a step that runs a flow itself
   (e.g. an agent's inner ReAct loop) gets one child per run, named after that flow (`react`), with
   its steps below (`trace.flow(name)` finds it); confidence propagates as the minimum

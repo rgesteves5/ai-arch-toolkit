@@ -190,14 +190,29 @@ larger `max_tokens`. Leave room for it in the limit of a step that has a fallbac
 `max_tokens`. A cost that nobody can bound, such as a provider's web search, refuses the step's own
 answer, but not the answer of a fallback that ran after an error or a timeout.
 
-A cost that a function writes on its result, `Result(cost=...)`, counts too, for example the price of
-a service that the meter does not see. So does the cost of an attempt that was tried again: a
-failure of $0.10 and then an answer of $0.10 count $0.20. These costs are added to what the meter
-measured, so do not write a model call there, or it counts twice.
+A step can also pay for something the meter does not see, such as a service it calls over HTTP. Write
+that price on the result:
 
-When a fallback runs after an error or a timeout, what the failed attempts spent and what the
-fallback spent are added up. If one of the two both wrote a cost and was measured, only the larger
-number counts, because it may be the same money.
+```python
+async def lookup(snap: StateSnapshot) -> Result:
+    page = await paid_service(snap["query"])  # $0.01, which the meter does not see
+    response = await llm.complete(f"Summarise: {page}")  # measured, so its cost is not written
+    return Result(value=response.text, cost=0.01)
+```
+
+The limit counts what the meter measured in the step plus every cost written on a result, by each
+attempt and by the fallback. It makes no difference how an attempt ended. If a model call of $0.10
+fails and the next attempt pays a service $0.10, the step has spent $0.20.
+
+- **Do not write what the meter measured**, such as `response.cost`. It would count twice.
+- **Return a failure that was paid for, do not raise it:** `Result(error="...", cost=0.01)`. An
+  exception carries no cost, and neither does an attempt that timed out.
+- **Write an amount of money.** Under a limit, `None`, a negative number, NaN or infinity refuses the
+  step, because nobody can tell what it spent. Costs are added exactly, so $0.10 and $0.20 fit a
+  limit of $0.30.
+- **Only the limit of the step that wrote it counts it.** A run budget and `result.total_cost` do not,
+  and neither does the limit of an outer step that runs the whole flow. When those must count a
+  service, make it a [paid tool](#paid-tools).
 
 ## Budgets outside a flow
 

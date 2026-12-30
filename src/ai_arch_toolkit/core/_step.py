@@ -18,7 +18,12 @@ type StepFn = Callable[[StateSnapshot], Awaitable[Result]]
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Result:
-    """Output of a Step execution."""
+    """Output of a Step execution.
+
+    ``cost`` is what the step paid, in USD, that the meter does not see: an external service, never
+    a model call. A ``Policy(max_cost=...)`` adds it to what the meter measured, whether the step
+    succeeds or fails. The error of a step that passed its limit carries the whole spend instead.
+    """
 
     value: Any = None
     artifacts: dict[str, Any] = field(default_factory=dict)

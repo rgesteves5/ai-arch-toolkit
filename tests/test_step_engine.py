@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import math
+from dataclasses import replace
 from typing import Any, cast
 
 import pytest
@@ -510,6 +512,91 @@ async def test_every_decision_path_of_the_attempt_loop(path: str) -> None:
     assert (result.value, result.error) == (value, error)
     assert trace.policy_decisions == decisions
     assert trace.attempts == attempts
+
+
+def _costing(*costs: Any, last: str, limit: float) -> Step:
+    """A step whose attempts each write one of ``costs``, all replaced but the last: a retry's
+    answer, or a fallback's after an error or a low confidence."""
+    if last == "retry":
+        results = [Result(error="bad", cost=cost) for cost in costs[:-1]]
+        policy = Policy(max_cost=limit, retry=replace(_ONE_RETRY, max_retries=len(results)))
+        return replace(_scripted(*results, Result(value="ok", cost=costs[-1])), policy=policy)
+    weak = Result(value="low", confidence=0.1) if last == "weak fallback" else _BAD
+    results = [replace(_BAD, cost=cost) for cost in costs[:-2]] + [replace(weak, cost=costs[-2])]
+    policy = Policy(
+        max_cost=limit,
+        retry=replace(_ONE_RETRY, max_retries=len(results) - 1),
+        confidence_threshold=0.5,
+        on_exhausted="fallback",
+        on_low_confidence="fallback",
+        fallback=_scripted(Result(value="ok", cost=costs[-1])),
+    )
+    return replace(_scripted(*results), policy=policy)
+
+
+@pytest.mark.parametrize(
+    ("costs", "limit", "error"),
+    [
+        ((0.10, 0.20), 0.31, None),
+        ((0.10, 0.20), 0.30, None),  # as floats they add up to 0.30000000000000004
+        ((0.10, 0.20), 0.29, "Cost exceeded limit 0.29: cost 0.3"),
+        ((0.10, 0.10, 0.10), 0.30, None),
+        ((0.10,) * 10, 1.0, None),  # as floats, 0.9999999999999999
+        ((0.10,) * 10, 0.999999999999, "Cost exceeded limit 0.999999999999: cost 1.0"),
+        ((0.70, 0.10, 0.10), 0.90, None),
+    ],
+)
+@pytest.mark.parametrize("last", ["retry", "fallback", "weak fallback"])
+async def test_costs_add_up_exactly_against_the_limit(
+    last: str, costs: tuple[float, ...], limit: float, error: str | None
+) -> None:
+    step = _costing(*costs, last=last, limit=limit)
+
+    result, _ = await execute_step(step, StateSnapshot())
+
+    assert result.error == error
+
+
+_NO_AMOUNTS = [None, math.nan, math.inf, -math.inf, -0.10, "free"]
+
+
+@pytest.mark.parametrize("cost", _NO_AMOUNTS, ids=repr)
+@pytest.mark.parametrize("bad_one", [0, 1])
+@pytest.mark.parametrize("last", ["retry", "fallback", "weak fallback"])
+async def test_a_cost_that_is_no_amount_is_refused_under_a_limit(
+    last: str, bad_one: int, cost: Any
+) -> None:
+    """Whichever attempt wrote it: nobody can tell what the step spent."""
+    costs = [cost, 0.25] if bad_one == 0 else [0.25, cost]
+    step = _costing(*costs, last=last, limit=100.0)
+
+    result, trace = await execute_step(step, StateSnapshot())
+
+    assert result.error == f"Cost exceeded limit 100.0: {cost!r} is not a cost (fail-closed)"
+    assert trace.policy_decisions[-1] == "cost_exceeded"
+    assert result.cost == 0.25  # what is known
+
+
+@pytest.mark.parametrize("cost", _NO_AMOUNTS, ids=repr)
+async def test_a_fallbacks_own_limit_refuses_a_cost_that_is_no_amount(cost: Any) -> None:
+    own = replace(_scripted(Result(value="fb", cost=cost)), policy=Policy(max_cost=100.0))
+    policy = Policy(on_exhausted="fallback", fallback=own)
+
+    result, _ = await execute_step(_scripted(_BAD), StateSnapshot(), policy=policy)
+
+    assert "is not a cost" in (result.error or "")
+
+
+@pytest.mark.parametrize("cost", _NO_AMOUNTS, ids=repr)
+async def test_a_step_without_a_limit_does_not_read_its_costs(cost: Any) -> None:
+    """``Result(cost=response.cost)`` is ``None`` for a model without a price."""
+    outcomes = (Result(error="bad", cost=cost), Result(value="ok", cost=cost))
+
+    result, _ = await execute_step(
+        _scripted(*outcomes), StateSnapshot(), policy=Policy(retry=_ONE_RETRY)
+    )
+
+    assert result.value == "ok" and result.cost is cost
 
 
 async def test_a_step_without_fallback_uses_the_policys_and_its_own_wins() -> None:
